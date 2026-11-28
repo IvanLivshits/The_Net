@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pre-commit checks: formatting and lints.
+# Pre-commit: format the code automatically, then run lints.
 #
 # Enable once per clone:
 #   git config core.hooksPath .githooks
@@ -9,7 +9,7 @@
 
 set -e
 
-# Nothing to check when the commit touches no Rust code or manifests.
+# Nothing to do when the commit touches no Rust code or manifests.
 if ! git diff --cached --name-only --diff-filter=ACMR | grep -qE '\.rs$|^Cargo\.(toml|lock)$'; then
     exit 0
 fi
@@ -21,11 +21,42 @@ if ! command -v cargo >/dev/null 2>&1; then
     export PATH
 fi
 
-echo "pre-commit: cargo fmt --check"
-if ! cargo fmt --all -- --check >/dev/null 2>&1; then
-    echo "pre-commit: code is not formatted. Run 'cargo fmt' and stage the result." >&2
-    exit 1
-fi
+cd "$(git rev-parse --show-toplevel)"
+
+# Staged Rust files, split into fully staged ones and ones that also have
+# unstaged edits (e.g. after `git add -p`).
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git diff --cached --name-only --diff-filter=ACMR -- '*.rs' >"$tmp/staged"
+: >"$tmp/full"
+: >"$tmp/partial"
+while IFS= read -r f; do
+    if git diff --quiet -- "$f"; then
+        echo "$f" >>"$tmp/full"
+    else
+        echo "$f" >>"$tmp/partial"
+    fi
+done <"$tmp/staged"
+
+echo "pre-commit: cargo fmt"
+cargo fmt --all
+
+# Fully staged files: put the formatted version into the commit.
+while IFS= read -r f; do
+    git add -- "$f"
+done <"$tmp/full"
+
+# Partially staged files: re-adding them would pull the unstaged edits into the
+# commit, so only verify that the staged part is already formatted.
+edition=$(sed -n 's/^edition *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+while IFS= read -r f; do
+    # rustfmt exits 0 for stdin input even when it prints a diff, so test the output.
+    if [ -n "$(git show ":$f" | rustfmt --edition "${edition:-2024}" --check 2>&1)" ]; then
+        echo "pre-commit: $f is partly staged and its staged part is not formatted." >&2
+        echo "            It is formatted on disk now: stage what you need and commit again." >&2
+        exit 1
+    fi
+done <"$tmp/partial"
 
 echo "pre-commit: cargo clippy"
 if ! cargo clippy --all-targets -- -D warnings; then
