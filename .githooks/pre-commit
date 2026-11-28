@@ -1,0 +1,34 @@
+#!/bin/sh
+# Pre-commit checks: formatting and lints.
+#
+# Enable once per clone:
+#   git config core.hooksPath .githooks
+#
+# Skip for a single commit (use sparingly):
+#   git commit --no-verify
+
+set -e
+
+# Nothing to check when the commit touches no Rust code or manifests.
+if ! git diff --cached --name-only --diff-filter=ACMR | grep -qE '\.rs$|^Cargo\.(toml|lock)$'; then
+    exit 0
+fi
+
+# Git is not always started from a shell that has rustup's bin dir on PATH
+# (GUI clients, terminals opened before Rust was installed).
+if ! command -v cargo >/dev/null 2>&1; then
+    PATH="$HOME/.cargo/bin:$PATH"
+    export PATH
+fi
+
+echo "pre-commit: cargo fmt --check"
+if ! cargo fmt --all -- --check >/dev/null 2>&1; then
+    echo "pre-commit: code is not formatted. Run 'cargo fmt' and stage the result." >&2
+    exit 1
+fi
+
+echo "pre-commit: cargo clippy"
+if ! cargo clippy --all-targets -- -D warnings; then
+    echo "pre-commit: clippy found problems (see above)." >&2
+    exit 1
+fi
