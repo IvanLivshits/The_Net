@@ -1,0 +1,17 @@
+[package]
+name = "net-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "net"
+path = "src/main.rs"
+
+[dependencies]
+net-core.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+iroh.workspace = true
+tokio.workspace = true
+tracing-subscriber.workspace = true

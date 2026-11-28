@@ -1,0 +1,10 @@
+[package]
+name = "net-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+iroh.workspace = true
+n0-future.workspace = true
+tokio.workspace = true

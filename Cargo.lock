@@ -1697,6 +1697,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27b02d87554356db9e9a873add8782d4ea6e3e58ea071a9adb9a2e8ddb884a8b"
 
 [[package]]
+name = "net-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "iroh",
+ "net-core",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "net-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "iroh",
+ "n0-future",
+ "tokio",
+]
+
+[[package]]
 name = "netdev"
 version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2758,19 +2780,6 @@ checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
 dependencies = [
  "core-foundation-sys",
  "libc",
-]
-
-[[package]]
-name = "the_net"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "iroh",
- "n0-future",
- "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
