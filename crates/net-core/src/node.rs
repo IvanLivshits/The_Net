@@ -173,3 +173,29 @@ async fn dial_inner(
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::ms;
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn ms_of_zero_is_zero() {
+        assert_close(ms(Duration::ZERO), 0.0);
+    }
+
+    #[test]
+    fn ms_converts_whole_seconds() {
+        assert_close(ms(Duration::from_secs(2)), 2000.0);
+    }
+
+    #[test]
+    fn ms_keeps_fractions_of_a_millisecond() {
+        assert_close(ms(Duration::from_micros(250)), 0.25);
+    }
+}

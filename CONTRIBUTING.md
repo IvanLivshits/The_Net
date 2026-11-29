@@ -22,7 +22,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-CI runs the same checks, builds the binaries and audits the dependencies.
+CI runs the same checks and audits the dependencies on every push. The binaries are built only when a change lands on `main`.
 
 ## Language
 
@@ -48,6 +48,7 @@ Everything in the repository is in English: code, documentation, commit messages
 - Every function with logic has a unit test. Code that needs two live nodes is covered by an offline integration test instead.
 - Tests do not use the internet. Everything run by `cargo test` works offline on localhost.
 - When a test fails, find and state the cause before changing the test.
+- Tests are meaningful. A test that mocks a result and then asserts that same result is not a test.
 
 ## Reliability and security
 

@@ -42,3 +42,28 @@ pub(crate) fn watch_paths(conn: &Connection, label: String) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use iroh::{RelayUrl, TransportAddr};
+
+    use super::describe;
+
+    #[test]
+    fn describes_an_ip_address_as_direct() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 4000));
+
+        assert_eq!(describe(&TransportAddr::Ip(addr)), "DIRECT 127.0.0.1:4000");
+    }
+
+    #[test]
+    fn describes_a_relay_url_as_relay() {
+        let url: RelayUrl = "https://relay.example".parse().unwrap();
+
+        let text = describe(&TransportAddr::Relay(url));
+
+        assert!(text.starts_with("RELAY https://relay.example"), "{text}");
+    }
+}
