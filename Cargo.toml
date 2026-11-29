@@ -6,6 +6,9 @@ members = ["crates/net-core", "crates/net-cli"]
 version = "0.1.0"
 edition = "2024"
 
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [workspace.dependencies]
 net-core = { path = "crates/net-core" }
 

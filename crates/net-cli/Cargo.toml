@@ -7,6 +7,9 @@ edition.workspace = true
 name = "net"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 net-core.workspace = true
 

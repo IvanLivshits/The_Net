@@ -1,11 +1,4 @@
 #!/bin/sh
-# Pre-commit: format the code automatically, then run lints.
-#
-# Enable once per clone:
-#   git config core.hooksPath .githooks
-#
-# Skip for a single commit (use sparingly):
-#   git commit --no-verify
 
 set -e
 
