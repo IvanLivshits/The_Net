@@ -27,10 +27,10 @@ async fn two_offline_nodes_exchange_pings() {
     let port = free_port();
     let listener_key = SecretKey::generate();
     let listener_id = listener_key.public();
-    let listener = tokio::spawn(listen(listener_key, offline(Some(port))));
+    let mut listener = tokio::spawn(listen(listener_key, offline(Some(port))));
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let result = tokio::time::timeout(
+    let dialing = tokio::time::timeout(
         Duration::from_secs(30),
         dial(
             SecretKey::generate(),
@@ -39,8 +39,12 @@ async fn two_offline_nodes_exchange_pings() {
             2,
             vec![addr],
         ),
-    )
-    .await;
+    );
+
+    let result = tokio::select! {
+        result = dialing => result,
+        stopped = &mut listener => panic!("listener stopped early: {stopped:?}"),
+    };
 
     listener.abort();
     result.expect("dial timed out").expect("dial failed");
@@ -49,11 +53,11 @@ async fn two_offline_nodes_exchange_pings() {
 #[tokio::test]
 async fn dialing_the_right_address_with_the_wrong_key_fails() {
     let port = free_port();
-    let listener = tokio::spawn(listen(SecretKey::generate(), offline(Some(port))));
+    let mut listener = tokio::spawn(listen(SecretKey::generate(), offline(Some(port))));
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let wrong_id = SecretKey::generate().public();
-    let result = tokio::time::timeout(
+    let dialing = tokio::time::timeout(
         Duration::from_secs(30),
         dial(
             SecretKey::generate(),
@@ -62,8 +66,12 @@ async fn dialing_the_right_address_with_the_wrong_key_fails() {
             1,
             vec![addr],
         ),
-    )
-    .await;
+    );
+
+    let result = tokio::select! {
+        result = dialing => result,
+        stopped = &mut listener => panic!("listener stopped early: {stopped:?}"),
+    };
 
     listener.abort();
     assert!(result.expect("dial timed out").is_err());

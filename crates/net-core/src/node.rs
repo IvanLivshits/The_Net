@@ -178,10 +178,42 @@ fn ms(d: Duration) -> f64 {
 mod tests {
     use std::time::Duration;
 
-    use super::ms;
+    use iroh::SecretKey;
+
+    use super::{bind, ms};
+    use crate::config::NetOpts;
+
+    fn offline() -> NetOpts {
+        NetOpts {
+            relay: None,
+            offline: true,
+            port: None,
+        }
+    }
 
     fn assert_close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[tokio::test]
+    async fn bind_gives_the_endpoint_the_identity_of_the_key() {
+        let secret = SecretKey::generate();
+        let id = secret.public();
+
+        let endpoint = bind(secret, &offline(), false).await.unwrap();
+
+        assert_eq!(endpoint.id(), id);
+    }
+
+    #[tokio::test]
+    async fn offline_bind_does_not_wait_for_a_relay() {
+        let bound = tokio::time::timeout(
+            Duration::from_secs(5),
+            bind(SecretKey::generate(), &offline(), true),
+        )
+        .await;
+
+        assert!(bound.is_ok(), "offline bind took longer than 5 s");
     }
 
     #[test]

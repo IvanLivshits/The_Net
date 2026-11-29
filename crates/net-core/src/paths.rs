@@ -49,7 +49,18 @@ mod tests {
 
     use iroh::{RelayUrl, TransportAddr};
 
-    use super::describe;
+    use super::{current_path, describe};
+    use crate::testing::connected_pair;
+
+    #[tokio::test]
+    async fn current_path_is_the_direct_address_of_the_peer() {
+        let pair = connected_pair().await;
+
+        assert_eq!(
+            current_path(&pair.outgoing),
+            format!("DIRECT {}", pair.listener_addr)
+        );
+    }
 
     #[test]
     fn describes_an_ip_address_as_direct() {
