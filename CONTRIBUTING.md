@@ -1,0 +1,71 @@
+# Contributing to The Net
+
+These rules apply to everyone who changes this repository, people and AI assistants alike.
+
+## Setup
+
+Install Rust with [rustup](https://rustup.rs), then enable the git hook once per clone:
+
+```
+git config core.hooksPath .githooks
+```
+
+The hook runs on every commit that touches Rust code or a manifest. It formats the staged files with `cargo fmt` and runs clippy. To skip it for a single commit, use `git commit --no-verify`.
+
+## Before you open a pull request
+
+These must pass:
+
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+CI runs the same checks and audits the dependencies on every push to a pull request and on `main`. The binaries are built only when a change lands on `main`.
+
+## Language
+
+Everything in the repository is in English: code, documentation, commit messages.
+
+## Architecture
+
+- The project is a Cargo workspace: `crates/net-core` is the library, `crates/net-cli` is the `net` binary.
+- iroh does not leak out of `net-core`. `net-cli` has no dependency on iroh, and the core exposes its own types (`NodeId`, `Node`, `NetEvent`).
+- Nodes are addressed only by key. No public API and no command-line flag takes the network address of a peer. Address lookup is a pluggable service: production uses n0, tests use an in-memory directory that nodes register themselves in.
+- Transport, NAT traversal, relays and address lookup come from iroh. The Net configures them and never reimplements them.
+- The core prints nothing: no `println!` or `eprintln!` in `net-core`. Path changes, connects and disconnects leave the core as `NetEvent` values, and the CLI decides how to show them.
+- Errors are typed in the library (`thiserror`) and use `anyhow` in the binary.
+- The public API stays small: `Node::bind(config)`, `node.id()`, `node.dial(id)`, `node.events()`, `node.close()`, and the `Connection` that `dial` returns. Everything else is `pub(crate)`.
+- No traits "for any transport". Newtype wrappers are enough; an abstraction appears together with a second transport.
+
+## Code style
+
+- No comments in Rust code. The one exception is `///` documentation on the public API of `net-core`.
+- No `unsafe`. The compiler enforces this.
+- Do not add `.clone()` just to satisfy the borrow checker. Try borrowing first.
+
+## Testing
+
+- Every function with logic has a unit test. Code that needs two live nodes is tested with nodes that share an in-memory directory. Code that cannot run without the internet is left uncovered.
+- Tests do not use the internet. Everything run by `cargo test` works offline on localhost.
+- When a test fails, find and state the cause before changing the test.
+- Tests are meaningful. A test that mocks a result and then asserts that same result is not a test.
+- Tests catch mutations of the code a change touches. Check with `cargo mutants` ([cargo-mutants](https://mutants.rs)): a missed mutant means a missing or meaningless test. On pull requests into `main`, CI reports missed mutants as warnings.
+
+## Reliability and security
+
+- No `unwrap()` or `expect()` in `net-core` outside tests. A failure is returned as a `Result`. Clippy enforces this.
+- A secret key is never printed and never reaches logs, including debug logs and error messages.
+- Every wait for a reply from a peer has a timeout. Waiting for new connections or events may be unbounded.
+- Do not block the async runtime: no synchronous I/O or long computation inside `async` code without `spawn_blocking`.
+- Do not hold a lock across an `.await`.
+
+## Dependencies
+
+- A new dependency needs a stated reason in the pull request.
+- Dependency versions are set once, in `[workspace.dependencies]` in the root `Cargo.toml`.
+
+## Workflow
+
+- For a change that touches the public API or more than three files, agree on a plan before writing code.

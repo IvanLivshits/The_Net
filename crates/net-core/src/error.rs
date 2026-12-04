@@ -1,0 +1,105 @@
+use std::{error::Error as StdError, io, path::PathBuf, time::Duration};
+
+type Source = Box<dyn StdError + Send + Sync>;
+
+pub(crate) type Result<T> = std::result::Result<T, Error>;
+
+/// Everything that can go wrong inside the core.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The text is not a node key.
+    #[error("`{0}` is not a node key")]
+    InvalidNodeId(String),
+
+    /// The text is not a relay address.
+    #[error("`{0}` is not a relay address")]
+    InvalidRelayAddr(String),
+
+    /// The key file exists but could not be read.
+    #[error("reading {}", .path.display())]
+    ReadKey { path: PathBuf, source: io::Error },
+
+    /// The key file holds something other than a key.
+    #[error("{} is not a 32-byte key", .path.display())]
+    KeyLength { path: PathBuf },
+
+    /// A new key file could not be written.
+    #[error("writing {}", .path.display())]
+    WriteKey { path: PathBuf, source: io::Error },
+
+    /// The node could not open its socket.
+    #[error("binding endpoint")]
+    Bind(#[source] Source),
+
+    /// The peer did not answer the connection attempt in time.
+    #[error("peer did not answer in time")]
+    ConnectTimeout,
+
+    /// The connection attempt was refused or failed.
+    #[error("connecting")]
+    Connect(#[source] Source),
+
+    /// A stream of an open connection failed.
+    #[error("stream failed")]
+    Stream(#[source] Source),
+
+    /// The peer went silent in the middle of an exchange.
+    #[error("no answer from the peer within {0:?}")]
+    PeerTimeout(Duration),
+
+    /// The peer replied with something other than what was sent.
+    #[error("echo mismatch")]
+    EchoMismatch,
+}
+
+impl Error {
+    pub(crate) fn bind(source: impl StdError + Send + Sync + 'static) -> Self {
+        Self::Bind(Box::new(source))
+    }
+
+    pub(crate) fn connect(source: impl StdError + Send + Sync + 'static) -> Self {
+        Self::Connect(Box::new(source))
+    }
+
+    pub(crate) fn stream(source: impl StdError + Send + Sync + 'static) -> Self {
+        Self::Stream(Box::new(source))
+    }
+}
+
+pub(crate) fn report(error: &dyn StdError) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::{Error, report};
+
+    #[test]
+    fn report_of_an_error_without_a_cause_is_its_message() {
+        assert_eq!(report(&Error::EchoMismatch), "echo mismatch");
+    }
+
+    #[test]
+    fn report_appends_every_cause() {
+        let error = Error::stream(Error::connect(io::Error::other("socket closed")));
+
+        assert_eq!(report(&error), "stream failed: connecting: socket closed");
+    }
+
+    #[test]
+    fn bind_keeps_the_cause() {
+        let error = Error::bind(io::Error::other("port taken"));
+
+        assert_eq!(report(&error), "binding endpoint: port taken");
+    }
+}

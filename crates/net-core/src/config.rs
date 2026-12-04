@@ -1,0 +1,165 @@
+use std::{fmt, str::FromStr};
+
+use iroh::{EndpointAddr, EndpointId, RelayUrl, address_lookup::MemoryLookup};
+
+use crate::{error::Error, identity::Identity};
+
+/// What a node needs to start.
+#[derive(Debug)]
+pub struct NodeConfig {
+    /// The secret key of the node.
+    pub identity: Identity,
+    /// How this node and its peers find each other by key.
+    pub discovery: Discovery,
+    /// The UDP port to bind. A free one is picked when not set.
+    pub port: Option<u16>,
+}
+
+/// The service that turns a node key into a way to reach that node.
+#[derive(Debug, Clone)]
+pub enum Discovery {
+    /// The public lookup servers and relays, optionally with a relay of your own.
+    Public { relay: Option<RelayAddr> },
+    /// A directory shared by nodes of one process. No internet is used.
+    Local(LocalDirectory),
+}
+
+impl Default for Discovery {
+    fn default() -> Self {
+        Self::Public { relay: None }
+    }
+}
+
+/// A directory in memory. Nodes that share a copy of it find each other by key.
+#[derive(Debug, Clone, Default)]
+pub struct LocalDirectory(MemoryLookup);
+
+impl LocalDirectory {
+    /// Creates an empty directory.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn lookup(&self) -> MemoryLookup {
+        self.0.clone()
+    }
+
+    pub(crate) fn register(&self, addr: EndpointAddr) {
+        self.0.add_endpoint_info(addr);
+    }
+
+    pub(crate) fn remove(&self, id: EndpointId) {
+        self.0.remove_endpoint_info(id);
+    }
+
+    #[cfg(test)]
+    fn knows(&self, id: EndpointId) -> bool {
+        self.0.get_endpoint_info(id).is_some()
+    }
+}
+
+/// The address of a relay server, for example `https://relay.example`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayAddr(RelayUrl);
+
+impl RelayAddr {
+    pub(crate) fn new(url: RelayUrl) -> Self {
+        Self(url)
+    }
+
+    pub(crate) fn url(&self) -> RelayUrl {
+        self.0.clone()
+    }
+}
+
+impl fmt::Display for RelayAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for RelayAddr {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse()
+            .map(Self)
+            .map_err(|_| Error::InvalidRelayAddr(text.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+
+    use iroh::{EndpointAddr, RelayUrl, SecretKey, TransportAddr};
+
+    use super::{Discovery, LocalDirectory, RelayAddr};
+    use crate::error::Error;
+
+    fn addr() -> EndpointAddr {
+        let ip = SocketAddr::from(([127, 0, 0, 1], 4000));
+        EndpointAddr::from_parts(SecretKey::generate().public(), [TransportAddr::Ip(ip)])
+    }
+
+    #[test]
+    fn discovery_is_public_without_a_relay_by_default() {
+        assert!(matches!(
+            Discovery::default(),
+            Discovery::Public { relay: None }
+        ));
+    }
+
+    #[test]
+    fn a_new_directory_knows_nobody() {
+        assert!(!LocalDirectory::new().knows(addr().id));
+    }
+
+    #[test]
+    fn a_registered_node_is_known_to_every_copy_of_the_directory() {
+        let directory = LocalDirectory::new();
+        let copy = directory.clone();
+        let addr = addr();
+
+        directory.register(addr.clone());
+
+        assert!(copy.knows(addr.id));
+        assert!(copy.lookup().get_endpoint_info(addr.id).is_some());
+    }
+
+    #[test]
+    fn a_removed_node_is_forgotten() {
+        let directory = LocalDirectory::new();
+        let addr = addr();
+        directory.register(addr.clone());
+
+        directory.remove(addr.id);
+
+        assert!(!directory.knows(addr.id));
+    }
+
+    #[test]
+    fn parses_a_relay_address() {
+        let addr: RelayAddr = "https://relay.example".parse().unwrap();
+        let url: RelayUrl = "https://relay.example".parse().unwrap();
+
+        assert_eq!(addr.url(), url);
+    }
+
+    #[test]
+    fn wraps_a_relay_url_and_prints_it_unchanged() {
+        let url: RelayUrl = "https://relay.example".parse().unwrap();
+
+        let addr = RelayAddr::new(url.clone());
+
+        assert_eq!(addr.url(), url);
+        assert_eq!(addr.to_string(), url.to_string());
+    }
+
+    #[test]
+    fn rejects_text_that_is_not_an_address() {
+        let error = "not an address".parse::<RelayAddr>().unwrap_err();
+
+        assert!(matches!(error, Error::InvalidRelayAddr(text) if text == "not an address"));
+    }
+}

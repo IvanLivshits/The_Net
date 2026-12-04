@@ -1,11 +1,4 @@
 #!/bin/sh
-# Pre-commit: format the code automatically, then run lints.
-#
-# Enable once per clone:
-#   git config core.hooksPath .githooks
-#
-# Skip for a single commit (use sparingly):
-#   git commit --no-verify
 
 set -e
 
@@ -59,7 +52,7 @@ while IFS= read -r f; do
 done <"$tmp/partial"
 
 echo "pre-commit: cargo clippy"
-if ! cargo clippy --all-targets -- -D warnings; then
+if ! cargo clippy --workspace --all-targets -- -D warnings; then
     echo "pre-commit: clippy found problems (see above)." >&2
     exit 1
 fi

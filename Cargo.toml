@@ -1,17 +1,21 @@
-[package]
-name = "the_net"
+[workspace]
+resolver = "3"
+members = ["crates/net-core", "crates/net-cli"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 
-[[bin]]
-name = "net"
-path = "src/main.rs"
+[workspace.lints.rust]
+unsafe_code = "forbid"
 
-[dependencies]
+[workspace.dependencies]
+net-core = { path = "crates/net-core" }
+
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 iroh = "1.5.0"
 n0-future = "0.3.2"
-tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal"] }
-tracing = "0.1.44"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
