@@ -18,15 +18,28 @@ pub enum Error {
 
     /// The key file exists but could not be read.
     #[error("reading {}", .path.display())]
-    ReadKey { path: PathBuf, source: io::Error },
+    ReadKey {
+        /// The key file.
+        path: PathBuf,
+        /// Why reading failed.
+        source: io::Error,
+    },
 
     /// The key file holds something other than a key.
     #[error("{} is not a 32-byte key", .path.display())]
-    KeyLength { path: PathBuf },
+    KeyLength {
+        /// The key file.
+        path: PathBuf,
+    },
 
     /// A new key file could not be written.
     #[error("writing {}", .path.display())]
-    WriteKey { path: PathBuf, source: io::Error },
+    WriteKey {
+        /// The key file.
+        path: PathBuf,
+        /// Why writing failed.
+        source: io::Error,
+    },
 
     /// The node could not open its socket.
     #[error("binding endpoint")]
