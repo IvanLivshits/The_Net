@@ -19,7 +19,10 @@ pub struct NodeConfig {
 #[derive(Debug, Clone)]
 pub enum Discovery {
     /// The public lookup servers and relays, optionally with a relay of your own.
-    Public { relay: Option<RelayAddr> },
+    Public {
+        /// A relay to use instead of the default ones.
+        relay: Option<RelayAddr>,
+    },
     /// A directory shared by nodes of one process. No internet is used.
     Local(LocalDirectory),
 }

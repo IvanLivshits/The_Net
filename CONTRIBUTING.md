@@ -41,7 +41,7 @@ Everything in the repository is in English: code, documentation, commit messages
 
 ## Code style
 
-- No comments in Rust code. The one exception is `///` documentation on the public API of `net-core`.
+- No comments in Rust code. The one exception is documentation of `net-core`: `///` on its public API and `//!` on the crate itself. The compiler warns about a public item without it.
 - No `unsafe`. The compiler enforces this.
 - Do not add `.clone()` just to satisfy the borrow checker. Try borrowing first.
 

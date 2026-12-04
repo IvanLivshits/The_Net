@@ -1,0 +1,98 @@
+# Architecture
+
+This page describes the code as it is on `main`. Plans are marked "planned".
+
+## Crates
+
+The project is a Cargo workspace with two crates:
+
+- `net-core` is the library. It holds everything about nodes and connections.
+- `net-cli` is the `net` binary. It parses the command line, drives a node and
+  prints what happens.
+
+`net-cli` has no dependency on iroh. It uses only the types that `net-core`
+exports.
+
+```mermaid
+flowchart LR
+    cli["net-cli<br/>(net binary)"]
+    core["net-core<br/>(library)"]
+    iroh["iroh"]
+
+    cli -- "bind, dial, ping, close" --> core
+    core -- "NetEvent" --> cli
+    core -- "configures and calls" --> iroh
+    iroh -- "connections, path changes" --> core
+```
+
+## Public API of net-core
+
+A node:
+
+- `Node::bind(NodeConfig)` starts a node. It accepts connections from then on.
+- `node.id()` returns the `NodeId` of the node.
+- `node.dial(NodeId)` connects to another node and returns a `Connection`.
+- `node.events()` returns the stream of events (`Events`).
+- `node.close()` stops the node.
+
+A `Connection`:
+
+- `peer()` is the `NodeId` on the other end.
+- `route()` is the `Route` traffic takes now: `Direct`, `Relay` or `Other`.
+- `ping()` sends one ping and returns how long the reply took.
+- `close()` closes the connection.
+
+Configuration and identity:
+
+- `NodeConfig { identity, discovery, port }`.
+- `Identity` is the secret key of a node. It is loaded from a key file or
+  generated, and it is never printed.
+- `NodeId` is the public key. It can be parsed from text and printed.
+- `RelayAddr` is the address of a relay server.
+
+Failures are returned as `Error`.
+
+## Discovery
+
+A node is dialed by key only. No public API and no command-line flag takes the
+network address of a peer. `Discovery` decides how a key is turned into a way
+to reach the node:
+
+- `Discovery::Public { relay }` uses the n0 lookup servers and relays. This is
+  the default and what the `net` binary uses. `relay` replaces the default
+  relays with your own.
+- `Discovery::Local(LocalDirectory)` is a directory in memory. Nodes of one
+  process that share it register themselves at start and find each other
+  without relays and without the internet. The tests use it.
+
+Planned: lookup through the Mainline DHT (phase 1b) and mDNS for nodes on the
+same LAN.
+
+## Events
+
+The core prints nothing. It emits `NetEvent` values, and the CLI turns them
+into lines of text:
+
+- `Online`, `RelayUnreachable`: whether the node reached its relays.
+- `Connected`, `Disconnected`: a peer connected to this node or went away.
+- `ConnectionFailed`: an incoming connection failed before it was established.
+- `StreamFailed`: one exchange with a connected peer failed; the connection stays open.
+- `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
+  the route to a peer.
+- `EventsMissed`: the reader was too slow and events were dropped.
+
+## Boundary with iroh
+
+The Net owns identity, protocols and events. iroh owns QUIC, NAT traversal,
+relays and the address lookup services. The Net configures iroh and never
+reimplements it. iroh types are wrapped in newtypes and stay inside `net-core`.
+
+## Protocol today
+
+There is one protocol, with ALPN `thenet/ping/0`:
+
+- Each ping opens one bidirectional stream.
+- The dialer sends 4 bytes and closes its side of the stream.
+- The other node sends the same bytes back.
+- A request longer than 64 bytes is rejected.
+- Each side waits at most 5 seconds for the other.

@@ -9,27 +9,67 @@ use crate::{config::RelayAddr, id::NodeId};
 #[non_exhaustive]
 pub enum NetEvent {
     /// The node reached its relays and can be found by key.
-    Online { relays: Vec<RelayAddr> },
+    Online {
+        /// The relays this node is reachable through.
+        relays: Vec<RelayAddr>,
+    },
     /// No relay answered in time. Other nodes cannot find this one by key.
     RelayUnreachable,
     /// A peer connected to this node.
-    Connected { peer: NodeId },
+    Connected {
+        /// The key of the peer.
+        peer: NodeId,
+    },
     /// A peer that had connected to this node went away.
-    Disconnected { peer: NodeId },
+    Disconnected {
+        /// The key of the peer.
+        peer: NodeId,
+    },
     /// An incoming connection failed before it was established.
-    ConnectionFailed { reason: String },
+    ConnectionFailed {
+        /// What went wrong, as text.
+        reason: String,
+    },
     /// One exchange with a connected peer failed. The connection stays open.
-    StreamFailed { peer: NodeId, reason: String },
+    StreamFailed {
+        /// The key of the peer.
+        peer: NodeId,
+        /// What went wrong, as text.
+        reason: String,
+    },
     /// A new route to the peer became available.
-    RouteOpened { peer: NodeId, route: Route },
+    RouteOpened {
+        /// The key of the peer.
+        peer: NodeId,
+        /// The route in question.
+        route: Route,
+    },
     /// A route to the peer stopped working.
-    RouteClosed { peer: NodeId, route: Route },
+    RouteClosed {
+        /// The key of the peer.
+        peer: NodeId,
+        /// The route in question.
+        route: Route,
+    },
     /// Traffic to the peer now goes over this route.
-    RouteSelected { peer: NodeId, route: Route },
+    RouteSelected {
+        /// The key of the peer.
+        peer: NodeId,
+        /// The route in question.
+        route: Route,
+    },
     /// Some route changes of the peer were not reported.
-    RouteEventsMissed { peer: NodeId, missed: u64 },
+    RouteEventsMissed {
+        /// The key of the peer.
+        peer: NodeId,
+        /// How many route changes were lost.
+        missed: u64,
+    },
     /// The reader was too slow and this many events were dropped.
-    EventsMissed { missed: u64 },
+    EventsMissed {
+        /// How many events were lost.
+        missed: u64,
+    },
 }
 
 /// How packets travel to a peer.
