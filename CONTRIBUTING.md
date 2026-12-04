@@ -32,7 +32,8 @@ Everything in the repository is in English: code, documentation, commit messages
 
 - The project is a Cargo workspace: `crates/net-core` is the library, `crates/net-cli` is the `net` binary.
 - iroh does not leak out of `net-core`. `net-cli` has no dependency on iroh, and the core exposes its own types (`NodeId`, `Node`, `NetEvent`).
-- Nodes are addressed only by key. No API and no command-line flag takes the network address of a peer; finding and reaching it is the job of the transport.
+- Nodes are addressed only by key. No public API and no command-line flag takes the network address of a peer. Address lookup is a pluggable service: production uses n0, tests use an in-memory directory that nodes register themselves in.
+- Transport, NAT traversal, relays and address lookup come from iroh. The Net configures them and never reimplements them.
 - The core prints nothing: no `println!` or `eprintln!` in `net-core`. Path changes, connects and disconnects leave the core as `NetEvent` values, and the CLI decides how to show them.
 - Errors are typed in the library (`thiserror`) and use `anyhow` in the binary.
 - The public API stays small: `Node::bind(config)`, `node.id()`, `node.dial(id)`, `node.events()`, `node.close()`, and the `Connection` that `dial` returns. Everything else is `pub(crate)`.
@@ -46,7 +47,7 @@ Everything in the repository is in English: code, documentation, commit messages
 
 ## Testing
 
-- Every function with logic has a unit test. Code that cannot run without a second live node or the internet is left uncovered; no test-only way to reach a peer is added for it.
+- Every function with logic has a unit test. Code that needs two live nodes is tested with nodes that share an in-memory directory. Code that cannot run without the internet is left uncovered.
 - Tests do not use the internet. Everything run by `cargo test` works offline on localhost.
 - When a test fails, find and state the cause before changing the test.
 - Tests are meaningful. A test that mocks a result and then asserts that same result is not a test.

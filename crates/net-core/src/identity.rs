@@ -169,7 +169,7 @@ mod tests {
         let error = Identity::load_or_create(&path).unwrap_err();
 
         assert!(matches!(error, Error::KeyLength { .. }), "{error}");
-        assert!(error.to_string().contains("is not 32-byte key"));
+        assert!(error.to_string().contains("is not a 32-byte key"));
     }
 
     #[test]

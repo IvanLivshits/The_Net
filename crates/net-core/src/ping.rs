@@ -1,10 +1,10 @@
 use std::time::Duration;
 
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::sync::broadcast;
 
 use crate::{
-    error::{Error, Result},
+    error::{Error, Result, report},
     event::NetEvent,
     id::NodeId,
     paths::watch_paths,
@@ -12,20 +12,35 @@ use crate::{
 
 pub(crate) const ALPN: &[u8] = b"thenet/ping/0";
 
-const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+const PEER_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_PAYLOAD: usize = 64;
 
-pub(crate) async fn serve(conn: Connection, events: broadcast::Sender<NetEvent>) -> Result<()> {
+pub(crate) async fn serve(conn: Connection, events: broadcast::Sender<NetEvent>) {
     let peer = NodeId::new(conn.remote_id());
     let _ = events.send(NetEvent::Connected { peer });
     watch_paths(&conn, peer, events.clone());
 
-    while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-        let payload = recv.read_to_end(64).await.map_err(Error::stream)?;
-        send.write_all(&payload).await.map_err(Error::stream)?;
-        send.finish().map_err(Error::stream)?;
+    while let Ok((send, recv)) = conn.accept_bi().await {
+        let events = events.clone();
+        tokio::spawn(async move {
+            if let Err(error) = echo(send, recv).await {
+                let _ = events.send(NetEvent::StreamFailed {
+                    peer,
+                    reason: report(&error),
+                });
+            }
+        });
     }
     let _ = events.send(NetEvent::Disconnected { peer });
-    Ok(())
+}
+
+async fn echo(mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+    let payload = tokio::time::timeout(PEER_TIMEOUT, recv.read_to_end(MAX_PAYLOAD))
+        .await
+        .map_err(|_| Error::PeerTimeout(PEER_TIMEOUT))?
+        .map_err(Error::stream)?;
+    send.write_all(&payload).await.map_err(Error::stream)?;
+    send.finish().map_err(Error::stream)
 }
 
 pub(crate) async fn ping(conn: &Connection, seq: u32) -> Result<()> {
@@ -33,12 +48,97 @@ pub(crate) async fn ping(conn: &Connection, seq: u32) -> Result<()> {
     let msg = seq.to_be_bytes();
     send.write_all(&msg).await.map_err(Error::stream)?;
     send.finish().map_err(Error::stream)?;
-    let reply = tokio::time::timeout(REPLY_TIMEOUT, recv.read_to_end(64))
+    let reply = tokio::time::timeout(PEER_TIMEOUT, recv.read_to_end(MAX_PAYLOAD))
         .await
-        .map_err(|_| Error::ReplyTimeout(REPLY_TIMEOUT))?
+        .map_err(|_| Error::PeerTimeout(PEER_TIMEOUT))?
         .map_err(Error::stream)?;
     if reply != msg {
         return Err(Error::EchoMismatch);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{MAX_PAYLOAD, ping};
+    use crate::{
+        config::{Discovery, LocalDirectory, NodeConfig},
+        error::Error,
+        event::{Events, NetEvent},
+        identity::Identity,
+        node::Node,
+    };
+
+    async fn node(directory: &LocalDirectory) -> Node {
+        let config = NodeConfig {
+            identity: Identity::generate(),
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+        };
+        Node::bind(config).await.unwrap()
+    }
+
+    async fn stream_failure(events: &mut Events) -> NetEvent {
+        let waiting = async {
+            loop {
+                match events.next().await {
+                    Some(event @ NetEvent::StreamFailed { .. }) => return event,
+                    Some(_) => continue,
+                    None => panic!("the node closed"),
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("no stream failure within 5 s")
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_too_long_fails_alone_and_the_connection_keeps_working() {
+        let directory = LocalDirectory::new();
+        let (dialer, listener) = (node(&directory).await, node(&directory).await);
+        let mut events = listener.events();
+        let conn = dialer.connect(listener.id()).await.unwrap();
+
+        let (mut send, _recv) = conn.open_bi().await.unwrap();
+        send.write_all(&[0u8; MAX_PAYLOAD + 1]).await.unwrap();
+        send.finish().unwrap();
+
+        let failure = stream_failure(&mut events).await;
+        assert!(
+            matches!(failure, NetEvent::StreamFailed { peer, .. } if peer == dialer.id()),
+            "{failure:?}"
+        );
+        ping(&conn, 1).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_stalled_request_does_not_hold_up_the_next_one() {
+        let directory = LocalDirectory::new();
+        let (dialer, listener) = (node(&directory).await, node(&directory).await);
+        let conn = dialer.connect(listener.id()).await.unwrap();
+
+        let (mut stalled, _recv) = conn.open_bi().await.unwrap();
+        stalled.write_all(b"half").await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), ping(&conn, 1))
+            .await
+            .expect("the ping waited for the stalled request")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ping_fails_once_the_peer_is_gone() {
+        let directory = LocalDirectory::new();
+        let (dialer, listener) = (node(&directory).await, node(&directory).await);
+        let conn = dialer.connect(listener.id()).await.unwrap();
+        ping(&conn, 1).await.unwrap();
+
+        listener.close().await;
+
+        let error = ping(&conn, 2).await.unwrap_err();
+        assert!(matches!(error, Error::Stream(_)), "{error}");
+    }
 }

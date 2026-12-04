@@ -5,12 +5,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use net_core::{Events, Identity, Node, NodeConfig, NodeId};
+use net_core::{Discovery, Events, Identity, Node, NodeConfig, NodeId, RelayAddr};
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
     cli::{Cli, Cmd, default_key_file},
-    output::{current_route_text, event_line, ping_line},
+    output::{current_route_text, dial_hint, event_line, ping_line},
 };
 
 #[tokio::main]
@@ -27,24 +27,33 @@ async fn main() -> Result<()> {
         eprintln!("New node key created at {}", key_file.display());
     }
 
-    if let Cmd::Id = cli.cmd {
-        println!("{}", identity.id());
-        return Ok(());
+    match cli.cmd {
+        Cmd::Id => {
+            println!("{}", identity.id());
+            Ok(())
+        }
+        Cmd::Listen => {
+            let node = bind(identity, cli.relay, cli.port).await?;
+            let result = listen(&node).await;
+            node.close().await;
+            result
+        }
+        Cmd::Dial { key, count } => {
+            let node = bind(identity, cli.relay, cli.port).await?;
+            let result = dial(&node, key, count).await;
+            node.close().await;
+            result
+        }
     }
+}
 
-    let node = Node::bind(NodeConfig {
+async fn bind(identity: Identity, relay: Option<RelayAddr>, port: Option<u16>) -> Result<Node> {
+    let config = NodeConfig {
         identity,
-        relay: cli.relay,
-        port: cli.port,
-    })
-    .await?;
-
-    let result = match cli.cmd {
-        Cmd::Dial { key, count } => dial(&node, key, count).await,
-        _ => listen(&node).await,
+        discovery: Discovery::Public { relay },
+        port,
     };
-    node.close().await;
-    result
+    Ok(Node::bind(config).await?)
 }
 
 async fn listen(node: &Node) -> Result<()> {
@@ -69,6 +78,9 @@ async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
         Ok(conn) => conn,
         Err(error) => {
             printing.abort();
+            if let Some(hint) = dial_hint(&error) {
+                eprintln!("{hint}");
+            }
             return Err(error.into());
         }
     };

@@ -1,11 +1,14 @@
 use std::time::Duration;
 
-use net_core::{NetEvent, Route};
+use net_core::{Error, NetEvent, Route};
 
 pub fn event_line(event: &NetEvent) -> Option<String> {
     let line = match event {
         NetEvent::Online { relays } if relays.is_empty() => "online".to_string(),
-        NetEvent::Online { relays } => format!("relay    : {}", relays.join(", ")),
+        NetEvent::Online { relays } => {
+            let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
+            format!("relay    : {}", relays.join(", "))
+        }
         NetEvent::RelayUnreachable => {
             "warning: no relay reachable within 10s. Other nodes cannot find this one by key; \
              try --relay with your own relay."
@@ -14,6 +17,10 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         NetEvent::Connected { peer } => format!("[+] {} connected", peer.short()),
         NetEvent::Disconnected { peer } => format!("[-] {} disconnected", peer.short()),
         NetEvent::ConnectionFailed { reason } => format!("connection error: {reason}"),
+        NetEvent::StreamFailed { peer, reason } => {
+            format!("  [{}] request failed: {reason}", peer.short())
+        }
+        NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
         NetEvent::RouteOpened { peer, route } => {
             format!("  [{}] path opened   {}", peer.short(), route_text(route))
         }
@@ -40,6 +47,13 @@ pub fn route_text(route: &Route) -> String {
     }
 }
 
+pub fn dial_hint(error: &Error) -> Option<&'static str> {
+    match error {
+        Error::ConnectTimeout => Some("hint: is the other node running `net listen`?"),
+        _ => None,
+    }
+}
+
 pub fn current_route_text(route: Option<&Route>) -> String {
     route.map_or_else(|| "unknown".to_string(), route_text)
 }
@@ -60,9 +74,9 @@ pub fn ms(duration: Duration) -> f64 {
 mod tests {
     use std::{net::SocketAddr, time::Duration};
 
-    use net_core::{NetEvent, NodeId, Route};
+    use net_core::{Error, NetEvent, NodeId, Route};
 
-    use super::{current_route_text, event_line, ms, ping_line, route_text};
+    use super::{current_route_text, dial_hint, event_line, ms, ping_line, route_text};
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
 
@@ -85,7 +99,10 @@ mod tests {
     #[test]
     fn online_lists_the_relays() {
         let event = NetEvent::Online {
-            relays: vec!["https://a.example/".into(), "https://b.example/".into()],
+            relays: vec![
+                "https://a.example".parse().unwrap(),
+                "https://b.example".parse().unwrap(),
+            ],
         };
 
         assert_eq!(
@@ -126,6 +143,33 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_request_shows_the_peer_and_the_reason() {
+        let event = NetEvent::StreamFailed {
+            peer: peer(),
+            reason: "stream failed".into(),
+        };
+
+        assert_eq!(line(event), "  [bf585af6f8] request failed: stream failed");
+    }
+
+    #[test]
+    fn missed_events_show_how_many() {
+        assert_eq!(
+            line(NetEvent::EventsMissed { missed: 4 }),
+            "(4 events missed)"
+        );
+    }
+
+    #[test]
+    fn only_a_connect_timeout_gets_a_hint() {
+        assert_eq!(
+            dial_hint(&Error::ConnectTimeout),
+            Some("hint: is the other node running `net listen`?")
+        );
+        assert_eq!(dial_hint(&Error::EchoMismatch), None);
+    }
+
+    #[test]
     fn route_changes_show_the_peer_and_the_route() {
         let (peer, route) = (peer(), direct());
 
@@ -163,7 +207,7 @@ mod tests {
     fn route_text_names_the_kind_of_route() {
         assert_eq!(route_text(&direct()), "DIRECT 10.0.0.7:4000");
         assert_eq!(
-            route_text(&Route::Relay("https://relay.example/".into())),
+            route_text(&Route::Relay("https://relay.example".parse().unwrap())),
             "RELAY https://relay.example/"
         );
         assert_eq!(

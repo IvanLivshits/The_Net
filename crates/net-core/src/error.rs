@@ -21,7 +21,7 @@ pub enum Error {
     ReadKey { path: PathBuf, source: io::Error },
 
     /// The key file holds something other than a key.
-    #[error("{} is not 32-byte key", .path.display())]
+    #[error("{} is not a 32-byte key", .path.display())]
     KeyLength { path: PathBuf },
 
     /// A new key file could not be written.
@@ -33,7 +33,7 @@ pub enum Error {
     Bind(#[source] Source),
 
     /// The peer did not answer the connection attempt in time.
-    #[error("timed out connecting (is the other node running `net listen`?)")]
+    #[error("peer did not answer in time")]
     ConnectTimeout,
 
     /// The connection attempt was refused or failed.
@@ -44,9 +44,9 @@ pub enum Error {
     #[error("stream failed")]
     Stream(#[source] Source),
 
-    /// The peer did not reply in time.
-    #[error("no reply within {0:?}")]
-    ReplyTimeout(Duration),
+    /// The peer went silent in the middle of an exchange.
+    #[error("no answer from the peer within {0:?}")]
+    PeerTimeout(Duration),
 
     /// The peer replied with something other than what was sent.
     #[error("echo mismatch")]

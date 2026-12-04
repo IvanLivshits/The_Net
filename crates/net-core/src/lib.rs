@@ -10,7 +10,7 @@ mod node;
 mod paths;
 mod ping;
 
-pub use config::{NodeConfig, RelayAddr};
+pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
 pub use connection::Connection;
 pub use error::Error;
 pub use event::{Events, NetEvent, Route};

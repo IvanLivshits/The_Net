@@ -6,6 +6,7 @@ use n0_future::StreamExt;
 use tokio::sync::broadcast;
 
 use crate::{
+    config::RelayAddr,
     event::{NetEvent, Route},
     id::NodeId,
 };
@@ -20,7 +21,7 @@ pub(crate) fn current_route(conn: &Connection) -> Option<Route> {
 
 fn route(addr: &TransportAddr) -> Route {
     match addr {
-        TransportAddr::Relay(url) => Route::Relay(url.to_string()),
+        TransportAddr::Relay(url) => Route::Relay(RelayAddr::new(url.clone())),
         TransportAddr::Ip(ip) => Route::Direct(*ip),
         other => Route::Other(other.to_string()),
     }
@@ -58,7 +59,7 @@ mod tests {
     use iroh::{RelayUrl, TransportAddr};
 
     use super::route;
-    use crate::event::Route;
+    use crate::{config::RelayAddr, event::Route};
 
     #[test]
     fn an_ip_address_is_a_direct_route() {
@@ -73,6 +74,6 @@ mod tests {
 
         let route = route(&TransportAddr::Relay(url.clone()));
 
-        assert_eq!(route, Route::Relay(url.to_string()));
+        assert_eq!(route, Route::Relay(RelayAddr::new(url)));
     }
 }
