@@ -7,7 +7,7 @@ edition.workspace = true
 workspace = true
 
 [dependencies]
-anyhow.workspace = true
 iroh.workspace = true
 n0-future.workspace = true
+thiserror.workspace = true
 tokio.workspace = true

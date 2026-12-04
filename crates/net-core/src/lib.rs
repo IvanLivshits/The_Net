@@ -1,13 +1,19 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 mod config;
+mod connection;
+mod error;
+mod event;
+mod id;
 mod identity;
 mod node;
 mod paths;
 mod ping;
-#[cfg(test)]
-mod testing;
 
-pub use config::NetOpts;
-pub use identity::load_or_create_key;
-pub use node::{dial, listen};
+pub use config::{NodeConfig, RelayAddr};
+pub use connection::Connection;
+pub use error::Error;
+pub use event::{Events, NetEvent, Route};
+pub use id::NodeId;
+pub use identity::Identity;
+pub use node::Node;

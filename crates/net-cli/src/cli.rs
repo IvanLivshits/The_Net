@@ -1,7 +1,7 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use iroh::{EndpointId, RelayUrl};
+use net_core::{NodeId, RelayAddr};
 
 #[derive(Parser, Debug)]
 pub struct Cli {
@@ -9,10 +9,7 @@ pub struct Cli {
     pub key_file: Option<PathBuf>,
 
     #[arg(long, global = true, env = "NET_RELAY")]
-    pub relay: Option<RelayUrl>,
-
-    #[arg(long, global = true, conflicts_with = "relay")]
-    pub offline: bool,
+    pub relay: Option<RelayAddr>,
 
     #[arg(long, global = true)]
     pub port: Option<u16>,
@@ -26,11 +23,9 @@ pub enum Cmd {
     Id,
     Listen,
     Dial {
-        key: EndpointId,
+        key: NodeId,
         #[arg(long, default_value_t = 30)]
         count: u32,
-        #[arg(long = "addr")]
-        addrs: Vec<SocketAddr>,
     },
 }
 
@@ -45,7 +40,7 @@ pub fn default_key_file() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, path::Path};
+    use std::path::Path;
 
     use clap::{Parser, error::ErrorKind};
 
@@ -65,15 +60,13 @@ mod tests {
         let cli = Cli::try_parse_from(["net", "listen"]).unwrap();
 
         assert!(matches!(cli.cmd, Cmd::Listen));
-        assert!(!cli.offline);
         assert_eq!(cli.port, None);
     }
 
     #[test]
     fn accepts_global_flags_after_the_subcommand() {
-        let cli = Cli::try_parse_from(["net", "listen", "--offline", "--port", "4000"]).unwrap();
+        let cli = Cli::try_parse_from(["net", "listen", "--port", "4000"]).unwrap();
 
-        assert!(cli.offline);
         assert_eq!(cli.port, Some(4000));
     }
 
@@ -88,40 +81,29 @@ mod tests {
     fn dial_uses_defaults_when_only_the_key_is_given() {
         let cli = Cli::try_parse_from(["net", "dial", KEY]).unwrap();
 
-        let Cmd::Dial { key, count, addrs } = cli.cmd else {
+        let Cmd::Dial { key, count } = cli.cmd else {
             panic!("expected dial");
         };
         assert_eq!(key.to_string(), KEY);
         assert_eq!(count, 30);
-        assert!(addrs.is_empty());
     }
 
     #[test]
-    fn dial_reads_count_and_repeated_addresses() {
-        let cli = Cli::try_parse_from([
-            "net",
-            "dial",
-            KEY,
-            "--count",
-            "3",
-            "--addr",
-            "127.0.0.1:4000",
-            "--addr",
-            "127.0.0.1:4001",
-        ])
-        .unwrap();
+    fn dial_reads_the_count() {
+        let cli = Cli::try_parse_from(["net", "dial", KEY, "--count", "3"]).unwrap();
 
-        let Cmd::Dial { count, addrs, .. } = cli.cmd else {
+        let Cmd::Dial { count, .. } = cli.cmd else {
             panic!("expected dial");
         };
         assert_eq!(count, 3);
-        assert_eq!(
-            addrs,
-            [
-                SocketAddr::from(([127, 0, 0, 1], 4000)),
-                SocketAddr::from(([127, 0, 0, 1], 4001)),
-            ]
-        );
+    }
+
+    #[test]
+    fn dial_does_not_take_an_address() {
+        let error =
+            Cli::try_parse_from(["net", "dial", KEY, "--addr", "127.0.0.1:4000"]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
     }
 
     #[test]
@@ -132,12 +114,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_offline_together_with_relay() {
-        let error =
-            Cli::try_parse_from(["net", "--offline", "--relay", "https://relay.example", "id"])
-                .unwrap_err();
+    fn reads_the_relay_address() {
+        let cli = Cli::try_parse_from(["net", "--relay", "https://relay.example", "id"]).unwrap();
 
-        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        assert_eq!(cli.relay, Some("https://relay.example".parse().unwrap()));
+    }
+
+    #[test]
+    fn rejects_a_relay_that_is_not_an_address() {
+        let error = Cli::try_parse_from(["net", "--relay", "not an address", "id"]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
     }
 
     #[test]

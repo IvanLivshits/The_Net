@@ -1,0 +1,202 @@
+use std::time::Duration;
+
+use net_core::{NetEvent, Route};
+
+pub fn event_line(event: &NetEvent) -> Option<String> {
+    let line = match event {
+        NetEvent::Online { relays } if relays.is_empty() => "online".to_string(),
+        NetEvent::Online { relays } => format!("relay    : {}", relays.join(", ")),
+        NetEvent::RelayUnreachable => {
+            "warning: no relay reachable within 10s. Other nodes cannot find this one by key; \
+             try --relay with your own relay."
+                .to_string()
+        }
+        NetEvent::Connected { peer } => format!("[+] {} connected", peer.short()),
+        NetEvent::Disconnected { peer } => format!("[-] {} disconnected", peer.short()),
+        NetEvent::ConnectionFailed { reason } => format!("connection error: {reason}"),
+        NetEvent::RouteOpened { peer, route } => {
+            format!("  [{}] path opened   {}", peer.short(), route_text(route))
+        }
+        NetEvent::RouteClosed { peer, route } => {
+            format!("  [{}] path closed   {}", peer.short(), route_text(route))
+        }
+        NetEvent::RouteSelected { peer, route } => {
+            format!("  [{}] now using  -> {}", peer.short(), route_text(route))
+        }
+        NetEvent::RouteEventsMissed { peer, missed } => {
+            format!("  [{}] ({missed} path events missed)", peer.short())
+        }
+        _ => return None,
+    };
+    Some(line)
+}
+
+pub fn route_text(route: &Route) -> String {
+    match route {
+        Route::Direct(addr) => format!("DIRECT {addr}"),
+        Route::Relay(url) => format!("RELAY {url}"),
+        Route::Other(text) => text.clone(),
+        _ => "unknown".to_string(),
+    }
+}
+
+pub fn current_route_text(route: Option<&Route>) -> String {
+    route.map_or_else(|| "unknown".to_string(), route_text)
+}
+
+pub fn ping_line(seq: u32, rtt: Duration, route: Option<&Route>) -> String {
+    format!(
+        "ping {seq:>3}  rtt {:>6.1} ms  via {}",
+        ms(rtt),
+        current_route_text(route)
+    )
+}
+
+pub fn ms(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{net::SocketAddr, time::Duration};
+
+    use net_core::{NetEvent, NodeId, Route};
+
+    use super::{current_route_text, event_line, ms, ping_line, route_text};
+
+    const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
+
+    fn peer() -> NodeId {
+        KEY.parse().unwrap()
+    }
+
+    fn direct() -> Route {
+        Route::Direct(SocketAddr::from(([10, 0, 0, 7], 4000)))
+    }
+
+    fn line(event: NetEvent) -> String {
+        event_line(&event).unwrap()
+    }
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn online_lists_the_relays() {
+        let event = NetEvent::Online {
+            relays: vec!["https://a.example/".into(), "https://b.example/".into()],
+        };
+
+        assert_eq!(
+            line(event),
+            "relay    : https://a.example/, https://b.example/"
+        );
+    }
+
+    #[test]
+    fn online_without_relays_says_only_online() {
+        assert_eq!(line(NetEvent::Online { relays: Vec::new() }), "online");
+    }
+
+    #[test]
+    fn an_unreachable_relay_is_a_warning() {
+        assert!(line(NetEvent::RelayUnreachable).starts_with("warning: no relay reachable"));
+    }
+
+    #[test]
+    fn connects_and_disconnects_name_the_peer_by_its_short_key() {
+        assert_eq!(
+            line(NetEvent::Connected { peer: peer() }),
+            "[+] bf585af6f8 connected"
+        );
+        assert_eq!(
+            line(NetEvent::Disconnected { peer: peer() }),
+            "[-] bf585af6f8 disconnected"
+        );
+    }
+
+    #[test]
+    fn a_failed_connection_shows_the_reason() {
+        let event = NetEvent::ConnectionFailed {
+            reason: "stream failed".into(),
+        };
+
+        assert_eq!(line(event), "connection error: stream failed");
+    }
+
+    #[test]
+    fn route_changes_show_the_peer_and_the_route() {
+        let (peer, route) = (peer(), direct());
+
+        assert_eq!(
+            line(NetEvent::RouteOpened {
+                peer,
+                route: route.clone()
+            }),
+            "  [bf585af6f8] path opened   DIRECT 10.0.0.7:4000"
+        );
+        assert_eq!(
+            line(NetEvent::RouteClosed {
+                peer,
+                route: route.clone()
+            }),
+            "  [bf585af6f8] path closed   DIRECT 10.0.0.7:4000"
+        );
+        assert_eq!(
+            line(NetEvent::RouteSelected { peer, route }),
+            "  [bf585af6f8] now using  -> DIRECT 10.0.0.7:4000"
+        );
+    }
+
+    #[test]
+    fn missed_route_events_show_how_many() {
+        let event = NetEvent::RouteEventsMissed {
+            peer: peer(),
+            missed: 3,
+        };
+
+        assert_eq!(line(event), "  [bf585af6f8] (3 path events missed)");
+    }
+
+    #[test]
+    fn route_text_names_the_kind_of_route() {
+        assert_eq!(route_text(&direct()), "DIRECT 10.0.0.7:4000");
+        assert_eq!(
+            route_text(&Route::Relay("https://relay.example/".into())),
+            "RELAY https://relay.example/"
+        );
+        assert_eq!(
+            route_text(&Route::Other("carrier pigeon".into())),
+            "carrier pigeon"
+        );
+    }
+
+    #[test]
+    fn a_missing_route_is_unknown() {
+        assert_eq!(current_route_text(None), "unknown");
+        assert_eq!(current_route_text(Some(&direct())), "DIRECT 10.0.0.7:4000");
+    }
+
+    #[test]
+    fn ping_line_shows_number_time_and_route() {
+        let text = ping_line(7, Duration::from_micros(12_340), Some(&direct()));
+
+        assert_eq!(text, "ping   7  rtt   12.3 ms  via DIRECT 10.0.0.7:4000");
+    }
+
+    #[test]
+    fn ms_of_zero_is_zero() {
+        assert_close(ms(Duration::ZERO), 0.0);
+    }
+
+    #[test]
+    fn ms_converts_whole_seconds() {
+        assert_close(ms(Duration::from_secs(2)), 2000.0);
+    }
+
+    #[test]
+    fn ms_keeps_fractions_of_a_millisecond() {
+        assert_close(ms(Duration::from_micros(250)), 0.25);
+    }
+}

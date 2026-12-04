@@ -15,6 +15,5 @@ net-core.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
-iroh.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true

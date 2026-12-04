@@ -3,42 +3,50 @@ use iroh::{
     endpoint::{Connection, PathEvent},
 };
 use n0_future::StreamExt;
+use tokio::sync::broadcast;
 
-pub(crate) fn current_path(conn: &Connection) -> String {
+use crate::{
+    event::{NetEvent, Route},
+    id::NodeId,
+};
+
+pub(crate) fn current_route(conn: &Connection) -> Option<Route> {
     let paths = conn.paths();
-    match paths.iter().find(|p| p.is_selected()) {
-        Some(p) => describe(p.remote_addr()),
-        None => "unknown".into(),
-    }
+    paths
+        .iter()
+        .find(|path| path.is_selected())
+        .map(|path| route(path.remote_addr()))
 }
 
-fn describe(addr: &TransportAddr) -> String {
+fn route(addr: &TransportAddr) -> Route {
     match addr {
-        TransportAddr::Relay(url) => format!("RELAY {url}"),
-        TransportAddr::Ip(ip) => format!("DIRECT {ip}"),
-        other => format!("{other}",),
+        TransportAddr::Relay(url) => Route::Relay(url.to_string()),
+        TransportAddr::Ip(ip) => Route::Direct(*ip),
+        other => Route::Other(other.to_string()),
     }
 }
 
-pub(crate) fn watch_paths(conn: &Connection, label: String) {
-    let mut events = conn.path_events();
+pub(crate) fn watch_paths(conn: &Connection, peer: NodeId, events: broadcast::Sender<NetEvent>) {
+    let mut path_events = conn.path_events();
     tokio::spawn(async move {
-        while let Some(ev) = events.next().await {
-            match ev {
-                PathEvent::Opened { remote_addr, .. } => {
-                    println!("  [{label}] path opened   {}", describe(&remote_addr))
-                }
-                PathEvent::Closed { remote_addr, .. } => {
-                    println!("  [{label}] path closed   {}", describe(&remote_addr))
-                }
-                PathEvent::Selected { remote_addr, .. } => {
-                    println!("  [{label}] now using  -> {}", describe(&remote_addr))
-                }
-                PathEvent::Lagged { missed, .. } => {
-                    println!("  [{label}] ({missed} path events missed)")
-                }
-                _ => {}
-            }
+        while let Some(path_event) = path_events.next().await {
+            let event = match path_event {
+                PathEvent::Opened { remote_addr, .. } => NetEvent::RouteOpened {
+                    peer,
+                    route: route(&remote_addr),
+                },
+                PathEvent::Closed { remote_addr, .. } => NetEvent::RouteClosed {
+                    peer,
+                    route: route(&remote_addr),
+                },
+                PathEvent::Selected { remote_addr, .. } => NetEvent::RouteSelected {
+                    peer,
+                    route: route(&remote_addr),
+                },
+                PathEvent::Lagged { missed, .. } => NetEvent::RouteEventsMissed { peer, missed },
+                _ => continue,
+            };
+            let _ = events.send(event);
         }
     });
 }
@@ -49,32 +57,22 @@ mod tests {
 
     use iroh::{RelayUrl, TransportAddr};
 
-    use super::{current_path, describe};
-    use crate::testing::connected_pair;
-
-    #[tokio::test]
-    async fn current_path_is_the_direct_address_of_the_peer() {
-        let pair = connected_pair().await;
-
-        assert_eq!(
-            current_path(&pair.outgoing),
-            format!("DIRECT {}", pair.listener_addr)
-        );
-    }
+    use super::route;
+    use crate::event::Route;
 
     #[test]
-    fn describes_an_ip_address_as_direct() {
+    fn an_ip_address_is_a_direct_route() {
         let addr = SocketAddr::from(([127, 0, 0, 1], 4000));
 
-        assert_eq!(describe(&TransportAddr::Ip(addr)), "DIRECT 127.0.0.1:4000");
+        assert_eq!(route(&TransportAddr::Ip(addr)), Route::Direct(addr));
     }
 
     #[test]
-    fn describes_a_relay_url_as_relay() {
+    fn a_relay_url_is_a_relay_route() {
         let url: RelayUrl = "https://relay.example".parse().unwrap();
 
-        let text = describe(&TransportAddr::Relay(url));
+        let route = route(&TransportAddr::Relay(url.clone()));
 
-        assert!(text.starts_with("RELAY https://relay.example"), "{text}");
+        assert_eq!(route, Route::Relay(url.to_string()));
     }
 }

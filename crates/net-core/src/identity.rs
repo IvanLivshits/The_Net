@@ -1,34 +1,75 @@
 use std::{
+    fmt,
     fs::{create_dir_all, read},
+    io,
     path::Path as FsPath,
 };
 
-use anyhow::{Context, Result};
 use iroh::SecretKey;
 
-pub fn load_or_create_key(path: &FsPath) -> Result<SecretKey> {
-    if path.exists() {
-        let bytes = read(path).with_context(|| format!("reading {}", path.display()))?;
-        let bytes: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .with_context(|| format!("{} is not 32-byte key", path.display()))?;
-        return Ok(SecretKey::from_bytes(&bytes));
+use crate::{
+    error::{Error, Result},
+    id::NodeId,
+};
+
+/// The secret key of a node. It never leaves the core and is never printed.
+pub struct Identity(SecretKey);
+
+impl Identity {
+    /// Creates a new identity that is not stored anywhere.
+    pub fn generate() -> Self {
+        Self(SecretKey::generate())
     }
 
-    let secret = SecretKey::generate();
+    /// Reads the identity from the key file, creating the file on first use.
+    pub fn load_or_create(path: &FsPath) -> Result<Self> {
+        if path.exists() {
+            let bytes = read(path).map_err(|source| Error::ReadKey {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            let bytes: [u8; 32] = bytes.as_slice().try_into().map_err(|_| Error::KeyLength {
+                path: path.to_path_buf(),
+            })?;
+            return Ok(Self(SecretKey::from_bytes(&bytes)));
+        }
 
+        let secret = SecretKey::generate();
+
+        create(path, &secret.to_bytes()).map_err(|source| Error::WriteKey {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Ok(Self(secret))
+    }
+
+    /// The public key that other nodes use to reach this one.
+    pub fn id(&self) -> NodeId {
+        NodeId::new(self.0.public())
+    }
+
+    pub(crate) fn into_secret(self) -> SecretKey {
+        self.0
+    }
+}
+
+impl fmt::Debug for Identity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Identity")
+            .field("id", &self.id().to_string())
+            .finish_non_exhaustive()
+    }
+}
+
+fn create(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         create_dir_all(dir)?;
     }
-
-    write_private(path, &secret.to_bytes())?;
-    eprintln!("New node key created at {}", path.display());
-    Ok(secret)
+    write_private(path, bytes)
 }
 
 #[cfg(unix)]
-fn write_private(path: &FsPath, bytes: &[u8]) -> Result<()> {
+fn write_private(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -36,14 +77,12 @@ fn write_private(path: &FsPath, bytes: &[u8]) -> Result<()> {
         .mode(0o600)
         .open(path)?;
 
-    f.write_all(bytes)?;
-    Ok(())
+    f.write_all(bytes)
 }
 
 #[cfg(not(unix))]
-fn write_private(path: &FsPath, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes)?;
-    Ok(())
+fn write_private(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
+    std::fs::write(path, bytes)
 }
 
 #[cfg(test)]
@@ -53,7 +92,8 @@ mod tests {
         path::PathBuf,
     };
 
-    use super::{load_or_create_key, write_private};
+    use super::{Identity, write_private};
+    use crate::error::Error;
 
     struct TempDir(PathBuf);
 
@@ -81,9 +121,9 @@ mod tests {
         let dir = TempDir::new("creates");
         let path = dir.file("node.key");
 
-        let secret = load_or_create_key(&path).unwrap();
+        let identity = Identity::load_or_create(&path).unwrap();
 
-        assert_eq!(read(&path).unwrap(), secret.to_bytes());
+        assert_eq!(read(&path).unwrap(), identity.0.to_bytes());
     }
 
     #[test]
@@ -91,7 +131,7 @@ mod tests {
         let dir = TempDir::new("parents");
         let path = dir.file("a").join("b").join("node.key");
 
-        load_or_create_key(&path).unwrap();
+        Identity::load_or_create(&path).unwrap();
 
         assert!(path.is_file());
     }
@@ -101,10 +141,10 @@ mod tests {
         let dir = TempDir::new("reload");
         let path = dir.file("node.key");
 
-        let first = load_or_create_key(&path).unwrap();
-        let second = load_or_create_key(&path).unwrap();
+        let first = Identity::load_or_create(&path).unwrap();
+        let second = Identity::load_or_create(&path).unwrap();
 
-        assert_eq!(first.public(), second.public());
+        assert_eq!(first.id(), second.id());
     }
 
     #[test]
@@ -114,9 +154,9 @@ mod tests {
         let bytes = [7u8; 32];
         write(&path, bytes).unwrap();
 
-        let secret = load_or_create_key(&path).unwrap();
+        let identity = Identity::load_or_create(&path).unwrap();
 
-        assert_eq!(secret.to_bytes(), bytes);
+        assert_eq!(identity.0.to_bytes(), bytes);
         assert_eq!(read(&path).unwrap(), bytes);
     }
 
@@ -126,9 +166,10 @@ mod tests {
         let path = dir.file("node.key");
         write(&path, [1u8; 5]).unwrap();
 
-        let error = load_or_create_key(&path).unwrap_err();
+        let error = Identity::load_or_create(&path).unwrap_err();
 
-        assert!(format!("{error:#}").contains("is not 32-byte key"));
+        assert!(matches!(error, Error::KeyLength { .. }), "{error}");
+        assert!(error.to_string().contains("is not 32-byte key"));
     }
 
     #[test]
@@ -164,5 +205,46 @@ mod tests {
 
         assert!(write_private(&path, &[2u8; 32]).is_err());
         assert_eq!(read(&path).unwrap(), [1u8; 32]);
+    }
+
+    #[test]
+    fn generated_identities_differ() {
+        assert_ne!(Identity::generate().id(), Identity::generate().id());
+    }
+
+    #[test]
+    fn id_is_the_public_half_of_the_key() {
+        let identity = Identity::generate();
+        let public = identity.0.public();
+
+        assert_eq!(identity.id().to_string(), public.to_string());
+        assert_eq!(identity.into_secret().public(), public);
+    }
+
+    #[test]
+    fn debug_output_shows_the_id_and_not_the_secret() {
+        let identity = Identity::generate();
+        let secret: String = identity
+            .0
+            .to_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        let text = format!("{identity:?}");
+
+        assert!(text.contains(&identity.id().to_string()), "{text}");
+        assert!(!text.contains(&secret));
+    }
+
+    #[test]
+    fn reports_a_key_file_that_cannot_be_written() {
+        let dir = TempDir::new("blocked");
+        let blocker = dir.file("blocker");
+        write(&blocker, b"file").unwrap();
+
+        let error = Identity::load_or_create(&blocker.join("node.key")).unwrap_err();
+
+        assert!(matches!(error, Error::WriteKey { .. }), "{error}");
     }
 }

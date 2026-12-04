@@ -1,233 +1,124 @@
-use std::{
-    net::SocketAddr,
-    time::{Duration, Instant},
-};
+use std::{net::SocketAddr, sync::Mutex, time::Duration};
 
-use anyhow::{Context, Result, bail};
-use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr, endpoint::presets,
-};
+use iroh::{Endpoint, RelayMode, endpoint::presets};
+use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
-    config::NetOpts,
-    paths::{current_path, watch_paths},
-    ping::{ALPN, ping, serve},
+    config::NodeConfig,
+    connection::Connection,
+    error::{Error, Result, report},
+    event::{Events, NetEvent},
+    id::NodeId,
+    paths::watch_paths,
+    ping::{ALPN, serve},
 };
 
-async fn bind(secret: SecretKey, opts: &NetOpts, accept: bool) -> Result<Endpoint> {
-    let mut builder = if opts.offline {
-        Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
-    } else {
-        Endpoint::builder(presets::N0)
+const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const EVENT_BUFFER: usize = 256;
+
+/// A running node: it accepts connections from other nodes and can dial them by key.
+#[derive(Debug)]
+pub struct Node {
+    endpoint: Endpoint,
+    events: broadcast::Sender<NetEvent>,
+    backlog: Mutex<Option<broadcast::Receiver<NetEvent>>>,
+    accepting: JoinHandle<()>,
+    announcing: JoinHandle<()>,
+}
+
+impl Node {
+    /// Starts a node with the given configuration.
+    pub async fn bind(config: NodeConfig) -> Result<Self> {
+        let mut builder = Endpoint::builder(presets::N0)
+            .secret_key(config.identity.into_secret())
+            .alpns(vec![ALPN.to_vec()]);
+
+        if let Some(relay) = &config.relay {
+            builder = builder.relay_mode(RelayMode::Custom(relay.url().into()));
+        }
+
+        if let Some(port) = config.port {
+            builder = builder
+                .bind_addr(SocketAddr::from(([0, 0, 0, 0], port)))
+                .map_err(Error::bind)?;
+        }
+
+        let endpoint = builder.bind().await.map_err(Error::bind)?;
+        let (events, backlog) = broadcast::channel(EVENT_BUFFER);
+
+        Ok(Self {
+            accepting: tokio::spawn(accept(endpoint.clone(), events.clone())),
+            announcing: tokio::spawn(announce(endpoint.clone(), events.clone())),
+            backlog: Mutex::new(Some(backlog)),
+            endpoint,
+            events,
+        })
+    }
+
+    /// The key other nodes use to reach this one.
+    pub fn id(&self) -> NodeId {
+        NodeId::new(self.endpoint.id())
+    }
+
+    /// Connects to the node with the given key.
+    pub async fn dial(&self, id: NodeId) -> Result<Connection> {
+        let _ = tokio::time::timeout(ONLINE_TIMEOUT, self.endpoint.online()).await;
+
+        let conn = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            self.endpoint.connect(id.endpoint_id(), ALPN),
+        )
+        .await
+        .map_err(|_| Error::ConnectTimeout)?
+        .map_err(Error::connect)?;
+
+        watch_paths(&conn, id, self.events.clone());
+        Ok(Connection::new(conn, id))
+    }
+
+    /// The events of this node. The first caller also gets everything that happened since `bind`.
+    pub fn events(&self) -> Events {
+        let backlog = self.backlog.lock().ok().and_then(|mut slot| slot.take());
+        Events::new(backlog.unwrap_or_else(|| self.events.subscribe()))
+    }
+
+    /// Stops the node and closes its connections.
+    pub async fn close(self) {
+        self.accepting.abort();
+        self.announcing.abort();
+        self.endpoint.close().await;
+    }
+}
+
+async fn announce(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
+    let online = tokio::time::timeout(ONLINE_TIMEOUT, endpoint.online()).await;
+    let event = match online {
+        Ok(()) => NetEvent::Online {
+            relays: endpoint
+                .addr()
+                .relay_urls()
+                .map(|url| url.to_string())
+                .collect(),
+        },
+        Err(_) => NetEvent::RelayUnreachable,
     };
-
-    builder = builder.secret_key(secret);
-
-    if let Some(url) = opts.relay.clone() {
-        builder = builder.relay_mode(RelayMode::Custom(url.into()));
-    }
-
-    if let Some(port) = opts.port {
-        builder = builder
-            .bind_addr(SocketAddr::from(([0, 0, 0, 0], port)))
-            .context("bad bind address")?;
-    }
-
-    if accept {
-        builder = builder.alpns(vec![ALPN.to_vec()]);
-    }
-
-    let endpoint = builder.bind().await.context("binding endpoint")?;
-
-    if !opts.offline
-        && tokio::time::timeout(Duration::from_secs(10), endpoint.online())
-            .await
-            .is_err()
-    {
-        eprintln!(
-            "warning: no relay reachable within 10s. Dialing by key alone won't work; \n\
-                \x20         use --addr with a direct address, or --relay with your own relay."
-        );
-    }
-    Ok(endpoint)
+    let _ = events.send(event);
 }
 
-fn print_self(endpoint: &Endpoint) {
-    let addr = endpoint.addr();
-
-    println!("node key : {}", endpoint.id());
-
-    for relay in addr.relay_urls() {
-        println!("relay    : {relay}");
-    }
-
-    for ip in addr.ip_addrs() {
-        println!("direct    : {ip}");
-    }
-}
-
-pub async fn listen(secret: SecretKey, opts: NetOpts) -> Result<()> {
-    let endpoint = bind(secret, &opts, true).await?;
-
-    print_self(&endpoint);
-
-    println!("\n waiting for connections. on the other machine run:");
-
-    if opts.offline {
-        let hint = endpoint
-            .addr()
-            .ip_addrs()
-            .next()
-            .map(|a| a.to_string())
-            .unwrap_or_default();
-
-        println!(" net --offline dial {} --addr {hint}\n", endpoint.id());
-    } else {
-        println!(" net dial {}\n", endpoint.id());
-    }
-
-    loop {
-        tokio::select! {
-            incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { break };
-
-                tokio::spawn(async move {
-                    match incoming.await {
-                        Ok(conn) => {
-                            if let Err(e) = serve(conn).await {
-                                eprintln!("connection error: {e:#}");
-                            }
-                        }
-                        Err(e) => eprintln!("handshake failed: {e:#}"),
-                    }
+async fn accept(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
+    while let Some(incoming) = endpoint.accept().await {
+        let events = events.clone();
+        tokio::spawn(async move {
+            let served = match incoming.await {
+                Ok(conn) => serve(conn, events.clone()).await,
+                Err(error) => Err(Error::connect(error)),
+            };
+            if let Err(error) = served {
+                let _ = events.send(NetEvent::ConnectionFailed {
+                    reason: report(&error),
                 });
             }
-            _ = tokio::signal::ctrl_c() => break,
-        }
-    }
-    endpoint.close().await;
-    Ok(())
-}
-
-pub async fn dial(
-    secret: SecretKey,
-    opts: NetOpts,
-    key: EndpointId,
-    count: u32,
-    addrs: Vec<SocketAddr>,
-) -> Result<()> {
-    let endpoint = bind(secret, &opts, false).await?;
-    let result = dial_inner(&endpoint, key, count, addrs).await;
-    endpoint.close().await;
-    result
-}
-
-async fn dial_inner(
-    endpoint: &Endpoint,
-    key: EndpointId,
-    count: u32,
-    addrs: Vec<SocketAddr>,
-) -> Result<()> {
-    println!("me       : {}", endpoint.id().fmt_short());
-    println!("dialing  : {key}");
-
-    let target = EndpointAddr::from_parts(key, addrs.into_iter().map(TransportAddr::Ip));
-
-    let started = Instant::now();
-    let conn = tokio::time::timeout(Duration::from_secs(20), endpoint.connect(target, ALPN))
-        .await
-        .context("timed out connecting (is the other node running `net listen`?)")?
-        .context("connecting")?;
-    println!(
-        "connected in {:?} via {}\n",
-        started.elapsed(),
-        current_path(&conn)
-    );
-    watch_paths(&conn, "remote".into());
-
-    let mut ok = 0u32;
-    for seq in 0..count {
-        let t = Instant::now();
-        match ping(&conn, seq).await {
-            Ok(()) => {
-                ok += 1;
-                println!(
-                    "ping {seq:>3}  rtt {:>6.1} ms  via {}",
-                    ms(t.elapsed()),
-                    current_path(&conn)
-                );
-            }
-            Err(e) => println!("ping {seq:>3}  failed: {e:#}"),
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-
-    println!("\n{ok}/{count} pings answered");
-    conn.close(0u32.into(), b"bye");
-    if ok == 0 {
-        bail!("no ping got through");
-    }
-    Ok(())
-}
-
-fn ms(d: Duration) -> f64 {
-    d.as_secs_f64() * 1000.0
-}
-
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use iroh::SecretKey;
-
-    use super::{bind, ms};
-    use crate::config::NetOpts;
-
-    fn offline() -> NetOpts {
-        NetOpts {
-            relay: None,
-            offline: true,
-            port: None,
-        }
-    }
-
-    fn assert_close(actual: f64, expected: f64) {
-        assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
-    }
-
-    #[tokio::test]
-    async fn bind_gives_the_endpoint_the_identity_of_the_key() {
-        let secret = SecretKey::generate();
-        let id = secret.public();
-
-        let endpoint = bind(secret, &offline(), false).await.unwrap();
-
-        assert_eq!(endpoint.id(), id);
-    }
-
-    #[tokio::test]
-    async fn offline_bind_does_not_wait_for_a_relay() {
-        let bound = tokio::time::timeout(
-            Duration::from_secs(5),
-            bind(SecretKey::generate(), &offline(), true),
-        )
-        .await;
-
-        assert!(bound.is_ok(), "offline bind took longer than 5 s");
-    }
-
-    #[test]
-    fn ms_of_zero_is_zero() {
-        assert_close(ms(Duration::ZERO), 0.0);
-    }
-
-    #[test]
-    fn ms_converts_whole_seconds() {
-        assert_close(ms(Duration::from_secs(2)), 2000.0);
-    }
-
-    #[test]
-    fn ms_keeps_fractions_of_a_millisecond() {
-        assert_close(ms(Duration::from_micros(250)), 0.25);
+        });
     }
 }
