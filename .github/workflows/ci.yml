@@ -1,8 +1,9 @@
 name: ci
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -17,8 +18,6 @@ env:
 jobs:
   test:
     name: test
-    # A pull request from a branch of this repository is already covered by its push run.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -43,7 +42,6 @@ jobs:
 
   lint:
     name: fmt, clippy
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -71,7 +69,6 @@ jobs:
 
   audit:
     name: dependency audit
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

@@ -22,7 +22,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-CI runs the same checks and audits the dependencies on every push. The binaries are built only when a change lands on `main`.
+CI runs the same checks and audits the dependencies on every push to a pull request and on `main`. The binaries are built only when a change lands on `main`.
 
 ## Language
 
