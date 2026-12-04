@@ -4,14 +4,29 @@ use clap::{Parser, Subcommand};
 use net_core::{NodeId, RelayAddr};
 
 #[derive(Parser, Debug)]
+#[command(
+    name = "net",
+    version,
+    about = "Connect devices by public key instead of IP address"
+)]
 pub struct Cli {
-    #[arg(long, global = true, env = "NET_KEY_FILE")]
+    #[arg(
+        long,
+        global = true,
+        env = "NET_KEY_FILE",
+        help = "File with the secret key of this node [default: ~/.thenet/node.key]"
+    )]
     pub key_file: Option<PathBuf>,
 
-    #[arg(long, global = true, env = "NET_RELAY")]
+    #[arg(
+        long,
+        global = true,
+        env = "NET_RELAY",
+        help = "URL of a relay to use instead of the default ones"
+    )]
     pub relay: Option<RelayAddr>,
 
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help = "UDP port to bind [default: a free port]")]
     pub port: Option<u16>,
 
     #[command(subcommand)]
@@ -20,11 +35,19 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
+    #[command(about = "Print the public key of this node")]
     Id,
+    #[command(about = "Wait for connections and answer pings until Ctrl-C")]
     Listen,
+    #[command(about = "Connect to a node by its key and send it pings")]
     Dial {
+        #[arg(help = "Public key of the node to connect to, as printed by `net id`")]
         key: NodeId,
-        #[arg(long, default_value_t = 30)]
+        #[arg(
+            long,
+            default_value_t = 30,
+            help = "Number of pings to send, one per second"
+        )]
         count: u32,
     },
 }

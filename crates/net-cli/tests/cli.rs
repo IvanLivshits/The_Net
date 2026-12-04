@@ -82,3 +82,31 @@ fn the_first_run_reports_the_new_key_file_and_later_runs_do_not() {
     assert!(String::from_utf8_lossy(&first.stderr).contains(&notice));
     assert!(!String::from_utf8_lossy(&second.stderr).contains("New node key"));
 }
+
+#[test]
+fn help_describes_every_command_and_flag() {
+    let dir = TempDir::new("help");
+    let key_file = dir.file("node.key");
+
+    let top = stdout(&net(&key_file).arg("--help").output().unwrap());
+    let dial = stdout(&net(&key_file).args(["dial", "--help"]).output().unwrap());
+
+    for text in [
+        "Connect devices by public key instead of IP address",
+        "Print the public key of this node",
+        "Wait for connections and answer pings until Ctrl-C",
+        "Connect to a node by its key and send it pings",
+        "File with the secret key of this node",
+        "URL of a relay to use instead of the default ones",
+        "UDP port to bind",
+    ] {
+        assert!(top.contains(text), "missing `{text}` in:\n{top}");
+    }
+    for text in [
+        "Public key of the node to connect to",
+        "Number of pings to send, one per second",
+    ] {
+        assert!(dial.contains(text), "missing `{text}` in:\n{dial}");
+    }
+    assert!(!key_file.exists());
+}
