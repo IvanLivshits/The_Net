@@ -38,24 +38,32 @@ impl RootStore {
     /// already holds a record or a key, nothing is written. After a crash in the middle the
     /// directory is unfinished: `init` refuses it, and the person removes it by hand.
     pub fn init(&self) -> Result<PersonId> {
-        match self.stage()? {
-            Stage::Empty => {}
-            Stage::Unfinished(present) => return Err(self.incomplete(present)),
-            Stage::Complete => {
-                return Err(Error::RecordExists {
-                    path: self.dir.join(RECORD),
-                });
-            }
-        }
-
         let current = RootKey::generate()?;
         let next = RootKey::generate()?;
-        let record = InceptionRecord::new(&current.public(), &next.public());
+        self.create(&current, &next)
+    }
 
-        self.save_next(&next)?;
-        self.save_current(&current)?;
-        self.save_record(&record)?;
-        Ok(record.person_id())
+    /// Restores a person from the backup strings of the current key and the next key. Returns
+    /// the id of the person.
+    ///
+    /// With `expect`, the keys must belong to that person. The directory must be empty, as
+    /// for [`RootStore::init`]. Nothing is written if a string, the person or the directory
+    /// is refused.
+    pub fn import(&self, current: &str, next: &str, expect: Option<&PersonId>) -> Result<PersonId> {
+        let current = RootKey::from_backup(current, RootSlot::Current)?;
+        let next = RootKey::from_backup(next, RootSlot::Next)?;
+
+        let found = InceptionRecord::new(&current.public(), &next.public()).person_id();
+        if let Some(expected) = expect
+            && *expected != found
+        {
+            return Err(Error::PersonMismatch {
+                expected: *expected,
+                found,
+            });
+        }
+
+        self.create(&current, &next)
     }
 
     /// Reads the stored identity and checks that the keys on disk belong to its inception record.
@@ -150,6 +158,25 @@ impl RootStore {
             |path| Error::RecordMissing { path },
             |path, source| Error::InvalidRecord { path, source },
         )
+    }
+
+    fn create(&self, current: &RootKey, next: &RootKey) -> Result<PersonId> {
+        match self.stage()? {
+            Stage::Empty => {}
+            Stage::Unfinished(present) => return Err(self.incomplete(present)),
+            Stage::Complete => {
+                return Err(Error::RecordExists {
+                    path: self.dir.join(RECORD),
+                });
+            }
+        }
+
+        let record = InceptionRecord::new(&current.public(), &next.public());
+
+        self.save_next(next)?;
+        self.save_current(current)?;
+        self.save_record(&record)?;
+        Ok(record.person_id())
     }
 
     fn stage(&self) -> Result<Stage> {
@@ -266,7 +293,7 @@ mod tests {
         backup::RootSlot,
         error::{Error, report},
         fs::testing::TempDir,
-        person::InceptionRecord,
+        person::{InceptionRecord, PersonId},
         root::RootKey,
     };
 
@@ -719,6 +746,153 @@ mod tests {
         for text in [format!("{error}"), format!("{error:?}"), report(&error)] {
             assert!(!text.contains(&secret), "{text}");
             assert!(!text.contains(&backup), "{text}");
+        }
+    }
+
+    fn exported(dir: &TempDir) -> (RootStore, PersonId, String, String) {
+        let source = RootStore::new(&dir.file("source"));
+        let id = source.init().unwrap();
+        let current = source.export(RootSlot::Current).unwrap().to_string();
+        let next = source.export(RootSlot::Next).unwrap().to_string();
+        (source, id, current, next)
+    }
+
+    fn typo(text: &str) -> String {
+        let last = if text.ends_with('a') { 'b' } else { 'a' };
+        format!("{}{last}", &text[..text.len() - 1])
+    }
+
+    #[test]
+    fn import_restores_the_exported_identity_in_an_empty_store() {
+        let dir = TempDir::new("import");
+        let (source, id, current, next) = exported(&dir);
+        let store = store(&dir);
+
+        let imported = store.import(&current, &next, None).unwrap();
+
+        assert_eq!(imported, id);
+        let status = store.status().unwrap();
+        assert_eq!(*status.person_id(), id);
+        assert!(status.next_on_device());
+        assert_eq!(contents(&store), contents(&source));
+    }
+
+    #[test]
+    fn import_refuses_strings_that_changed_places_and_writes_nothing() {
+        let dir = TempDir::new("import-swapped");
+        let (_, _, current, next) = exported(&dir);
+        let store = store(&dir);
+
+        let error = store.import(&next, &current, None).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                Error::WrongRootSlot {
+                    expected: RootSlot::Current,
+                    found: RootSlot::Next
+                }
+            ),
+            "{error}"
+        );
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn import_refuses_a_mistyped_string_and_writes_nothing() {
+        let dir = TempDir::new("import-typo");
+        let (_, _, current, next) = exported(&dir);
+        let store = store(&dir);
+
+        for (current, next) in [(typo(&current), next.clone()), (current, typo(&next))] {
+            let error = store.import(&current, &next, None).unwrap_err();
+
+            assert!(matches!(error, Error::BackupChecksum), "{error}");
+            assert!(!store.dir.exists());
+        }
+    }
+
+    #[test]
+    fn import_accepts_the_expected_person() {
+        let dir = TempDir::new("import-expect");
+        let (_, id, current, next) = exported(&dir);
+        let store = store(&dir);
+
+        assert_eq!(store.import(&current, &next, Some(&id)).unwrap(), id);
+    }
+
+    #[test]
+    fn import_refuses_keys_of_another_person_and_writes_nothing() {
+        let dir = TempDir::new("import-other");
+        let (_, id, current, next) = exported(&dir);
+        let other = record().person_id();
+        let store = store(&dir);
+
+        let error = store.import(&current, &next, Some(&other)).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::PersonMismatch { expected, found }
+                if *expected == other && *found == id),
+            "{error}"
+        );
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn import_refuses_a_complete_identity_and_changes_nothing() {
+        let dir = TempDir::new("import-complete");
+        let (_, _, current, next) = exported(&dir);
+        let store = store(&dir);
+        store.init().unwrap();
+        let before = contents(&store);
+
+        let error = store.import(&current, &next, None).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RecordExists { path } if *path == store.dir.join("inception.record")),
+            "{error}"
+        );
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn import_refuses_an_unfinished_identity_and_changes_nothing() {
+        let dir = TempDir::new("import-unfinished");
+        let (_, _, current, next) = exported(&dir);
+        let store = store(&dir);
+        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        let before = contents(&store);
+
+        let error = store.import(&current, &next, None).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::IncompleteRoot { dir, present }
+                if *dir == store.dir && *present == store.dir.join("current.key")),
+            "{error}"
+        );
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn errors_of_import_show_no_backup_string() {
+        let dir = TempDir::new("import-errors");
+        let (_, _, current, next) = exported(&dir);
+        let other = record().person_id();
+        let store = store(&dir);
+        let mistyped = typo(&current);
+
+        for error in [
+            store.import(&next, &current, None).unwrap_err(),
+            store.import(&mistyped, &next, None).unwrap_err(),
+            store.import("tnk_short", &next, None).unwrap_err(),
+            store.import(&current, &next, Some(&other)).unwrap_err(),
+        ] {
+            for text in [format!("{error}"), format!("{error:?}"), report(&error)] {
+                for secret in [&current, &next, &mistyped] {
+                    assert!(!text.contains(secret.as_str()), "{text}");
+                }
+                assert!(!text.contains("tnk_"), "{text}");
+            }
         }
     }
 

@@ -1,23 +1,27 @@
 mod cli;
+mod input;
 mod output;
 
 use std::{
-    path::PathBuf,
+    io::{IsTerminal, stdin},
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    Discovery, Error, Events, Identity, Node, NodeConfig, NodeId, RelayAddr, RootSlot, RootStore,
+    Discovery, Error, Events, Identity, Node, NodeConfig, NodeId, PersonId, RelayAddr, RootSlot,
+    RootStore,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
     cli::{Cli, Cmd, RootCmd, default_key_file, default_root_dir, export_slot},
+    input::read_backups,
     output::{
-        current_route_text, dial_hint, event_line, export_warning, init_notice, ping_line,
-        root_refusal, status_text,
+        current_route_text, dial_hint, event_line, export_warning, identity_exists, import_notice,
+        import_prompt, init_notice, input_refusal, ping_line, root_refusal, status_text,
     },
 };
 
@@ -51,6 +55,9 @@ async fn main() -> Result<()> {
         Cmd::Root {
             cmd: RootCmd::Export { next, .. },
         } => root_export(cli.root_dir, export_slot(next)).await,
+        Cmd::Root {
+            cmd: RootCmd::Import { expect },
+        } => root_import(cli.root_dir, expect).await,
     }
 }
 
@@ -103,6 +110,39 @@ async fn root_export(root_dir: Option<PathBuf>, slot: RootSlot) -> Result<()> {
         }
         Err(error) => Err(refuse(error)),
     }
+}
+
+async fn root_import(root_dir: Option<PathBuf>, expect: Option<PersonId>) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let store = RootStore::new(&dir);
+    let target = dir.clone();
+
+    let id =
+        tokio::task::spawn_blocking(move || import(&store, &target, expect.as_ref())).await??;
+    println!("{id}");
+    eprintln!("{}", import_notice(&dir));
+    Ok(())
+}
+
+fn import(store: &RootStore, dir: &Path, expect: Option<&PersonId>) -> Result<PersonId> {
+    match store.status() {
+        Err(Error::NoRoot { .. }) => {}
+        Ok(_) => bail!(identity_exists(dir)),
+        Err(error) => return Err(refuse(error)),
+    }
+
+    let input = stdin();
+    let terminal = input.is_terminal();
+    let backups = read_backups(input.lock(), |slot| {
+        if terminal {
+            eprintln!("{}", import_prompt(slot));
+        }
+    })
+    .map_err(|error| anyhow!(input_refusal(&error)))?;
+
+    store
+        .import(backups.current(), backups.next(), expect)
+        .map_err(refuse)
 }
 
 fn refuse(error: Error) -> anyhow::Error {

@@ -1,7 +1,8 @@
 use std::{
     fs::{create_dir_all, remove_dir_all},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Command, Output, Stdio},
+    time::{Duration, Instant},
 };
 
 struct TempDir(PathBuf);
@@ -144,6 +145,7 @@ fn help_describes_every_command_and_flag() {
         "Create a new identity: two root keys and the id of the person",
         "Show the stored identity and check that its keys belong to it",
         "Print the backup string of a root key, to keep a copy off this device",
+        "Restore an identity from its two backup strings, read from standard input",
     ] {
         assert!(root.contains(about), "missing `{about}` in:\n{root}");
     }
@@ -550,6 +552,235 @@ fn root_export_refuses_a_key_of_another_identity() {
         "{err}"
     );
     assert!(!err.contains(WARNING) && !err.contains("tnk_"), "{err}");
+}
+
+struct Exported {
+    person: String,
+    current: String,
+    next: String,
+}
+
+fn exported(dir: &TempDir) -> Exported {
+    let line = |args: &[&str]| {
+        let output = root(dir, args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output).trim_end().to_string()
+    };
+    Exported {
+        person: line(&["init"]),
+        current: line(&["export", "--current"]),
+        next: line(&["export", "--next"]),
+    }
+}
+
+fn import(dir: &TempDir, target: &str, args: &[&str], input: &str) -> Output {
+    use std::io::Write;
+
+    let mut child = net_env(&dir.file("node.key"), &dir.file(target))
+        .args(["root", "import"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn assert_no_backup_string(output: &Output, exported: &Exported) {
+    let shown = format!("{}{}", stdout(output), stderr(output));
+    for secret in [&exported.current, &exported.next] {
+        assert!(!shown.contains(secret.as_str()), "{shown}");
+    }
+    assert!(!shown.contains("tnk_"), "{shown}");
+}
+
+#[test]
+fn root_import_restores_the_exported_identity_in_another_directory() {
+    let dir = TempDir::new("import");
+    let exported = exported(&dir);
+    let target = dir.file("copy");
+
+    let output = import(
+        &dir,
+        "copy",
+        &[],
+        &format!("{}\n{}\n", exported.current, exported.next),
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), format!("{}\n", exported.person));
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "Root keys stored in {}\nAnyone who has this directory controls your identity.\n",
+            target.display()
+        )
+    );
+    assert_eq!(files(&target), files(&dir.file("root")));
+    assert_no_backup_string(&output, &exported);
+    assert!(!dir.file("node.key").exists());
+}
+
+#[test]
+fn root_import_accepts_the_expected_person_and_skips_empty_lines() {
+    let dir = TempDir::new("import-expect");
+    let exported = exported(&dir);
+
+    let output = import(
+        &dir,
+        "copy",
+        &["--expect", &exported.person],
+        &format!("\n  {}  \r\n\n{}", exported.current, exported.next),
+    );
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim_end(), exported.person);
+}
+
+#[test]
+fn root_import_refuses_bad_input_and_leaves_the_directory_empty() {
+    let dir = TempDir::new("import-refused");
+    let exported = exported(&dir);
+    let Exported { current, next, .. } = &exported;
+    let mistyped = {
+        let last = if current.ends_with('a') { 'b' } else { 'a' };
+        format!("{}{last}", &current[..current.len() - 1])
+    };
+    let other = "tnp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let long = format!("{current}\n{}\n", "a".repeat(4096));
+
+    for (args, input, text) in [
+        (
+            &[][..],
+            format!("{next}\n{current}\n"),
+            "the first line must be the current key and the second the next key.".to_string(),
+        ),
+        (
+            &[],
+            format!("{current}\n"),
+            "expected two backup strings: current, then next.".to_string(),
+        ),
+        (
+            &[],
+            String::new(),
+            "expected two backup strings: current, then next.".to_string(),
+        ),
+        (
+            &[],
+            format!("{mistyped}\n{next}\n"),
+            "a backup string has a mistyped character. Nothing was changed.".to_string(),
+        ),
+        (
+            &[],
+            format!("hello\n{next}\n"),
+            "a line is not a backup string. Nothing was changed.".to_string(),
+        ),
+        (
+            &[],
+            long,
+            "the input is longer than 4096 bytes.".to_string(),
+        ),
+        (
+            &["--expect", other],
+            format!("{current}\n{next}\n"),
+            format!(
+                "these keys belong to {}, not to {other}. Nothing was changed.",
+                exported.person
+            ),
+        ),
+    ] {
+        let output = import(&dir, "copy", args, &input);
+
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        assert!(stdout(&output).is_empty(), "{text}");
+        assert!(stderr(&output).contains(&text), "{}", stderr(&output));
+        assert_no_backup_string(&output, &exported);
+        assert!(!dir.file("copy").exists(), "{text}");
+    }
+    assert!(!dir.file("node.key").exists());
+}
+
+#[test]
+fn root_import_rejects_an_expected_person_that_is_not_an_id() {
+    let dir = TempDir::new("import-bad-expect");
+    let exported = exported(&dir);
+
+    let output = import(
+        &dir,
+        "copy",
+        &["--expect", "someone"],
+        &format!("{}\n{}\n", exported.current, exported.next),
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stdout(&output).is_empty());
+    assert!(!dir.file("copy").exists());
+}
+
+#[test]
+fn root_import_into_a_directory_with_an_identity_fails_without_reading_the_input() {
+    let dir = TempDir::new("import-taken");
+    let exported = exported(&dir);
+    let before = files(&dir.file("root"));
+    let mut child = net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["root", "import"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let open_input = child.stdin.take().unwrap();
+
+    let started = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > Duration::from_secs(20) {
+            child.kill().unwrap();
+            panic!("import waits for the input");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    drop(open_input);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output).contains(&format!(
+            "an identity already exists in {}. Nothing was changed.",
+            dir.file("root").display()
+        )),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(files(&dir.file("root")), before);
+    assert_no_backup_string(&output, &exported);
+}
+
+#[test]
+fn root_import_into_an_unfinished_directory_fails_and_changes_nothing() {
+    let dir = TempDir::new("import-unfinished");
+    let exported = exported(&dir);
+    let target = dir.file("copy");
+    create_dir_all(&target).unwrap();
+    std::fs::copy(dir.file("root").join("next.key"), target.join("next.key")).unwrap();
+    let before = files(&target);
+
+    let output = import(
+        &dir,
+        "copy",
+        &[],
+        &format!("{}\n{}\n", exported.current, exported.next),
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("holds an unfinished identity"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(files(&target), before);
 }
 
 #[test]
