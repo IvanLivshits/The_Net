@@ -2,7 +2,10 @@ use std::{path::Path, time::Duration};
 
 use net_core::{Error, NetEvent, RootSlot, RootStatus, Route};
 
-use crate::input::{InputError, LIMIT};
+use crate::{
+    input::{InputError, LIMIT},
+    passphrase::{ENV, PassphraseError},
+};
 
 const NOT_A_BACKUP: &str = "a line is not a backup string. Nothing was changed.";
 
@@ -55,7 +58,21 @@ pub fn root_refusal(error: &Error) -> Option<String> {
         Error::PersonMismatch { expected, found } => Some(format!(
             "these keys belong to {found}, not to {expected}. Nothing was changed."
         )),
+        Error::WeakPassphrase { min } => Some(format!(
+            "the passphrase must have at least {min} characters. Nothing was written."
+        )),
+        Error::WrongPassphrase => Some("wrong passphrase.".to_string()),
         _ => None,
+    }
+}
+
+pub fn passphrase_refusal(error: &PassphraseError) -> String {
+    match error {
+        PassphraseError::Mismatch => "the two passphrases differ. Nothing was written.".to_string(),
+        PassphraseError::NotText => format!("`{ENV}` is not valid text."),
+        PassphraseError::NoTerminal => {
+            format!("no terminal to ask for the passphrase. Set `{ENV}` or run in a terminal.")
+        }
     }
 }
 
@@ -110,10 +127,13 @@ pub fn status_text(status: &RootStatus, dir: &Path) -> String {
         "not on this device"
     };
 
+    let encrypted = if status.encrypted() { "yes" } else { "no" };
+
     format!(
         "person   : {}\n\
          root key : {key}\n\
          next key : {next}\n\
+         encrypted: {encrypted}\n\
          stored in: {}",
         status.person_id(),
         dir.display()
@@ -198,11 +218,12 @@ mod tests {
 
     use net_core::{Error, NetEvent, NodeId, PersonId, RootSlot, Route};
 
-    use crate::input::InputError;
+    use crate::{input::InputError, passphrase::PassphraseError};
 
     use super::{
         current_route_text, dial_hint, event_line, export_warning, identity_exists, import_notice,
-        import_prompt, init_notice, input_refusal, ms, ping_line, root_refusal, route_text,
+        import_prompt, init_notice, input_refusal, ms, passphrase_refusal, ping_line, root_refusal,
+        route_text,
     };
 
     #[test]
@@ -388,6 +409,30 @@ mod tests {
         assert_eq!(
             text,
             "Root keys stored in /r/root\nAnyone who has this directory controls your identity."
+        );
+    }
+
+    #[test]
+    fn refusals_of_a_passphrase_say_what_to_do() {
+        assert_eq!(
+            root_refusal(&Error::WeakPassphrase { min: 10 }).unwrap(),
+            "the passphrase must have at least 10 characters. Nothing was written."
+        );
+        assert_eq!(
+            root_refusal(&Error::WrongPassphrase).unwrap(),
+            "wrong passphrase."
+        );
+        assert_eq!(
+            passphrase_refusal(&PassphraseError::Mismatch),
+            "the two passphrases differ. Nothing was written."
+        );
+        assert_eq!(
+            passphrase_refusal(&PassphraseError::NotText),
+            "`NET_ROOT_PASSPHRASE` is not valid text."
+        );
+        assert_eq!(
+            passphrase_refusal(&PassphraseError::NoTerminal),
+            "no terminal to ask for the passphrase. Set `NET_ROOT_PASSPHRASE` or run in a terminal."
         );
     }
 

@@ -31,6 +31,7 @@ fn net(key_file: &Path) -> Command {
     command
         .env_remove("NET_KEY_FILE")
         .env_remove("NET_ROOT_DIR")
+        .env_remove("NET_ROOT_PASSPHRASE")
         .env_remove("NET_RELAY")
         .arg("--key-file")
         .arg(key_file);
@@ -42,9 +43,42 @@ fn net_env(key_file: &Path, root_dir: &Path) -> Command {
     command
         .env_remove("NET_RELAY")
         .env("NET_KEY_FILE", key_file)
-        .env("NET_ROOT_DIR", root_dir);
+        .env("NET_ROOT_DIR", root_dir)
+        .env("NET_ROOT_PASSPHRASE", PASSPHRASE);
     command
 }
+
+const PASSPHRASE: &str = "correct horse battery";
+
+fn old_store(root_dir: &Path) {
+    let hex = |text: &str| -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+            .collect()
+    };
+    create_dir_all(root_dir).unwrap();
+    std::fs::write(
+        root_dir.join("current.key"),
+        hex(&format!("0101{}", "01".repeat(32))),
+    )
+    .unwrap();
+    std::fs::write(
+        root_dir.join("next.key"),
+        hex(&format!("0101{}", "02".repeat(32))),
+    )
+    .unwrap();
+    std::fs::write(
+        root_dir.join("inception.record"),
+        hex(
+            "010021018a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\
+             01fc42064cb84c9d0e7cd27498ce700ab521c1e4156d5ab8381cfa60169e04e59f",
+        ),
+    )
+    .unwrap();
+}
+
+const OLD_PERSON: &str = "tnp_iwsoe3nyr37ijlzp24m6ctayr4w76vnuvm47g7jxkeimpec6sagq";
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
@@ -272,6 +306,7 @@ fn root_init_prints_a_relative_directory_as_an_absolute_path() {
     let dir = TempDir::new("root-relative");
 
     let output = net(&dir.file("node.key"))
+        .env("NET_ROOT_PASSPHRASE", PASSPHRASE)
         .current_dir(&dir.0)
         .args(["--root-dir", "people/me", "root", "init"])
         .output()
@@ -313,11 +348,12 @@ fn root_show_prints_the_person_that_root_init_created() {
     assert_eq!(person_line(&show), stdout(&init).trim_end());
     let out = stdout(&show);
     let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 4, "{out}");
+    assert_eq!(lines.len(), 5, "{out}");
     assert!(lines[1].starts_with("root key : 01"), "{out}");
     assert_eq!(lines[1].len(), "root key : ".len() + 66, "{out}");
     assert_eq!(lines[2], "next key : on this device");
-    assert_eq!(lines[3], format!("stored in: {}", root_dir.display()));
+    assert_eq!(lines[3], "encrypted: yes");
+    assert_eq!(lines[4], format!("stored in: {}", root_dir.display()));
 }
 
 #[test]
@@ -400,16 +436,14 @@ fn root_show_rejects_a_key_of_another_identity_and_changes_nothing() {
 fn root_show_prints_no_secret_and_does_not_create_the_node_key() {
     let dir = TempDir::new("show-secret");
     let (key_file, root_dir) = (dir.file("node.key"), dir.file("root"));
-    let run = |command: &str| {
-        net_env(&key_file, &root_dir)
-            .args(["root", command])
-            .output()
-            .unwrap()
-    };
-    run("init");
+    old_store(&root_dir);
 
-    let show = run("show");
+    let show = net_env(&key_file, &root_dir)
+        .args(["root", "show"])
+        .output()
+        .unwrap();
 
+    assert!(show.status.success(), "{}", stderr(&show));
     let mut shown = show.stdout.clone();
     shown.extend_from_slice(&show.stderr);
     let text = String::from_utf8_lossy(&shown).to_lowercase();
@@ -424,6 +458,157 @@ fn root_show_prints_no_secret_and_does_not_create_the_node_key() {
         );
     }
     assert!(!key_file.exists());
+}
+
+#[test]
+fn root_show_needs_no_passphrase() {
+    let dir = TempDir::new("show-locked");
+    let init = root(&dir, &["init"]);
+
+    let show = net_env(&dir.file("node.key"), &dir.file("root"))
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .stdin(Stdio::null())
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert_eq!(person_line(&show), stdout(&init).trim_end());
+    assert!(stdout(&show).contains("\nencrypted: yes\n"));
+    assert!(!stdout(&show).contains(PASSPHRASE));
+}
+
+#[test]
+fn root_init_stores_encrypted_keys() {
+    let dir = TempDir::new("init-encrypted");
+
+    let init = root(&dir, &["init"]);
+
+    assert!(init.status.success(), "{}", stderr(&init));
+    for name in ["current.key", "next.key"] {
+        let bytes = std::fs::read(dir.file("root").join(name)).unwrap();
+        assert_eq!(bytes.len(), 134, "{name}");
+        assert_eq!(bytes[0], 0x02, "{name}");
+    }
+    let shown = format!("{}{}", stdout(&init), stderr(&init));
+    assert!(!shown.contains(PASSPHRASE), "{shown}");
+}
+
+#[test]
+fn root_init_refuses_a_weak_passphrase_and_writes_nothing() {
+    let dir = TempDir::new("init-weak");
+
+    let init = net_env(&dir.file("node.key"), &dir.file("root"))
+        .env("NET_ROOT_PASSPHRASE", "too short")
+        .args(["root", "init"])
+        .output()
+        .unwrap();
+
+    assert_eq!(init.status.code(), Some(1));
+    assert!(stdout(&init).is_empty());
+    assert!(
+        stderr(&init)
+            .contains("the passphrase must have at least 10 characters. Nothing was written."),
+        "{}",
+        stderr(&init)
+    );
+    assert!(!stderr(&init).contains("too short"));
+    assert!(!dir.file("root").exists());
+}
+
+#[test]
+fn root_export_with_a_wrong_passphrase_prints_nothing_on_stdout() {
+    let dir = TempDir::new("export-wrong");
+    root(&dir, &["init"]);
+    let before = files(&dir.file("root"));
+
+    for flag in ["--current", "--next"] {
+        let export = net_env(&dir.file("node.key"), &dir.file("root"))
+            .env("NET_ROOT_PASSPHRASE", "another horse battery")
+            .args(["root", "export", flag])
+            .output()
+            .unwrap();
+
+        assert_eq!(export.status.code(), Some(1), "{flag}");
+        assert!(stdout(&export).is_empty(), "{flag}");
+        let err = stderr(&export);
+        assert!(err.contains("wrong passphrase."), "{err}");
+        assert!(!err.contains(WARNING) && !err.contains("tnk_"), "{err}");
+        assert!(!err.contains("another horse"), "{err}");
+    }
+    assert_eq!(files(&dir.file("root")), before);
+}
+
+#[test]
+fn the_whole_backup_cycle_works_with_passphrases() {
+    let dir = TempDir::new("cycle");
+    let exported = exported(&dir);
+    let copy = |passphrase: &str, args: &[&str]| {
+        net_env(&dir.file("node.key"), &dir.file("copy"))
+            .env("NET_ROOT_PASSPHRASE", passphrase)
+            .arg("root")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let new_passphrase = "a new passphrase for the copy";
+    let input = format!("{}\n{}\n", exported.current, exported.next);
+
+    let import = {
+        use std::io::Write;
+
+        let mut child = net_env(&dir.file("node.key"), &dir.file("copy"))
+            .env("NET_ROOT_PASSPHRASE", new_passphrase)
+            .args(["root", "import"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    assert_eq!(import.status.code(), Some(0), "{}", stderr(&import));
+    assert_eq!(stdout(&import).trim_end(), exported.person);
+    let show = copy(new_passphrase, &["show"]);
+    assert_eq!(person_line(&show), exported.person);
+    assert!(stdout(&show).contains("\nencrypted: yes\n"));
+    let again = copy(new_passphrase, &["export", "--current"]);
+    assert_eq!(stdout(&again).trim_end(), exported.current);
+    let old = copy(PASSPHRASE, &["export", "--current"]);
+    assert_eq!(old.status.code(), Some(1));
+    assert!(stdout(&old).is_empty());
+    assert!(stderr(&old).contains("wrong passphrase."));
+}
+
+#[test]
+fn a_plain_store_of_an_older_version_is_shown_and_exported_without_a_passphrase() {
+    let dir = TempDir::new("old-store");
+    old_store(&dir.file("root"));
+    let run = |args: &[&str]| {
+        net_env(&dir.file("node.key"), &dir.file("root"))
+            .env_remove("NET_ROOT_PASSPHRASE")
+            .stdin(Stdio::null())
+            .arg("root")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let show = run(&["show"]);
+    let export = run(&["export", "--next"]);
+
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert_eq!(person_line(&show), OLD_PERSON);
+    assert!(stdout(&show).contains("\nencrypted: no\n"));
+    assert_eq!(export.status.code(), Some(0), "{}", stderr(&export));
+    assert!(stdout(&export).starts_with("tnk_"));
 }
 
 fn root(dir: &TempDir, args: &[&str]) -> Output {
@@ -618,7 +803,16 @@ fn root_import_restores_the_exported_identity_in_another_directory() {
             target.display()
         )
     );
-    assert_eq!(files(&target), files(&dir.file("root")));
+    let shown = |root_dir: &Path| {
+        let show = net_env(&dir.file("node.key"), root_dir)
+            .args(["root", "show"])
+            .output()
+            .unwrap();
+        let out = stdout(&show);
+        out.lines().take(4).map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&target), shown(&dir.file("root")));
+    assert_eq!(shown(&target)[3], "encrypted: yes");
     assert_no_backup_string(&output, &exported);
     assert!(!dir.file("node.key").exists());
 }
