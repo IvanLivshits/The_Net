@@ -12,6 +12,7 @@ mod identity;
 mod node;
 mod paths;
 mod ping;
+mod root;
 
 pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
 pub use connection::Connection;
@@ -20,3 +21,4 @@ pub use event::{Events, NetEvent, Route};
 pub use id::NodeId;
 pub use identity::Identity;
 pub use node::Node;
+pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};

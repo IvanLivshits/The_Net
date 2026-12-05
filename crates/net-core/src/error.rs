@@ -64,6 +64,30 @@ pub enum Error {
     /// The peer replied with something other than what was sent.
     #[error("echo mismatch")]
     EchoMismatch,
+
+    /// The operating system did not give random bytes for a new key.
+    #[error("getting random bytes from the operating system")]
+    Random(#[source] Source),
+
+    /// A signature context is empty, is not ASCII or is longer than 255 bytes.
+    #[error("a signature context must be 1 to 255 ASCII bytes")]
+    InvalidContext,
+
+    /// The algorithm id of a root key or signature is not known to this version.
+    #[error("unknown root key algorithm {0:#04x}")]
+    UnknownRootAlgorithm(u8),
+
+    /// The bytes are not a root public key.
+    #[error("the bytes are not a root public key")]
+    InvalidRootKey,
+
+    /// The bytes are not a root signature.
+    #[error("the bytes are not a root signature")]
+    InvalidRootSignature,
+
+    /// The signature does not belong to this key, context and payload.
+    #[error("the signature is not valid")]
+    BadSignature,
 }
 
 impl Error {
