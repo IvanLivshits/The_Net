@@ -6,14 +6,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use clap::Parser;
-use net_core::{Discovery, Events, Identity, Node, NodeConfig, NodeId, RelayAddr, RootStore};
+use net_core::{
+    Discovery, Error, Events, Identity, Node, NodeConfig, NodeId, RelayAddr, RootStore,
+};
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
     cli::{Cli, Cmd, RootCmd, default_key_file, default_root_dir},
-    output::{current_route_text, dial_hint, event_line, init_notice, init_refusal, ping_line},
+    output::{
+        current_route_text, dial_hint, event_line, init_notice, ping_line, root_refusal,
+        status_text,
+    },
 };
 
 #[tokio::main]
@@ -42,6 +47,7 @@ async fn main() -> Result<()> {
             result
         }
         Cmd::Root { cmd: RootCmd::Init } => root_init(cli.root_dir).await,
+        Cmd::Root { cmd: RootCmd::Show } => root_show(cli.root_dir).await,
     }
 }
 
@@ -65,10 +71,27 @@ async fn root_init(root_dir: Option<PathBuf>) -> Result<()> {
             eprintln!("{}", init_notice(&dir));
             Ok(())
         }
-        Err(error) => match init_refusal(&error) {
-            Some(text) => bail!(text),
-            None => Err(error.into()),
-        },
+        Err(error) => Err(refuse(error)),
+    }
+}
+
+async fn root_show(root_dir: Option<PathBuf>) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let store = RootStore::new(&dir);
+
+    match tokio::task::spawn_blocking(move || store.status()).await? {
+        Ok(status) => {
+            println!("{}", status_text(&status, &dir));
+            Ok(())
+        }
+        Err(error) => Err(refuse(error)),
+    }
+}
+
+fn refuse(error: Error) -> anyhow::Error {
+    match root_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => error.into(),
     }
 }
 

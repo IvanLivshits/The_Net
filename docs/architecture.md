@@ -59,6 +59,7 @@ The root key of a person (signatures and backup strings are not used by the CLI 
 - `RootAlgorithm` names the signature scheme. The only one today is `Ed25519`, with id `0x01`. Planned: the hybrid of Ed25519 and ML-DSA-65 from [ADR 0003](adr/0003-person-identity.md).
 - `RootStore` keeps the identity of a person in three files of one directory: `current.key`, `next.key` and `inception.record`. The caller names the directory. A stored file is never replaced. The files are not encrypted yet.
 - `RootStore::init` creates a new person. It writes the record last, so a directory with a record is complete. A directory with a key and no record is unfinished: `init` refuses it and changes nothing. `net root init` calls it.
+- `RootStore::status` reads the stored identity and returns a `RootStatus`: the id of the person, the current root public key, and if the next key is on the device. It fails if a key on disk is not the key that the record names. The next key may be absent. `net root show` calls it.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
 The id of a person:

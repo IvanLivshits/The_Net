@@ -20,7 +20,7 @@ impl Identity {
     /// Reads the identity from the key file, creating the file on first use.
     pub fn load_or_create(path: &FsPath) -> Result<Self> {
         if path.exists() {
-            let bytes = read(path).map_err(|source| Error::ReadKey {
+            let bytes = read(path).map_err(|source| Error::ReadFile {
                 path: path.to_path_buf(),
                 source,
             })?;
@@ -32,7 +32,7 @@ impl Identity {
 
         let secret = SecretKey::generate();
 
-        create(path, &secret.to_bytes()).map_err(|source| Error::WriteKey {
+        create(path, &secret.to_bytes()).map_err(|source| Error::WriteFile {
             path: path.to_path_buf(),
             source,
         })?;
@@ -182,6 +182,6 @@ mod tests {
 
         let error = Identity::load_or_create(&blocker.join("node.key")).unwrap_err();
 
-        assert!(matches!(error, Error::WriteKey { .. }), "{error}");
+        assert!(matches!(error, Error::WriteFile { .. }), "{error}");
     }
 }

@@ -140,8 +140,12 @@ fn help_describes_every_command_and_flag() {
     ] {
         assert!(dial.contains(text), "missing `{text}` in:\n{dial}");
     }
-    let about = "Create a new identity: two root keys and the id of the person";
-    assert!(root.contains(about), "missing `{about}` in:\n{root}");
+    for about in [
+        "Create a new identity: two root keys and the id of the person",
+        "Show the stored identity and check that its keys belong to it",
+    ] {
+        assert!(root.contains(about), "missing `{about}` in:\n{root}");
+    }
     assert!(!key_file.exists());
 }
 
@@ -278,6 +282,145 @@ fn root_init_prints_a_relative_directory_as_an_absolute_path() {
         stderr(&output)
     );
     assert!(expected.join("inception.record").is_file());
+}
+
+fn person_line(output: &Output) -> String {
+    stdout(output)
+        .lines()
+        .find_map(|line| line.strip_prefix("person   : "))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn root_show_prints_the_person_that_root_init_created() {
+    let dir = TempDir::new("show");
+    let root_dir = dir.file("root");
+    let run = |command: &str| {
+        net_env(&dir.file("node.key"), &root_dir)
+            .args(["root", command])
+            .output()
+            .unwrap()
+    };
+    let init = run("init");
+
+    let show = run("show");
+
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert_eq!(person_line(&show), stdout(&init).trim_end());
+    let out = stdout(&show);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 4, "{out}");
+    assert!(lines[1].starts_with("root key : 01"), "{out}");
+    assert_eq!(lines[1].len(), "root key : ".len() + 66, "{out}");
+    assert_eq!(lines[2], "next key : on this device");
+    assert_eq!(lines[3], format!("stored in: {}", root_dir.display()));
+}
+
+#[test]
+fn root_show_accepts_an_identity_without_the_next_key() {
+    let dir = TempDir::new("show-no-next");
+    let root_dir = dir.file("root");
+    let run = |command: &str| {
+        net_env(&dir.file("node.key"), &root_dir)
+            .args(["root", command])
+            .output()
+            .unwrap()
+    };
+    let init = run("init");
+    std::fs::remove_file(root_dir.join("next.key")).unwrap();
+
+    let show = run("show");
+
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert_eq!(person_line(&show), stdout(&init).trim_end());
+    assert!(stdout(&show).contains("next key : not on this device"));
+}
+
+#[test]
+fn root_show_without_an_identity_points_to_root_init() {
+    let dir = TempDir::new("show-empty");
+    let root_dir = dir.file("root");
+
+    let show = net_env(&dir.file("node.key"), &root_dir)
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+
+    assert_eq!(show.status.code(), Some(1));
+    assert!(stdout(&show).is_empty());
+    assert!(
+        stderr(&show).contains(&format!(
+            "no identity in {}. Create one with `net root init`.",
+            root_dir.display()
+        )),
+        "{}",
+        stderr(&show)
+    );
+    assert!(!root_dir.exists());
+}
+
+#[test]
+fn root_show_rejects_a_key_of_another_identity_and_changes_nothing() {
+    let dir = TempDir::new("show-mismatch");
+    let (mine, other) = (dir.file("mine"), dir.file("other"));
+    for root_dir in [&mine, &other] {
+        let init = net_env(&dir.file("node.key"), root_dir)
+            .args(["root", "init"])
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+    }
+    std::fs::copy(other.join("current.key"), mine.join("current.key")).unwrap();
+    let before = files(&mine);
+
+    let show = net_env(&dir.file("node.key"), &mine)
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+
+    assert_eq!(show.status.code(), Some(1));
+    let err = stderr(&show);
+    assert!(stdout(&show).is_empty());
+    assert!(
+        err.contains(&format!(
+            "current.key does not belong to the identity in {}.",
+            mine.display()
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("remove") && !err.contains("delete"), "{err}");
+    assert_eq!(files(&mine), before);
+}
+
+#[test]
+fn root_show_prints_no_secret_and_does_not_create_the_node_key() {
+    let dir = TempDir::new("show-secret");
+    let (key_file, root_dir) = (dir.file("node.key"), dir.file("root"));
+    let run = |command: &str| {
+        net_env(&key_file, &root_dir)
+            .args(["root", command])
+            .output()
+            .unwrap()
+    };
+    run("init");
+
+    let show = run("show");
+
+    let mut shown = show.stdout.clone();
+    shown.extend_from_slice(&show.stderr);
+    let text = String::from_utf8_lossy(&shown).to_lowercase();
+    for name in ["current.key", "next.key"] {
+        let secret = std::fs::read(root_dir.join(name)).unwrap();
+        let seed = &secret[2..];
+        let hex: String = seed.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert!(!text.contains(&hex), "{name} is shown as hex");
+        assert!(
+            !shown.windows(seed.len()).any(|window| window == seed),
+            "{name} is shown raw"
+        );
+    }
+    assert!(!key_file.exists());
 }
 
 #[test]

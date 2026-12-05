@@ -29,4 +29,4 @@ pub use identity::Identity;
 pub use node::Node;
 pub use person::{InceptionRecord, PersonId};
 pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};
-pub use root_store::RootStore;
+pub use root_store::{RootStatus, RootStore};

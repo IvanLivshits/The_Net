@@ -7,7 +7,7 @@ use crate::{
     error::{Error, Result},
     fs::{create_private_dir, read_secret, write_new},
     person::{InceptionRecord, PersonId},
-    root::RootKey,
+    root::{RootKey, RootPublicKey},
 };
 
 const CURRENT: &str = "current.key";
@@ -35,16 +35,12 @@ impl RootStore {
     /// already holds a record or a key, nothing is written. After a crash in the middle the
     /// directory is unfinished: `init` refuses it, and the person removes it by hand.
     pub fn init(&self) -> Result<PersonId> {
-        let record = self.dir.join(RECORD);
-        if exists(&record)? {
-            return Err(Error::RecordExists { path: record });
-        }
-        for name in [CURRENT, NEXT] {
-            let present = self.dir.join(name);
-            if exists(&present)? {
-                return Err(Error::IncompleteRoot {
-                    dir: self.dir.clone(),
-                    present,
+        match self.stage()? {
+            Stage::Empty => {}
+            Stage::Unfinished(present) => return Err(self.incomplete(present)),
+            Stage::Complete => {
+                return Err(Error::RecordExists {
+                    path: self.dir.join(RECORD),
                 });
             }
         }
@@ -57,6 +53,41 @@ impl RootStore {
         self.save_current(&current)?;
         self.save_record(&record)?;
         Ok(record.person_id())
+    }
+
+    /// Reads the stored identity and checks that the keys on disk belong to its inception record.
+    ///
+    /// The next key may be absent: it can be kept off the device.
+    pub fn status(&self) -> Result<RootStatus> {
+        match self.stage()? {
+            Stage::Empty => {
+                return Err(Error::NoRoot {
+                    dir: self.dir.clone(),
+                });
+            }
+            Stage::Unfinished(present) => return Err(self.incomplete(present)),
+            Stage::Complete => {}
+        }
+
+        let record = self.load_record()?;
+        let current = self.load_current()?.public();
+        if current != *record.current() {
+            return Err(Error::RootMismatch {
+                path: self.dir.join(CURRENT),
+            });
+        }
+
+        let next = self.dir.join(NEXT);
+        let next_on_device = exists(&next)?;
+        if next_on_device && !record.commits_to(&self.load_next()?.public()) {
+            return Err(Error::RootMismatch { path: next });
+        }
+
+        Ok(RootStatus {
+            person_id: record.person_id(),
+            current,
+            next_on_device,
+        })
     }
 
     /// Stores the current root key. It never replaces a key that is already stored.
@@ -100,6 +131,26 @@ impl RootStore {
         )
     }
 
+    fn stage(&self) -> Result<Stage> {
+        if exists(&self.dir.join(RECORD))? {
+            return Ok(Stage::Complete);
+        }
+        for name in [CURRENT, NEXT] {
+            let present = self.dir.join(name);
+            if exists(&present)? {
+                return Ok(Stage::Unfinished(present));
+            }
+        }
+        Ok(Stage::Empty)
+    }
+
+    fn incomplete(&self, present: PathBuf) -> Error {
+        Error::IncompleteRoot {
+            dir: self.dir.clone(),
+            present,
+        }
+    }
+
     fn load_key(&self, name: &str) -> Result<RootKey> {
         self.load(
             name,
@@ -110,7 +161,7 @@ impl RootStore {
     }
 
     fn save(&self, name: &str, bytes: &[u8], exists: impl FnOnce(PathBuf) -> Error) -> Result<()> {
-        create_private_dir(&self.dir).map_err(|source| Error::WriteKey {
+        create_private_dir(&self.dir).map_err(|source| Error::WriteFile {
             path: self.dir.clone(),
             source,
         })?;
@@ -118,7 +169,7 @@ impl RootStore {
         let path = self.dir.join(name);
         write_new(&path, bytes).map_err(|source| match source.kind() {
             io::ErrorKind::AlreadyExists => exists(path),
-            _ => Error::WriteKey { path, source },
+            _ => Error::WriteFile { path, source },
         })
     }
 
@@ -136,7 +187,7 @@ impl RootStore {
                 return Err(match source.kind() {
                     io::ErrorKind::NotFound => missing(path),
                     io::ErrorKind::InvalidData => invalid(path, Box::new(source)),
-                    _ => Error::ReadKey { path, source },
+                    _ => Error::ReadFile { path, source },
                 });
             }
         };
@@ -145,10 +196,41 @@ impl RootStore {
     }
 }
 
+enum Stage {
+    Empty,
+    Unfinished(PathBuf),
+    Complete,
+}
+
+/// The identity that a store holds, after its files were checked against each other.
+#[derive(Debug, Clone)]
+pub struct RootStatus {
+    person_id: PersonId,
+    current: RootPublicKey,
+    next_on_device: bool,
+}
+
+impl RootStatus {
+    /// The id of the person.
+    pub fn person_id(&self) -> &PersonId {
+        &self.person_id
+    }
+
+    /// The root public key that signs for the person now.
+    pub fn current(&self) -> &RootPublicKey {
+        &self.current
+    }
+
+    /// Tells if the next root key is stored in the same directory.
+    pub fn next_on_device(&self) -> bool {
+        self.next_on_device
+    }
+}
+
 type Source = Box<dyn std::error::Error + Send + Sync>;
 
 fn exists(path: &Path) -> Result<bool> {
-    path.try_exists().map_err(|source| Error::ReadKey {
+    path.try_exists().map_err(|source| Error::ReadFile {
         path: path.to_path_buf(),
         source,
     })
@@ -300,10 +382,213 @@ mod tests {
         let error = store.init().unwrap_err();
 
         assert!(
-            matches!(error, Error::ReadKey { .. } | Error::WriteKey { .. }),
+            matches!(error, Error::ReadFile { .. } | Error::WriteFile { .. }),
             "{error}"
         );
         assert_eq!(read(&blocker).unwrap(), b"file");
+    }
+
+    fn replace(store: &RootStore, name: &str, bytes: &[u8]) {
+        let path = store.dir.join(name);
+        std::fs::remove_file(&path).unwrap();
+        write(&path, bytes).unwrap();
+    }
+
+    #[test]
+    fn status_of_a_new_identity_names_the_person_and_both_keys() {
+        let dir = TempDir::new("status");
+        let store = store(&dir);
+        let id = store.init().unwrap();
+
+        let status = store.status().unwrap();
+
+        assert_eq!(*status.person_id(), id);
+        assert_eq!(*status.current(), store.load_current().unwrap().public());
+        assert!(status.next_on_device());
+    }
+
+    #[test]
+    fn status_accepts_an_identity_without_the_next_key() {
+        let dir = TempDir::new("status-no-next");
+        let store = store(&dir);
+        let id = store.init().unwrap();
+        std::fs::remove_file(store.dir.join("next.key")).unwrap();
+
+        let status = store.status().unwrap();
+
+        assert_eq!(*status.person_id(), id);
+        assert!(!status.next_on_device());
+    }
+
+    #[test]
+    fn status_changes_nothing_on_disk() {
+        let dir = TempDir::new("status-quiet");
+        let store = store(&dir);
+        store.init().unwrap();
+        let before = contents(&store);
+
+        store.status().unwrap();
+
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn status_of_a_missing_directory_is_no_root() {
+        let dir = TempDir::new("status-missing");
+        let store = store(&dir);
+
+        let error = store.status().unwrap_err();
+
+        assert!(
+            matches!(&error, Error::NoRoot { dir } if *dir == store.dir),
+            "{error}"
+        );
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn status_of_an_empty_directory_is_no_root() {
+        let dir = TempDir::new("status-empty");
+        let store = store(&dir);
+        std::fs::create_dir_all(&store.dir).unwrap();
+
+        let error = store.status().unwrap_err();
+
+        assert!(matches!(error, Error::NoRoot { .. }), "{error}");
+    }
+
+    #[test]
+    fn status_of_keys_without_a_record_is_an_unfinished_identity() {
+        let dir = TempDir::new("status-unfinished");
+        let store = store(&dir);
+        store.save_next(&RootKey::from_seed([2; 32])).unwrap();
+
+        let error = store.status().unwrap_err();
+
+        assert!(
+            matches!(&error, Error::IncompleteRoot { dir, present }
+                if *dir == store.dir && *present == store.dir.join("next.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn status_of_a_record_without_the_current_key_names_the_missing_file() {
+        let dir = TempDir::new("status-no-current");
+        let store = store(&dir);
+        store.init().unwrap();
+        std::fs::remove_file(store.dir.join("current.key")).unwrap();
+
+        let error = store.status().unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RootKeyMissing { path } if *path == store.dir.join("current.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn status_rejects_a_current_key_of_another_person() {
+        let dir = TempDir::new("status-other-current");
+        let store = store(&dir);
+        store.init().unwrap();
+        replace(
+            &store,
+            "current.key",
+            &RootKey::from_seed([9; 32]).to_secret_bytes(),
+        );
+
+        let error = store.status().unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RootMismatch { path } if *path == store.dir.join("current.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn status_rejects_a_next_key_of_another_person() {
+        let dir = TempDir::new("status-other-next");
+        let store = store(&dir);
+        store.init().unwrap();
+        replace(
+            &store,
+            "next.key",
+            &RootKey::from_seed([9; 32]).to_secret_bytes(),
+        );
+
+        let error = store.status().unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RootMismatch { path } if *path == store.dir.join("next.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn status_rejects_keys_that_changed_places() {
+        let dir = TempDir::new("status-swapped");
+        let store = store(&dir);
+        store.init().unwrap();
+        let current = read(store.dir.join("current.key")).unwrap();
+        let next = read(store.dir.join("next.key")).unwrap();
+        replace(&store, "current.key", &next);
+        replace(&store, "next.key", &current);
+
+        let error = store.status().unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RootMismatch { path } if *path == store.dir.join("current.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn status_reports_a_broken_record_and_a_broken_key_as_such() {
+        let dir = TempDir::new("status-broken");
+        let store = store(&dir);
+        store.init().unwrap();
+        replace(&store, "next.key", b"broken");
+
+        let error = store.status().unwrap_err();
+        assert!(matches!(error, Error::InvalidRootSecret { .. }), "{error}");
+
+        replace(&store, "inception.record", b"broken");
+
+        let error = store.status().unwrap_err();
+        assert!(matches!(error, Error::InvalidRecord { .. }), "{error}");
+    }
+
+    #[test]
+    fn debug_output_of_a_status_shows_no_secret() {
+        let dir = TempDir::new("status-debug");
+        let store = store(&dir);
+        store.init().unwrap();
+        let secret = hex(&read(store.dir.join("current.key")).unwrap()[2..]);
+
+        let text = format!("{:?}", store.status().unwrap());
+
+        assert!(text.contains("tnp_"), "{text}");
+        assert!(!text.contains(&secret), "{text}");
+    }
+
+    #[test]
+    fn file_errors_do_not_speak_of_a_key() {
+        let dir = TempDir::new("file-errors");
+        let blocker = dir.file("blocker");
+        write(&blocker, b"file").unwrap();
+        let store = RootStore::new(&blocker.join("root"));
+
+        for error in [
+            store.status().unwrap_err(),
+            store.save_record(&record()).unwrap_err(),
+        ] {
+            assert!(
+                matches!(error, Error::ReadFile { .. } | Error::WriteFile { .. }),
+                "{error}"
+            );
+            assert!(!error.to_string().contains("key"), "{error}");
+        }
     }
 
     #[test]
@@ -645,7 +930,7 @@ mod tests {
 
         let error = store.load_current().unwrap_err();
 
-        assert!(matches!(error, Error::ReadKey { .. }), "{error}");
+        assert!(matches!(error, Error::ReadFile { .. }), "{error}");
     }
 
     #[test]
@@ -659,7 +944,7 @@ mod tests {
             .save_current(&RootKey::from_seed([1; 32]))
             .unwrap_err();
 
-        assert!(matches!(error, Error::WriteKey { .. }), "{error}");
+        assert!(matches!(error, Error::WriteFile { .. }), "{error}");
     }
 
     #[test]
@@ -673,7 +958,7 @@ mod tests {
             .unwrap_err();
 
         assert!(
-            matches!(&error, Error::WriteKey { path, .. } if *path == store.dir),
+            matches!(&error, Error::WriteFile { path, .. } if *path == store.dir),
             "{error}"
         );
         assert_eq!(read(&store.dir).unwrap(), b"file");

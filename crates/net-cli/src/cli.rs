@@ -69,6 +69,8 @@ pub enum Cmd {
 pub enum RootCmd {
     #[command(about = "Create a new identity: two root keys and the id of the person")]
     Init,
+    #[command(about = "Show the stored identity and check that its keys belong to it")]
+    Show,
 }
 
 pub fn default_key_file() -> PathBuf {
@@ -189,6 +191,13 @@ mod tests {
 
         assert!(matches!(cli.cmd, Cmd::Root { cmd: RootCmd::Init }));
         assert_eq!(cli.root_dir, None);
+    }
+
+    #[test]
+    fn parses_root_show() {
+        let cli = Cli::try_parse_from(["net", "root", "show"]).unwrap();
+
+        assert!(matches!(cli.cmd, Cmd::Root { cmd: RootCmd::Show }));
     }
 
     #[test]
