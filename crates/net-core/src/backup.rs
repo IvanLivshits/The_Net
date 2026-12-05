@@ -154,6 +154,8 @@ mod tests {
 
     const GOLDEN: &str =
         "tnk_aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeid-3i7g";
+    const GOLDEN_NEXT: &str =
+        "tnk_aeba-caih-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4kg-uoec";
     const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz234567";
 
     fn key(seed: u8) -> RootKey {
@@ -178,6 +180,19 @@ mod tests {
     #[test]
     fn the_backup_of_a_fixed_key_never_changes() {
         assert_eq!(golden(), GOLDEN);
+    }
+
+    #[test]
+    fn the_backup_of_a_fixed_next_key_never_changes() {
+        let key = key(7);
+
+        assert_eq!(*key.to_backup(RootSlot::Next), GOLDEN_NEXT);
+        assert_eq!(
+            RootKey::from_backup(GOLDEN_NEXT, RootSlot::Next)
+                .unwrap()
+                .public(),
+            key.public()
+        );
     }
 
     #[test]
@@ -233,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn any_changed_character_is_caught() {
+    fn any_changed_character_is_a_checksum_error() {
         let text = golden();
         let start = "tnk_".len();
 
@@ -249,7 +264,7 @@ mod tests {
                 let error = import(&changed, RootSlot::Current);
 
                 assert!(
-                    matches!(error, Error::BackupChecksum | Error::InvalidBackup),
+                    matches!(error, Error::BackupChecksum),
                     "position {index}: {error}"
                 );
                 checked += 1;
