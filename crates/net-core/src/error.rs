@@ -85,6 +85,22 @@ pub enum Error {
     #[error("the bytes are not a root signature")]
     InvalidRootSignature,
 
+    /// The bytes are not an inception record.
+    #[error("the bytes are not an inception record")]
+    InvalidInceptionRecord,
+
+    /// The version of a record is not known to this version of the core.
+    #[error("unknown record version {0:#04x}")]
+    UnknownRecordVersion(u8),
+
+    /// The digest algorithm id of a record is not known to this version of the core.
+    #[error("unknown digest algorithm {0:#04x}")]
+    UnknownDigestAlgorithm(u8),
+
+    /// The text is not a person id.
+    #[error("`{0}` is not a person id")]
+    InvalidPersonId(String),
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,

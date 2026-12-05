@@ -1,0 +1,135 @@
+use sha2::{Digest, Sha256};
+
+use crate::error::{Error, Result};
+
+const MAX_CONTEXT: usize = 255;
+
+pub(crate) const NEXT_ROOT: Tag = Tag::new("thenet/next-root/v1");
+pub(crate) const PERSON: Tag = Tag::new("thenet/person/v1");
+
+#[derive(Clone, Copy)]
+pub(crate) struct Tag(&'static str);
+
+impl Tag {
+    pub(crate) const fn new(text: &'static str) -> Self {
+        assert!(valid(text), "a tag must be 1 to 255 ASCII bytes");
+        Self(text)
+    }
+}
+
+pub(crate) fn frame(context: &str, payload: &[u8]) -> Result<Vec<u8>> {
+    if !valid(context) {
+        return Err(Error::InvalidContext);
+    }
+    Ok(join(context, payload))
+}
+
+pub(crate) fn hash(tag: Tag, bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(join(tag.0, bytes)).into()
+}
+
+const fn valid(context: &str) -> bool {
+    !context.is_empty() && context.len() <= MAX_CONTEXT && context.is_ascii()
+}
+
+fn join(context: &str, payload: &[u8]) -> Vec<u8> {
+    let length = context.len() as u16;
+
+    let mut message = Vec::with_capacity(2 + context.len() + payload.len());
+    message.extend_from_slice(&length.to_be_bytes());
+    message.extend_from_slice(context.as_bytes());
+    message.extend_from_slice(payload);
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use sha2::{Digest, Sha256};
+
+    use super::{NEXT_ROOT, PERSON, Tag, frame, hash, valid};
+    use crate::error::Error;
+
+    #[test]
+    fn frame_is_the_big_endian_context_length_then_context_then_payload() {
+        assert_eq!(frame("ab", b"c").unwrap(), [0, 2, b'a', b'b', b'c']);
+        assert_eq!(frame("a", b"bc").unwrap(), [0, 1, b'a', b'b', b'c']);
+        assert_eq!(frame("a", b"").unwrap(), [0, 1, b'a']);
+    }
+
+    #[test]
+    fn frame_accepts_the_longest_context() {
+        let context = "c".repeat(255);
+
+        let message = frame(&context, b"p").unwrap();
+
+        assert_eq!(message[..2], [0, 255]);
+        assert_eq!(message.len(), 2 + 255 + 1);
+    }
+
+    #[test]
+    fn frame_rejects_an_empty_context() {
+        let error = frame("", b"payload").unwrap_err();
+
+        assert!(matches!(error, Error::InvalidContext), "{error}");
+    }
+
+    #[test]
+    fn frame_rejects_a_context_that_is_not_ascii() {
+        let error = frame("thenet/тест/v1", b"payload").unwrap_err();
+
+        assert!(matches!(error, Error::InvalidContext), "{error}");
+    }
+
+    #[test]
+    fn frame_rejects_a_context_longer_than_255_bytes() {
+        let error = frame(&"c".repeat(256), b"payload").unwrap_err();
+
+        assert!(matches!(error, Error::InvalidContext), "{error}");
+    }
+
+    #[test]
+    fn valid_accepts_1_to_255_ascii_bytes_only() {
+        assert!(valid("a"));
+        assert!(valid(&"c".repeat(255)));
+        assert!(!valid(""));
+        assert!(!valid(&"c".repeat(256)));
+        assert!(!valid("é"));
+    }
+
+    #[test]
+    fn hash_is_sha256_of_the_framed_tag_and_bytes() {
+        let expected: [u8; 32] = Sha256::digest([0, 2, b'a', b'b', b'c']).into();
+
+        assert_eq!(hash(Tag::new("ab"), b"c"), expected);
+    }
+
+    #[test]
+    fn hash_of_a_fixed_input_never_changes() {
+        let text: String = hash(Tag::new("a"), b"")
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        assert_eq!(text, GOLDEN_HASH);
+    }
+
+    const GOLDEN_HASH: &str = "6a9662194f63c1d38f6685d65fd9d380e049f447fb13e0b9d9c7a4f2d92015cc";
+
+    #[test]
+    fn hash_signs_the_border_between_tag_and_bytes() {
+        assert_ne!(hash(Tag::new("ab"), b"c"), hash(Tag::new("a"), b"bc"));
+    }
+
+    #[test]
+    fn the_protocol_tags_differ() {
+        assert_ne!(hash(NEXT_ROOT, b"x"), hash(PERSON, b"x"));
+        assert_eq!(NEXT_ROOT.0, "thenet/next-root/v1");
+        assert_eq!(PERSON.0, "thenet/person/v1");
+    }
+
+    #[test]
+    #[should_panic(expected = "a tag must be 1 to 255 ASCII bytes")]
+    fn a_tag_that_is_not_valid_is_refused() {
+        let _ = Tag::new("");
+    }
+}
