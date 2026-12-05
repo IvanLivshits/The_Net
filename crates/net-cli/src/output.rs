@@ -2,6 +2,10 @@ use std::{path::Path, time::Duration};
 
 use net_core::{Error, NetEvent, RootSlot, RootStatus, Route};
 
+use crate::input::{InputError, LIMIT};
+
+const NOT_A_BACKUP: &str = "a line is not a backup string. Nothing was changed.";
+
 pub fn init_notice(dir: &Path) -> String {
     format!(
         "Root keys stored in {}\n\
@@ -14,13 +18,7 @@ pub fn init_notice(dir: &Path) -> String {
 
 pub fn root_refusal(error: &Error) -> Option<String> {
     match error {
-        Error::RecordExists { path } => {
-            let dir = path.parent().unwrap_or(path);
-            Some(format!(
-                "an identity already exists in {}. Nothing was changed.",
-                dir.display()
-            ))
-        }
+        Error::RecordExists { path } => Some(identity_exists(path.parent().unwrap_or(path))),
         Error::IncompleteRoot { dir, present } => {
             let file = present.file_name().unwrap_or(present.as_os_str());
             Some(format!(
@@ -47,8 +45,48 @@ pub fn root_refusal(error: &Error) -> Option<String> {
             "the next key is not on this device ({}). Nothing to export.",
             dir.display()
         )),
+        Error::WrongRootSlot { .. } => {
+            Some("the first line must be the current key and the second the next key.".to_string())
+        }
+        Error::BackupChecksum => {
+            Some("a backup string has a mistyped character. Nothing was changed.".to_string())
+        }
+        Error::InvalidBackup => Some(NOT_A_BACKUP.to_string()),
+        Error::PersonMismatch { expected, found } => Some(format!(
+            "these keys belong to {found}, not to {expected}. Nothing was changed."
+        )),
         _ => None,
     }
+}
+
+pub fn identity_exists(dir: &Path) -> String {
+    format!(
+        "an identity already exists in {}. Nothing was changed.",
+        dir.display()
+    )
+}
+
+pub fn input_refusal(error: &InputError) -> String {
+    match error {
+        InputError::TooFew => "expected two backup strings: current, then next.".to_string(),
+        InputError::TooLong => format!("the input is longer than {LIMIT} bytes."),
+        InputError::NotText => NOT_A_BACKUP.to_string(),
+        InputError::Read(source) => format!("reading the input: {source}"),
+    }
+}
+
+pub fn import_prompt(slot: RootSlot) -> String {
+    format!(
+        "Paste the backup string of the {slot} root key and press Enter. It will be visible on the screen."
+    )
+}
+
+pub fn import_notice(dir: &Path) -> String {
+    format!(
+        "Root keys stored in {}\n\
+         Anyone who has this directory controls your identity.",
+        dir.display()
+    )
 }
 
 pub fn export_warning(slot: RootSlot) -> String {
@@ -152,13 +190,19 @@ pub fn ms(duration: Duration) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, path::PathBuf, time::Duration};
+    use std::{
+        net::SocketAddr,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
 
-    use net_core::{Error, NetEvent, NodeId, RootSlot, Route};
+    use net_core::{Error, NetEvent, NodeId, PersonId, RootSlot, Route};
+
+    use crate::input::InputError;
 
     use super::{
-        current_route_text, dial_hint, event_line, export_warning, init_notice, ms, ping_line,
-        root_refusal, route_text,
+        current_route_text, dial_hint, event_line, export_warning, identity_exists, import_notice,
+        import_prompt, init_notice, input_refusal, ms, ping_line, root_refusal, route_text,
     };
 
     #[test]
@@ -258,6 +302,92 @@ mod tests {
         assert!(
             export_warning(RootSlot::Next)
                 .starts_with("This is the secret next root key in plain text.\n")
+        );
+    }
+
+    #[test]
+    fn refusals_of_import_say_what_is_wrong_with_the_strings() {
+        let slot = Error::WrongRootSlot {
+            expected: RootSlot::Current,
+            found: RootSlot::Next,
+        };
+
+        assert_eq!(
+            root_refusal(&slot).unwrap(),
+            "the first line must be the current key and the second the next key."
+        );
+        assert_eq!(
+            root_refusal(&Error::BackupChecksum).unwrap(),
+            "a backup string has a mistyped character. Nothing was changed."
+        );
+        assert_eq!(
+            root_refusal(&Error::InvalidBackup).unwrap(),
+            "a line is not a backup string. Nothing was changed."
+        );
+    }
+
+    #[test]
+    fn keys_of_another_person_name_both_persons() {
+        let expected: PersonId = "tnp_a6exg5ebngh62jvoiqfixjsjficlu2ncqunv66pa2aca2uwrxvma"
+            .parse()
+            .unwrap();
+        let found: PersonId = "tnp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            .parse()
+            .unwrap();
+
+        let text = root_refusal(&Error::PersonMismatch { expected, found }).unwrap();
+
+        assert_eq!(
+            text,
+            "these keys belong to tnp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, \
+             not to tnp_a6exg5ebngh62jvoiqfixjsjficlu2ncqunv66pa2aca2uwrxvma. Nothing was changed."
+        );
+    }
+
+    #[test]
+    fn an_existing_identity_names_its_directory() {
+        assert_eq!(
+            identity_exists(Path::new("/r/root")),
+            "an identity already exists in /r/root. Nothing was changed."
+        );
+    }
+
+    #[test]
+    fn refusals_of_the_input_say_what_is_expected() {
+        assert_eq!(
+            input_refusal(&InputError::TooFew),
+            "expected two backup strings: current, then next."
+        );
+        assert_eq!(
+            input_refusal(&InputError::TooLong),
+            "the input is longer than 4096 bytes."
+        );
+        assert_eq!(
+            input_refusal(&InputError::NotText),
+            "a line is not a backup string. Nothing was changed."
+        );
+        assert_eq!(
+            input_refusal(&InputError::Read(std::io::Error::other("broken"))),
+            "reading the input: broken"
+        );
+    }
+
+    #[test]
+    fn the_import_prompt_names_the_key_and_warns_that_it_is_visible() {
+        assert_eq!(
+            import_prompt(RootSlot::Current),
+            "Paste the backup string of the current root key and press Enter. It will be visible on the screen."
+        );
+        assert!(import_prompt(RootSlot::Next).contains("of the next root key"));
+    }
+
+    #[test]
+    fn the_import_notice_names_the_directory_and_gives_no_backup_advice() {
+        let text = import_notice(Path::new("/r/root"));
+
+        assert_eq!(
+            text,
+            "Root keys stored in /r/root\nAnyone who has this directory controls your identity."
         );
     }
 

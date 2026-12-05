@@ -64,6 +64,15 @@ net root export --next
 
 The string starts with `tnk_`. It is the secret key in plain text: anyone who has it controls your identity. Only the string goes to standard output, so you can send it to a file. The command exports only a key that belongs to the stored identity.
 
+Restore the identity on another device from the two backup strings.
+
+```
+net root import
+net root import --expect <PERSON_ID>
+```
+
+The command reads two lines from standard input: the current key, then the next key. The strings are never command-line arguments. In a terminal the lines that you type are visible, so a pipe is safer. With `--expect`, the command fails if the keys belong to another person. The root directory must be empty. The command prints the id of the person.
+
 ### Global flags
 
 | Flag | Environment variable | Meaning |

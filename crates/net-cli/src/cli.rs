@@ -1,7 +1,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use clap::{ArgGroup, Parser, Subcommand};
-use net_core::{NodeId, RelayAddr, RootSlot};
+use net_core::{NodeId, PersonId, RelayAddr, RootSlot};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -84,6 +84,15 @@ pub enum RootCmd {
             help = "Export the next root key, the recovery key"
         )]
         next: bool,
+    },
+    #[command(about = "Restore an identity from its two backup strings, read from standard input")]
+    Import {
+        #[arg(
+            long,
+            value_name = "PERSON_ID",
+            help = "Id of the person that the keys must belong to"
+        )]
+        expect: Option<PersonId>,
     },
 }
 
@@ -255,6 +264,46 @@ mod tests {
         let error = parse_export(&["--current", "--next"]).unwrap_err();
 
         assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    const PERSON: &str = "tnp_a6exg5ebngh62jvoiqfixjsjficlu2ncqunv66pa2aca2uwrxvma";
+
+    fn parse_import(args: &[&str]) -> Result<Option<String>, clap::Error> {
+        let args = ["net", "root", "import"].iter().chain(args);
+        let Cmd::Root {
+            cmd: RootCmd::Import { expect },
+        } = Cli::try_parse_from(args)?.cmd
+        else {
+            panic!("expected root import");
+        };
+        Ok(expect.map(|id| id.to_string()))
+    }
+
+    #[test]
+    fn root_import_expects_no_person_by_default() {
+        assert_eq!(parse_import(&[]).unwrap(), None);
+    }
+
+    #[test]
+    fn root_import_reads_the_expected_person() {
+        assert_eq!(
+            parse_import(&["--expect", PERSON]).unwrap().as_deref(),
+            Some(PERSON)
+        );
+    }
+
+    #[test]
+    fn root_import_rejects_an_expected_person_that_is_not_an_id() {
+        let error = parse_import(&["--expect", "tnp_short"]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn root_import_does_not_take_a_backup_string_as_an_argument() {
+        let error = parse_import(&["tnk_aeaq"]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
     }
 
     #[test]

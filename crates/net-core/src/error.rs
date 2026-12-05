@@ -1,6 +1,6 @@
 use std::{error::Error as StdError, io, path::PathBuf, time::Duration};
 
-use crate::backup::RootSlot;
+use crate::{backup::RootSlot, person::PersonId};
 
 type Source = Box<dyn StdError + Send + Sync>;
 
@@ -206,6 +206,15 @@ pub enum Error {
     NextNotOnDevice {
         /// The directory of the store.
         dir: PathBuf,
+    },
+
+    /// The imported keys belong to another person than the expected one.
+    #[error("the keys belong to {found}, not to {expected}")]
+    PersonMismatch {
+        /// The person that was asked for.
+        expected: PersonId,
+        /// The person that the keys belong to.
+        found: PersonId,
     },
 
     /// The signature does not belong to this key, context and payload.

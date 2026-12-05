@@ -1707,6 +1707,7 @@ dependencies = [
  "net-core",
  "tokio",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
