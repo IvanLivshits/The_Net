@@ -1,16 +1,19 @@
 mod cli;
 mod output;
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Result, bail};
 use clap::Parser;
-use net_core::{Discovery, Events, Identity, Node, NodeConfig, NodeId, RelayAddr};
+use net_core::{Discovery, Events, Identity, Node, NodeConfig, NodeId, RelayAddr, RootStore};
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
-    cli::{Cli, Cmd, default_key_file},
-    output::{current_route_text, dial_hint, event_line, ping_line},
+    cli::{Cli, Cmd, RootCmd, default_key_file, default_root_dir},
+    output::{current_route_text, dial_hint, event_line, init_notice, init_refusal, ping_line},
 };
 
 #[tokio::main]
@@ -20,30 +23,52 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-    let key_file = cli.key_file.unwrap_or_else(default_key_file);
-    let is_new = !key_file.exists();
-    let identity = Identity::load_or_create(&key_file)?;
-    if is_new {
-        eprintln!("New node key created at {}", key_file.display());
-    }
 
     match cli.cmd {
         Cmd::Id => {
-            println!("{}", identity.id());
+            println!("{}", load_identity(cli.key_file)?.id());
             Ok(())
         }
         Cmd::Listen => {
-            let node = bind(identity, cli.relay, cli.port).await?;
+            let node = bind(load_identity(cli.key_file)?, cli.relay, cli.port).await?;
             let result = listen(&node).await;
             node.close().await;
             result
         }
         Cmd::Dial { key, count } => {
-            let node = bind(identity, cli.relay, cli.port).await?;
+            let node = bind(load_identity(cli.key_file)?, cli.relay, cli.port).await?;
             let result = dial(&node, key, count).await;
             node.close().await;
             result
         }
+        Cmd::Root { cmd: RootCmd::Init } => root_init(cli.root_dir).await,
+    }
+}
+
+fn load_identity(key_file: Option<PathBuf>) -> Result<Identity> {
+    let key_file = key_file.unwrap_or_else(default_key_file);
+    let is_new = !key_file.exists();
+    let identity = Identity::load_or_create(&key_file)?;
+    if is_new {
+        eprintln!("New node key created at {}", key_file.display());
+    }
+    Ok(identity)
+}
+
+async fn root_init(root_dir: Option<PathBuf>) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let store = RootStore::new(&dir);
+
+    match tokio::task::spawn_blocking(move || store.init()).await? {
+        Ok(id) => {
+            println!("{id}");
+            eprintln!("{}", init_notice(&dir));
+            Ok(())
+        }
+        Err(error) => match init_refusal(&error) {
+            Some(text) => bail!(text),
+            None => Err(error.into()),
+        },
     }
 }
 

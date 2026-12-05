@@ -151,6 +151,42 @@ pub enum Error {
         found: RootSlot,
     },
 
+    /// No inception record is stored in this file.
+    #[error("{} does not exist", .path.display())]
+    RecordMissing {
+        /// The record file.
+        path: PathBuf,
+    },
+
+    /// An inception record is already stored in this file. It is never replaced.
+    #[error("{} already holds an inception record", .path.display())]
+    RecordExists {
+        /// The record file.
+        path: PathBuf,
+    },
+
+    /// The file holds something other than an inception record.
+    #[error("{} is not an inception record file", .path.display())]
+    InvalidRecord {
+        /// The record file.
+        path: PathBuf,
+        /// What is wrong with the file.
+        source: Source,
+    },
+
+    /// The directory holds a root key but no inception record: an earlier `init` did not finish.
+    #[error(
+        "{} holds an unfinished identity: {} is present, the inception record is missing",
+        .dir.display(),
+        .present.display()
+    )]
+    IncompleteRoot {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The key file that was found.
+        present: PathBuf,
+    },
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,

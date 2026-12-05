@@ -52,15 +52,16 @@ Configuration and identity:
 
 Failures are returned as `Error`.
 
-The root key of a person (not used by the CLI yet):
+The root key of a person (signatures and backup strings are not used by the CLI yet):
 
 - `RootKey` is the secret root key. It has no link to `Node` or `Identity` and never goes into iroh. Today it is an Ed25519 key.
 - `RootPublicKey` verifies a `RootSignature` for a context string and a payload. Its canonical bytes are the algorithm id followed by the key.
 - `RootAlgorithm` names the signature scheme. The only one today is `Ed25519`, with id `0x01`. Planned: the hybrid of Ed25519 and ML-DSA-65 from [ADR 0003](adr/0003-person-identity.md).
-- `RootStore` keeps the current root key and the next root key in two files of one directory: `current.key` and `next.key`. The caller names the directory. A stored key is never replaced. The files are not encrypted yet.
+- `RootStore` keeps the identity of a person in three files of one directory: `current.key`, `next.key` and `inception.record`. The caller names the directory. A stored file is never replaced. The files are not encrypted yet.
+- `RootStore::init` creates a new person. It writes the record last, so a directory with a record is complete. A directory with a key and no record is unfinished: `init` refuses it and changes nothing. `net root init` calls it.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
-The id of a person (not used by the CLI yet):
+The id of a person:
 
 - `InceptionRecord` holds the current root public key and the hash of the next one. Its canonical bytes have a fixed layout.
 - `PersonId` is the hash of the inception record. Its text form is `tnp_` followed by 52 lowercase base32 characters.
