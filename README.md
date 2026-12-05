@@ -104,5 +104,6 @@ direct path when one can be opened.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): rules for changing this repository.
 - [docs/architecture.md](docs/architecture.md): how the code is organised.
+- [docs/threat-model.md](docs/threat-model.md): what The Net protects today and what it does not.
 - [docs/phase0-findings.md](docs/phase0-findings.md): results of the first network tests.
 - [docs/adr](docs/adr): records of the main design decisions.
