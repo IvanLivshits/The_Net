@@ -52,6 +52,12 @@ Configuration and identity:
 
 Failures are returned as `Error`.
 
+The root key of a person (not used by the CLI yet):
+
+- `RootKey` is the secret root key. It has no link to `Node` or `Identity` and never goes into iroh. Today it is an Ed25519 key.
+- `RootPublicKey` verifies a `RootSignature` for a context string and a payload. Its canonical bytes are the algorithm id followed by the key.
+- `RootAlgorithm` names the signature scheme. The only one today is `Ed25519`, with id `0x01`. Planned: the hybrid of Ed25519 and ML-DSA-65 from [ADR 0003](adr/0003-person-identity.md).
+
 ## Discovery
 
 A node is dialed by key only. No public API and no command-line flag takes the
