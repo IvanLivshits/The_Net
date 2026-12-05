@@ -18,10 +18,10 @@ pub enum Error {
     #[error("`{0}` is not a relay address")]
     InvalidRelayAddr(String),
 
-    /// The key file exists but could not be read.
+    /// A file or a directory could not be read.
     #[error("reading {}", .path.display())]
-    ReadKey {
-        /// The key file.
+    ReadFile {
+        /// The file or the directory.
         path: PathBuf,
         /// Why reading failed.
         source: io::Error,
@@ -34,10 +34,10 @@ pub enum Error {
         path: PathBuf,
     },
 
-    /// A new key file could not be written.
+    /// A file or a directory could not be written.
     #[error("writing {}", .path.display())]
-    WriteKey {
-        /// The key file.
+    WriteFile {
+        /// The file or the directory.
         path: PathBuf,
         /// Why writing failed.
         source: io::Error,
@@ -185,6 +185,20 @@ pub enum Error {
         dir: PathBuf,
         /// The key file that was found.
         present: PathBuf,
+    },
+
+    /// The directory holds no identity: no inception record and no root key.
+    #[error("no identity in {}", .dir.display())]
+    NoRoot {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
+
+    /// A stored root key is not the key that the inception record names.
+    #[error("{} does not belong to the stored identity", .path.display())]
+    RootMismatch {
+        /// The key file.
+        path: PathBuf,
     },
 
     /// The signature does not belong to this key, context and payload.

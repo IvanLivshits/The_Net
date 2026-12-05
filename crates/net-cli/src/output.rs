@@ -1,6 +1,6 @@
 use std::{path::Path, time::Duration};
 
-use net_core::{Error, NetEvent, Route};
+use net_core::{Error, NetEvent, RootStatus, Route};
 
 pub fn init_notice(dir: &Path) -> String {
     format!(
@@ -12,7 +12,7 @@ pub fn init_notice(dir: &Path) -> String {
     )
 }
 
-pub fn init_refusal(error: &Error) -> Option<String> {
+pub fn root_refusal(error: &Error) -> Option<String> {
     match error {
         Error::RecordExists { path } => {
             let dir = path.parent().unwrap_or(path);
@@ -30,8 +30,45 @@ pub fn init_refusal(error: &Error) -> Option<String> {
                 file = Path::new(file).display(),
             ))
         }
+        Error::NoRoot { dir } => Some(format!(
+            "no identity in {}. Create one with `net root init`.",
+            dir.display()
+        )),
+        Error::RootMismatch { path } => {
+            let dir = path.parent().unwrap_or(path);
+            let file = path.file_name().unwrap_or(path.as_os_str());
+            Some(format!(
+                "{file} does not belong to the identity in {dir}.\n\
+                 Nothing was changed.",
+                file = Path::new(file).display(),
+                dir = dir.display(),
+            ))
+        }
         _ => None,
     }
+}
+
+pub fn status_text(status: &RootStatus, dir: &Path) -> String {
+    let key: String = status
+        .current()
+        .to_canonical_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let next = if status.next_on_device() {
+        "on this device"
+    } else {
+        "not on this device"
+    };
+
+    format!(
+        "person   : {}\n\
+         root key : {key}\n\
+         next key : {next}\n\
+         stored in: {}",
+        status.person_id(),
+        dir.display()
+    )
 }
 
 pub fn event_line(event: &NetEvent) -> Option<String> {
@@ -109,7 +146,7 @@ mod tests {
     use net_core::{Error, NetEvent, NodeId, Route};
 
     use super::{
-        current_route_text, dial_hint, event_line, init_notice, init_refusal, ms, ping_line,
+        current_route_text, dial_hint, event_line, init_notice, ms, ping_line, root_refusal,
         route_text,
     };
 
@@ -134,7 +171,7 @@ mod tests {
             path: PathBuf::from("/r/root/inception.record"),
         };
 
-        let text = init_refusal(&error).unwrap();
+        let text = root_refusal(&error).unwrap();
 
         assert_eq!(
             text,
@@ -150,7 +187,7 @@ mod tests {
             present: PathBuf::from("/r/root/next.key"),
         };
 
-        let text = init_refusal(&error).unwrap();
+        let text = root_refusal(&error).unwrap();
 
         assert_eq!(
             text,
@@ -160,10 +197,38 @@ mod tests {
     }
 
     #[test]
-    fn other_errors_of_init_have_no_special_text() {
-        assert_eq!(init_refusal(&Error::EchoMismatch), None);
+    fn a_missing_identity_points_to_root_init() {
+        let error = Error::NoRoot {
+            dir: PathBuf::from("/r/root"),
+        };
+
         assert_eq!(
-            init_refusal(&Error::RootKeyExists {
+            root_refusal(&error).unwrap(),
+            "no identity in /r/root. Create one with `net root init`."
+        );
+    }
+
+    #[test]
+    fn a_key_of_another_identity_is_named_without_advice_to_remove_it() {
+        let error = Error::RootMismatch {
+            path: PathBuf::from("/r/root/current.key"),
+        };
+
+        let text = root_refusal(&error).unwrap();
+
+        assert_eq!(
+            text,
+            "current.key does not belong to the identity in /r/root.\nNothing was changed."
+        );
+        assert!(!text.contains("remove"));
+        assert!(!text.contains("delete"));
+    }
+
+    #[test]
+    fn other_errors_of_init_have_no_special_text() {
+        assert_eq!(root_refusal(&Error::EchoMismatch), None);
+        assert_eq!(
+            root_refusal(&Error::RootKeyExists {
                 path: PathBuf::from("/r/root/next.key")
             }),
             None

@@ -47,6 +47,14 @@ net root init
 
 The command prints the id of the person. It starts with `tnp_`. The keys are stored in the root directory. The next key is the recovery key, so keep a copy of it off this device. A second run changes nothing and fails.
 
+Show the stored identity and check that the keys on disk belong to it.
+
+```
+net root show
+```
+
+The `person` line is the id that you give to other people. The `root key` line is for a check by eye only. Do not send it in place of the id.
+
 ### Global flags
 
 | Flag | Environment variable | Meaning |
