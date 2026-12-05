@@ -2,6 +2,8 @@
 
 This page describes the code as it is on `main`. Plans are marked "planned".
 
+The [threat model](threat-model.md) lists what the code protects today and its known gaps.
+
 ## Crates
 
 The project is a Cargo workspace with two crates:
