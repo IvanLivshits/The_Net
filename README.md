@@ -55,7 +55,7 @@ Show the stored identity and check that the keys on disk belong to it.
 net root show
 ```
 
-The command needs no passphrase. The `person` line is the id that you give to other people. The `root key` line is for a check by eye only. Do not send it in place of the id. The `encrypted` line tells if a passphrase protects the key files.
+The command needs no passphrase. The `person` line is the id that you give to other people. The `root key` line names the algorithm of the root key and a short fingerprint of the key. It is for a check by eye only. Do not send it in place of the id. The `encrypted` line tells if a passphrase protects the key files.
 
 Print the backup string of a root key, to keep a copy off this device.
 

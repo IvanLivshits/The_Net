@@ -6,16 +6,14 @@ use zeroize::Zeroizing;
 use crate::{
     domain::{BACKUP, hash},
     error::{Error, Result},
-    root::RootKey,
+    root::{RootAlgorithm, RootKey},
 };
 
 const VERSION: u8 = 0x01;
 const CURRENT_ID: u8 = 0x01;
 const NEXT_ID: u8 = 0x02;
 const PREFIX: &str = "tnk_";
-const LENGTH: usize = 40;
 const CHECKSUM_LENGTH: usize = 4;
-const ENCODED_LENGTH: usize = 64;
 const GROUP: usize = 4;
 
 /// Which of the two root keys of a person a key is.
@@ -57,10 +55,11 @@ impl fmt::Display for RootSlot {
 impl RootKey {
     /// Writes this key as a backup string that a person can copy. The string is a plain secret.
     pub fn to_backup(&self, slot: RootSlot) -> Zeroizing<String> {
-        let mut body = Zeroizing::new(Vec::with_capacity(LENGTH));
+        let secret = self.to_secret_bytes();
+        let mut body = Zeroizing::new(Vec::with_capacity(length(secret.len())));
         body.push(VERSION);
         body.push(slot.id());
-        body.extend_from_slice(&self.to_secret_bytes());
+        body.extend_from_slice(&secret);
         encode(body)
     }
 
@@ -79,19 +78,25 @@ impl RootKey {
         let (prefix, encoded) = cleaned
             .split_at_checked(PREFIX.len())
             .ok_or(Error::InvalidBackup)?;
-        if !prefix.eq_ignore_ascii_case(PREFIX) || encoded.len() != ENCODED_LENGTH {
+        if !prefix.eq_ignore_ascii_case(PREFIX) {
             return Err(Error::InvalidBackup);
         }
 
-        let mut bytes = Zeroizing::new([0u8; LENGTH]);
-        if BASE32_NOPAD_NOCASE.decode_len(encoded.len()) != Ok(LENGTH) {
+        let decoded = BASE32_NOPAD_NOCASE
+            .decode_len(encoded.len())
+            .map_err(|_| Error::InvalidBackup)?;
+        let known = RootAlgorithm::ALL
+            .iter()
+            .any(|algorithm| length(algorithm.secret_length()) == decoded);
+        if !known || BASE32_NOPAD_NOCASE.encode_len(decoded) != encoded.len() {
             return Err(Error::InvalidBackup);
         }
+        let mut bytes = Zeroizing::new(vec![0u8; decoded]);
         BASE32_NOPAD_NOCASE
             .decode_mut(encoded.as_bytes(), bytes.as_mut_slice())
             .map_err(|_| Error::InvalidBackup)?;
 
-        let (body, found) = bytes.split_at(LENGTH - CHECKSUM_LENGTH);
+        let (body, found) = bytes.split_at(decoded - CHECKSUM_LENGTH);
         if checksum(body) != found {
             return Err(Error::BackupChecksum);
         }
@@ -112,6 +117,10 @@ impl RootKey {
 
         Self::from_secret_bytes(secret)
     }
+}
+
+fn length(secret: usize) -> usize {
+    2 + secret + CHECKSUM_LENGTH
 }
 
 fn encode(mut bytes: Zeroizing<Vec<u8>>) -> Zeroizing<String> {
@@ -144,7 +153,7 @@ fn checksum(body: &[u8]) -> [u8; CHECKSUM_LENGTH] {
 mod tests {
     use zeroize::Zeroizing;
 
-    use super::{RootSlot, checksum, encode};
+    use super::{RootSlot, checksum, encode, length};
     use crate::{
         domain::{BACKUP, hash},
         error::{Error, report},
@@ -156,6 +165,7 @@ mod tests {
         "tnk_aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeid-3i7g";
     const GOLDEN_NEXT: &str =
         "tnk_aeba-caih-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4kg-uoec";
+    const HYBRID_GOLDEN: &str = "tnk_aeaq-caqb-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeba-eaqc-aiba-eaqc-aiba-eaqc-aiba-eaqc-aiba-eaqc-aiba-eaqc-aiba-fpvl-ox7a";
     const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz234567";
 
     fn key(seed: u8) -> RootKey {
@@ -206,6 +216,57 @@ mod tests {
             assert_eq!(group.len(), 4, "{group}");
             assert!(group.chars().all(|c| ALPHABET.contains(c)), "{group}");
         }
+    }
+
+    #[test]
+    fn a_hybrid_backup_is_the_prefix_and_29_groups_of_4_characters() {
+        let key = RootKey::from_seeds([1; 32], [2; 32]);
+
+        let text = key.to_backup(RootSlot::Current);
+
+        let groups: Vec<&str> = text.strip_prefix("tnk_").unwrap().split('-').collect();
+        assert_eq!(text.len(), 148);
+        assert_eq!(groups.len(), 29);
+        assert!(groups.iter().all(|group| group.len() == 4), "{groups:?}");
+        assert_eq!(*text, HYBRID_GOLDEN);
+    }
+
+    #[test]
+    fn a_hybrid_backup_imports_as_the_same_key() {
+        let key = RootKey::generate().unwrap();
+
+        for slot in [RootSlot::Current, RootSlot::Next] {
+            let read = RootKey::from_backup(&key.to_backup(slot), slot).unwrap();
+
+            assert_eq!(read.public(), key.public());
+            assert_eq!(read.to_secret_bytes(), key.to_secret_bytes());
+        }
+    }
+
+    #[test]
+    fn a_backup_with_a_length_between_the_two_algorithms_is_rejected() {
+        for length in [41, 56, 71, 73, 80] {
+            let text = encode(Zeroizing::new(vec![0x01; length - 4])).to_string();
+
+            let error = import(&text, RootSlot::Current);
+
+            assert!(matches!(error, Error::InvalidBackup), "{length}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_hybrid_secret_inside_a_short_backup_is_rejected() {
+        let text = with_body(|body| body[3] = 0x02);
+
+        let error = import(&text, RootSlot::Current);
+
+        assert!(matches!(error, Error::RootSecretLength), "{error}");
+    }
+
+    #[test]
+    fn length_counts_the_version_the_slot_the_secret_and_the_checksum() {
+        assert_eq!(length(34), 40);
+        assert_eq!(length(66), 72);
     }
 
     #[test]
@@ -445,12 +506,12 @@ mod tests {
 
     #[test]
     fn an_unknown_algorithm_inside_a_valid_backup_is_reported_as_such() {
-        let text = with_body(|body| body[3] = 0x02);
+        let text = with_body(|body| body[3] = 0x03);
 
         let error = import(&text, RootSlot::Current);
 
         assert!(
-            matches!(error, Error::UnknownRootAlgorithm(0x02)),
+            matches!(error, Error::UnknownRootAlgorithm(0x03)),
             "{error}"
         );
     }

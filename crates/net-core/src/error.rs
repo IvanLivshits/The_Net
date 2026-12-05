@@ -104,7 +104,7 @@ pub enum Error {
     InvalidPersonId(String),
 
     /// The secret bytes of a root key have the wrong length.
-    #[error("the secret of a root key must be 34 bytes")]
+    #[error("the secret of a root key has the wrong length")]
     RootSecretLength,
 
     /// The format of the secret bytes of a root key is not known to this version of the core.

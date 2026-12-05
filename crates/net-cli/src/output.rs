@@ -115,9 +115,10 @@ pub fn export_warning(slot: RootSlot) -> String {
 }
 
 pub fn status_text(status: &RootStatus, dir: &Path) -> String {
-    let key: String = status
+    let algorithm = status.current().algorithm();
+    let fingerprint: String = status
         .current()
-        .to_canonical_bytes()
+        .fingerprint()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
@@ -131,7 +132,7 @@ pub fn status_text(status: &RootStatus, dir: &Path) -> String {
 
     format!(
         "person   : {}\n\
-         root key : {key}\n\
+         root key : {algorithm} {fingerprint}\n\
          next key : {next}\n\
          encrypted: {encrypted}\n\
          stored in: {}",

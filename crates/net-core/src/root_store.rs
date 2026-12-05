@@ -392,7 +392,7 @@ mod tests {
         fs::testing::TempDir,
         passphrase::Passphrase,
         person::{InceptionRecord, PersonId},
-        root::RootKey,
+        root::{RootAlgorithm, RootKey},
     };
 
     fn pass() -> Passphrase {
@@ -906,8 +906,13 @@ mod tests {
     }
 
     fn typo(text: &str) -> String {
-        let last = if text.ends_with('a') { 'b' } else { 'a' };
-        format!("{}{last}", &text[..text.len() - 1])
+        let at = text.len() - 6;
+        let other = if text[at..].starts_with('a') {
+            'b'
+        } else {
+            'a'
+        };
+        format!("{}{other}{}", &text[..at], &text[at + 1..])
     }
 
     #[test]
@@ -1084,6 +1089,76 @@ mod tests {
         for name in ["current.key", "next.key"] {
             assert_eq!(read(store.dir.join(name)).unwrap()[0], 0x02, "{name}");
         }
+    }
+
+    #[test]
+    fn a_new_identity_has_hybrid_keys() {
+        let dir = TempDir::new("hybrid");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+
+        let status = store.status().unwrap();
+
+        assert_eq!(status.current().algorithm(), RootAlgorithm::Ed25519MlDsa65);
+        assert_eq!(
+            store.load_next(Some(&pass())).unwrap().public().algorithm(),
+            RootAlgorithm::Ed25519MlDsa65
+        );
+        assert_eq!(read(store.dir.join("current.key")).unwrap().len(), 2118);
+        assert_eq!(read(store.dir.join("next.key")).unwrap().len(), 2118);
+        assert_eq!(
+            read(store.dir.join("inception.record")).unwrap().len(),
+            2021
+        );
+    }
+
+    #[test]
+    fn a_hybrid_identity_survives_export_and_import() {
+        let dir = TempDir::new("hybrid-cycle");
+        let (source, id, current, next) = exported(&dir);
+        let store = store(&dir);
+
+        let imported = store.import(&current, &next, None, &pass()).unwrap();
+
+        assert_eq!(imported, id);
+        assert_eq!(current.len(), 148);
+        assert_eq!(
+            store.status().unwrap().current(),
+            source.status().unwrap().current()
+        );
+        assert_eq!(
+            store.status().unwrap().current().algorithm(),
+            RootAlgorithm::Ed25519MlDsa65
+        );
+    }
+
+    #[test]
+    fn keys_of_the_old_algorithm_import_and_stay_ed25519() {
+        let dir = TempDir::new("old-cycle");
+        let store = store(&dir);
+        let current = RootKey::from_seed([1; 32]);
+        let next = RootKey::from_seed([2; 32]);
+        let id = InceptionRecord::new(&current.public(), &next.public()).person_id();
+
+        let imported = store
+            .import(
+                &current.to_backup(RootSlot::Current),
+                &next.to_backup(RootSlot::Next),
+                Some(&id),
+                &pass(),
+            )
+            .unwrap();
+
+        assert_eq!(imported, id);
+        assert_eq!(
+            store.status().unwrap().current().algorithm(),
+            RootAlgorithm::Ed25519
+        );
+        assert_eq!(read(store.dir.join("current.key")).unwrap().len(), 134);
+        assert_eq!(
+            *store.export(RootSlot::Current, Some(&pass())).unwrap(),
+            *current.to_backup(RootSlot::Current)
+        );
     }
 
     #[test]
@@ -1318,7 +1393,11 @@ mod tests {
                 matches!(&error, Error::InvalidRootSecret { path, .. } if *path == store.dir.join("current.key")),
                 "{error}"
             );
-            assert!(report(&error).contains("134 bytes"), "{}", report(&error));
+            assert!(
+                report(&error).contains("wrong length"),
+                "{}",
+                report(&error)
+            );
         }
     }
 
@@ -1692,7 +1771,11 @@ mod tests {
     fn a_truncated_key_file_is_rejected() {
         let error = broken("store-truncated", |bytes| bytes.truncate(33));
 
-        assert!(report(&error).contains("34 bytes"), "{}", report(&error));
+        assert!(
+            report(&error).contains("wrong length"),
+            "{}",
+            report(&error)
+        );
     }
 
     #[test]
@@ -1718,10 +1801,10 @@ mod tests {
 
     #[test]
     fn a_key_file_with_an_unknown_algorithm_is_rejected() {
-        let error = broken("store-algorithm", |bytes| bytes[1] = 0x02);
+        let error = broken("store-algorithm", |bytes| bytes[1] = 0x03);
 
         assert!(
-            report(&error).contains("unknown root key algorithm 0x02"),
+            report(&error).contains("unknown root key algorithm 0x03"),
             "{}",
             report(&error)
         );
