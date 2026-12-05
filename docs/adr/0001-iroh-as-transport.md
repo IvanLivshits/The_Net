@@ -6,7 +6,7 @@ The Net needs a transport that connects two devices by public key, also when bot
 
 ## Decision
 
-Use iroh. It has one transport (QUIC), dials by key, and starts a connection through a relay and then moves it to a direct path when one opens. libp2p is a larger modular toolkit, and we do not need that choice of parts.
+Use iroh. It has one transport, QUIC. It dials by key. It starts a connection through a relay and moves it to a direct path when one opens. In comparison, libp2p is a larger modular toolkit, and we do not need that choice of parts.
 
 ## Consequences
 

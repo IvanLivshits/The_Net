@@ -28,6 +28,14 @@ CI runs the same checks and audits the dependencies on every push to a pull requ
 
 Everything in the repository is in English: code, documentation, commit messages.
 
+Documentation is written in plain English: short sentences, active voice, one idea per sentence. The `ste80-humanizer` skill helps with this. It is stored in `.agents/skills/ste80-humanizer`, so every agent that works in this repository can use it: ask the agent to simplify or humanize a text. The skill also has a checker that needs only Python:
+
+```
+python3 .agents/skills/ste80-humanizer/scripts/ste_check.py README.md
+```
+
+The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the source and the commit. Update the copy by hand.
+
 ## Architecture
 
 - The project is a Cargo workspace: `crates/net-core` is the library, `crates/net-cli` is the `net` binary.
@@ -37,7 +45,7 @@ Everything in the repository is in English: code, documentation, commit messages
 - The core prints nothing: no `println!` or `eprintln!` in `net-core`. Path changes, connects and disconnects leave the core as `NetEvent` values, and the CLI decides how to show them.
 - Errors are typed in the library (`thiserror`) and use `anyhow` in the binary.
 - The public API stays small: `Node::bind(config)`, `node.id()`, `node.dial(id)`, `node.events()`, `node.close()`, and the `Connection` that `dial` returns. Everything else is `pub(crate)`.
-- No traits "for any transport". Newtype wrappers are enough; an abstraction appears together with a second transport.
+- No traits "for any transport". Newtype wrappers are enough. An abstraction appears together with a second transport.
 
 ## Code style
 

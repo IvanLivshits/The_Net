@@ -1,7 +1,7 @@
 # The Net
 
 Devices connect to each other by public key instead of IP address. A node is
-identified by its key; where it sits in the network is looked up for you.
+identified by its key. The Net finds where it sits in the network.
 
 The Net is built on [iroh](https://github.com/n0-computer/iroh). It is at an
 early stage: phase 1 of the roadmap. Today it can do one thing, which is to

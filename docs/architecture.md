@@ -73,10 +73,10 @@ same LAN.
 The core prints nothing. It emits `NetEvent` values, and the CLI turns them
 into lines of text:
 
-- `Online`, `RelayUnreachable`: whether the node reached its relays.
+- `Online`, `RelayUnreachable`: if the node reached its relays.
 - `Connected`, `Disconnected`: a peer connected to this node or went away.
 - `ConnectionFailed`: an incoming connection failed before it was established.
-- `StreamFailed`: one exchange with a connected peer failed; the connection stays open.
+- `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
   the route to a peer.
 - `EventsMissed`: the reader was too slow and events were dropped.

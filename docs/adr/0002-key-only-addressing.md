@@ -2,7 +2,7 @@
 
 ## Context
 
-A packet travels to an IP address and a port, so something must turn a node key into an address. The question is whether a user or a caller of the API ever supplies that address.
+A packet travels to an IP address and a port, so something must turn a node key into an address. The question is if a user or a caller of the API ever supplies that address.
 
 ## Decision
 
