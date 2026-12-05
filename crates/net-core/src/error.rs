@@ -101,6 +101,37 @@ pub enum Error {
     #[error("`{0}` is not a person id")]
     InvalidPersonId(String),
 
+    /// The secret bytes of a root key have the wrong length.
+    #[error("the secret of a root key must be 34 bytes")]
+    RootSecretLength,
+
+    /// The format of the secret bytes of a root key is not known to this version of the core.
+    #[error("unknown root secret format {0:#04x}")]
+    UnknownRootSecretFormat(u8),
+
+    /// A root key is already stored in this file. It is never replaced.
+    #[error("{} already holds a root key", .path.display())]
+    RootKeyExists {
+        /// The key file.
+        path: PathBuf,
+    },
+
+    /// No root key is stored in this file.
+    #[error("{} does not exist", .path.display())]
+    RootKeyMissing {
+        /// The key file.
+        path: PathBuf,
+    },
+
+    /// The file holds something other than a root key.
+    #[error("{} is not a root key file", .path.display())]
+    InvalidRootSecret {
+        /// The key file.
+        path: PathBuf,
+        /// What is wrong with the file.
+        source: Source,
+    },
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,

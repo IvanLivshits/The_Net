@@ -9,6 +9,8 @@ use crate::{
 };
 
 const ED25519_ID: u8 = 0x01;
+const PLAIN_FORMAT: u8 = 0x01;
+const SECRET_LENGTH: usize = 34;
 
 /// The signature scheme of a root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,6 +54,32 @@ impl RootKey {
     #[cfg(test)]
     pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
         Self(Secret::Ed25519(SigningKey::from_bytes(&seed)))
+    }
+
+    pub(crate) fn to_secret_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut bytes = Zeroizing::new(Vec::with_capacity(SECRET_LENGTH));
+        bytes.push(PLAIN_FORMAT);
+        match &self.0 {
+            Secret::Ed25519(key) => {
+                bytes.push(ED25519_ID);
+                bytes.extend_from_slice(key.as_bytes());
+            }
+        }
+        bytes
+    }
+
+    pub(crate) fn from_secret_bytes(bytes: &[u8]) -> Result<Self> {
+        let (format, rest) = bytes.split_first().ok_or(Error::RootSecretLength)?;
+        if *format != PLAIN_FORMAT {
+            return Err(Error::UnknownRootSecretFormat(*format));
+        }
+        let (id, seed) = rest.split_first().ok_or(Error::RootSecretLength)?;
+        match RootAlgorithm::from_id(*id)? {
+            RootAlgorithm::Ed25519 => {
+                let seed = seed.try_into().map_err(|_| Error::RootSecretLength)?;
+                Ok(Self(Secret::Ed25519(SigningKey::from_bytes(seed))))
+            }
+        }
     }
 
     /// The public half of this key.
@@ -482,6 +510,66 @@ mod tests {
             let error = RootSignature::from_canonical_bytes(wrong).unwrap_err();
 
             assert!(matches!(error, Error::InvalidRootSignature), "{error}");
+        }
+    }
+
+    #[test]
+    fn secret_bytes_are_the_format_the_algorithm_id_and_the_seed() {
+        let key = RootKey::from_seed([7; 32]);
+
+        let bytes = key.to_secret_bytes();
+
+        assert_eq!(bytes.len(), 34);
+        assert_eq!(bytes[..2], [0x01, 0x01]);
+        assert_eq!(bytes[2..], [7; 32]);
+    }
+
+    #[test]
+    fn secret_bytes_round_trip() {
+        let key = RootKey::generate().unwrap();
+
+        let read = RootKey::from_secret_bytes(&key.to_secret_bytes()).unwrap();
+
+        assert_eq!(read.public(), key.public());
+        assert_eq!(secret_bytes(&read), secret_bytes(&key));
+    }
+
+    #[test]
+    fn secret_bytes_with_an_unknown_format_are_rejected() {
+        let mut bytes = RootKey::from_seed([7; 32]).to_secret_bytes();
+        bytes[0] = 0x02;
+
+        let error = RootKey::from_secret_bytes(&bytes).err().unwrap();
+
+        assert!(
+            matches!(error, Error::UnknownRootSecretFormat(0x02)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn secret_bytes_with_an_unknown_algorithm_are_rejected() {
+        let mut bytes = RootKey::from_seed([7; 32]).to_secret_bytes();
+        bytes[1] = 0x02;
+
+        let error = RootKey::from_secret_bytes(&bytes).err().unwrap();
+
+        assert!(
+            matches!(error, Error::UnknownRootAlgorithm(0x02)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn secret_bytes_of_the_wrong_length_are_rejected() {
+        let bytes = RootKey::from_seed([7; 32]).to_secret_bytes();
+        let mut long = bytes.to_vec();
+        long.push(0);
+
+        for wrong in [&[][..], &bytes[..1], &bytes[..2], &bytes[..33], &long[..]] {
+            let error = RootKey::from_secret_bytes(wrong).err().unwrap();
+
+            assert!(matches!(error, Error::RootSecretLength), "{error}");
         }
     }
 
