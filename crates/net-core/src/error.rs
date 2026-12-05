@@ -65,6 +65,10 @@ pub enum Error {
     #[error("echo mismatch")]
     EchoMismatch,
 
+    /// The operating system did not give random bytes for a new key.
+    #[error("getting random bytes from the operating system")]
+    Random(#[source] Source),
+
     /// A signature context is empty, is not ASCII or is longer than 255 bytes.
     #[error("a signature context must be 1 to 255 ASCII bytes")]
     InvalidContext,

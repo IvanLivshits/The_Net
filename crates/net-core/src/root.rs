@@ -40,10 +40,11 @@ enum Secret {
 }
 
 impl RootKey {
-    /// Creates a new root key that is not stored anywhere.
-    pub fn generate() -> Self {
-        let seed = Zeroizing::new(rand::random::<[u8; 32]>());
-        Self(Secret::Ed25519(SigningKey::from_bytes(&seed)))
+    /// Creates a new root key that is not stored anywhere. The seed comes from the operating system.
+    pub fn generate() -> Result<Self> {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        getrandom::fill(seed.as_mut_slice()).map_err(|source| Error::Random(Box::new(source)))?;
+        Ok(Self(Secret::Ed25519(SigningKey::from_bytes(&seed))))
     }
 
     /// The public half of this key.
@@ -114,6 +115,9 @@ impl RootPublicKey {
             RootAlgorithm::Ed25519 => {
                 let body = body.try_into().map_err(|_| Error::InvalidRootKey)?;
                 let key = VerifyingKey::from_bytes(body).map_err(|_| Error::InvalidRootKey)?;
+                if key.is_weak() {
+                    return Err(Error::InvalidRootKey);
+                }
                 Ok(Self(Public::Ed25519(key)))
             }
         }
@@ -194,7 +198,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::{SigningKey, VerifyingKey};
     use zeroize::ZeroizeOnDrop;
 
     use super::{RootAlgorithm, RootKey, RootPublicKey, RootSignature, Secret, frame, hex};
@@ -210,7 +214,7 @@ mod tests {
 
     #[test]
     fn a_signature_verifies_with_its_key_context_and_payload() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
 
         let signature = key.sign(CONTEXT, b"payload").unwrap();
 
@@ -221,7 +225,7 @@ mod tests {
 
     #[test]
     fn verify_fails_for_another_context() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let signature = key.sign(CONTEXT, b"payload").unwrap();
 
         let error = key
@@ -234,7 +238,7 @@ mod tests {
 
     #[test]
     fn verify_fails_for_a_changed_payload() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let signature = key.sign(CONTEXT, b"payload").unwrap();
 
         let error = key
@@ -247,9 +251,13 @@ mod tests {
 
     #[test]
     fn verify_fails_for_another_key() {
-        let signature = RootKey::generate().sign(CONTEXT, b"payload").unwrap();
+        let signature = RootKey::generate()
+            .unwrap()
+            .sign(CONTEXT, b"payload")
+            .unwrap();
 
         let error = RootKey::generate()
+            .unwrap()
             .public()
             .verify(CONTEXT, b"payload", &signature)
             .unwrap_err();
@@ -259,7 +267,7 @@ mod tests {
 
     #[test]
     fn verify_fails_when_any_signature_byte_changes() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let bytes = key.sign(CONTEXT, b"payload").unwrap().to_canonical_bytes();
 
         for index in 1..bytes.len() {
@@ -281,7 +289,7 @@ mod tests {
 
     #[test]
     fn the_border_between_context_and_payload_is_signed() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let signature = key.sign("ab", b"c").unwrap();
 
         key.public().verify("ab", b"c", &signature).unwrap();
@@ -309,7 +317,7 @@ mod tests {
 
     #[test]
     fn an_empty_context_is_rejected() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
 
         let error = key.sign("", b"payload").unwrap_err();
 
@@ -318,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_context_that_is_not_ascii_is_rejected() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
 
         let error = key.sign("thenet/тест/v1", b"payload").unwrap_err();
 
@@ -327,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_context_longer_than_255_bytes_is_rejected() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
 
         let error = key.sign(&"c".repeat(256), b"payload").unwrap_err();
 
@@ -336,7 +344,7 @@ mod tests {
 
     #[test]
     fn verify_rejects_a_bad_context_before_it_checks_the_signature() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let signature = key.sign(CONTEXT, b"payload").unwrap();
 
         let error = key.public().verify("", b"payload", &signature).unwrap_err();
@@ -355,7 +363,7 @@ mod tests {
 
     #[test]
     fn key_and_signature_name_their_algorithm() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let signature = key.sign(CONTEXT, b"payload").unwrap();
 
         assert_eq!(key.public().algorithm(), RootAlgorithm::Ed25519);
@@ -364,7 +372,7 @@ mod tests {
 
     #[test]
     fn public_key_bytes_are_the_algorithm_id_and_the_32_byte_key() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let dalek = SigningKey::from_bytes(&secret_bytes(&key)).verifying_key();
 
         let bytes = key.public().to_canonical_bytes();
@@ -376,7 +384,7 @@ mod tests {
 
     #[test]
     fn public_key_bytes_round_trip() {
-        let public = RootKey::generate().public();
+        let public = RootKey::generate().unwrap().public();
 
         let read = RootPublicKey::from_canonical_bytes(&public.to_canonical_bytes()).unwrap();
 
@@ -386,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_key_read_from_bytes_verifies_signatures() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let signature = key.sign(CONTEXT, b"payload").unwrap();
 
         let read = RootPublicKey::from_canonical_bytes(&key.public().to_canonical_bytes()).unwrap();
@@ -396,7 +404,7 @@ mod tests {
 
     #[test]
     fn public_key_bytes_with_an_unknown_algorithm_id_are_rejected() {
-        let mut bytes = RootKey::generate().public().to_canonical_bytes();
+        let mut bytes = RootKey::generate().unwrap().public().to_canonical_bytes();
         bytes[0] = 0x02;
 
         let error = RootPublicKey::from_canonical_bytes(&bytes).unwrap_err();
@@ -409,7 +417,7 @@ mod tests {
 
     #[test]
     fn public_key_bytes_of_the_wrong_length_are_rejected() {
-        let bytes = RootKey::generate().public().to_canonical_bytes();
+        let bytes = RootKey::generate().unwrap().public().to_canonical_bytes();
         let mut long = bytes.clone();
         long.push(0);
 
@@ -431,8 +439,21 @@ mod tests {
     }
 
     #[test]
+    fn public_key_bytes_of_a_weak_key_are_rejected() {
+        let mut bytes = vec![0x01, 0x01];
+        bytes.extend_from_slice(&[0x00; 31]);
+        let point: [u8; 32] = bytes[1..].try_into().unwrap();
+        assert!(VerifyingKey::from_bytes(&point).unwrap().is_weak());
+
+        let error = RootPublicKey::from_canonical_bytes(&bytes).unwrap_err();
+
+        assert!(matches!(error, Error::InvalidRootKey), "{error}");
+    }
+
+    #[test]
     fn signature_bytes_are_the_algorithm_id_and_the_64_byte_signature() {
         let bytes = RootKey::generate()
+            .unwrap()
             .sign(CONTEXT, b"payload")
             .unwrap()
             .to_canonical_bytes();
@@ -443,7 +464,10 @@ mod tests {
 
     #[test]
     fn signature_bytes_round_trip() {
-        let signature = RootKey::generate().sign(CONTEXT, b"payload").unwrap();
+        let signature = RootKey::generate()
+            .unwrap()
+            .sign(CONTEXT, b"payload")
+            .unwrap();
 
         let read = RootSignature::from_canonical_bytes(&signature.to_canonical_bytes()).unwrap();
 
@@ -453,6 +477,7 @@ mod tests {
     #[test]
     fn signature_bytes_with_an_unknown_algorithm_id_are_rejected() {
         let mut bytes = RootKey::generate()
+            .unwrap()
             .sign(CONTEXT, b"payload")
             .unwrap()
             .to_canonical_bytes();
@@ -469,6 +494,7 @@ mod tests {
     #[test]
     fn signature_bytes_of_the_wrong_length_are_rejected() {
         let bytes = RootKey::generate()
+            .unwrap()
             .sign(CONTEXT, b"payload")
             .unwrap()
             .to_canonical_bytes();
@@ -484,12 +510,15 @@ mod tests {
 
     #[test]
     fn generated_keys_differ() {
-        assert_ne!(RootKey::generate().public(), RootKey::generate().public());
+        assert_ne!(
+            RootKey::generate().unwrap().public(),
+            RootKey::generate().unwrap().public()
+        );
     }
 
     #[test]
     fn public_is_the_public_half_of_the_secret() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let dalek = SigningKey::from_bytes(&secret_bytes(&key)).verifying_key();
 
         assert_eq!(key.public().to_canonical_bytes()[1..], dalek.to_bytes());
@@ -497,7 +526,7 @@ mod tests {
 
     #[test]
     fn debug_output_shows_the_public_key_and_not_the_secret() {
-        let key = RootKey::generate();
+        let key = RootKey::generate().unwrap();
         let public = hex(&key.public().to_canonical_bytes()[1..]);
         let secret = hex(&secret_bytes(&key));
 

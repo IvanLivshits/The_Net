@@ -8,9 +8,9 @@ workspace = true
 
 [dependencies]
 ed25519-dalek.workspace = true
+getrandom.workspace = true
 iroh.workspace = true
 n0-future.workspace = true
-rand.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
