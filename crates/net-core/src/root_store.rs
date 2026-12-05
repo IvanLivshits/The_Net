@@ -47,13 +47,16 @@ impl RootStore {
     }
 
     fn save(&self, name: &str, key: &RootKey) -> Result<()> {
+        create_private_dir(&self.dir).map_err(|source| Error::WriteKey {
+            path: self.dir.clone(),
+            source,
+        })?;
+
         let path = self.dir.join(name);
-        create_private_dir(&self.dir)
-            .and_then(|()| write_new(&path, &key.to_secret_bytes()))
-            .map_err(|source| match source.kind() {
-                io::ErrorKind::AlreadyExists => Error::RootKeyExists { path },
-                _ => Error::WriteKey { path, source },
-            })
+        write_new(&path, &key.to_secret_bytes()).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists => Error::RootKeyExists { path },
+            _ => Error::WriteKey { path, source },
+        })
     }
 
     fn load(&self, name: &str) -> Result<RootKey> {
@@ -358,6 +361,23 @@ mod tests {
             .unwrap_err();
 
         assert!(matches!(error, Error::WriteKey { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_file_in_place_of_the_store_directory_is_a_write_error_and_not_an_existing_key() {
+        let dir = TempDir::new("store-file");
+        let store = store(&dir);
+        write(&store.dir, b"file").unwrap();
+
+        let error = store
+            .save_current(&RootKey::from_seed([1; 32]))
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, Error::WriteKey { path, .. } if *path == store.dir),
+            "{error}"
+        );
+        assert_eq!(read(&store.dir).unwrap(), b"file");
     }
 
     #[cfg(unix)]

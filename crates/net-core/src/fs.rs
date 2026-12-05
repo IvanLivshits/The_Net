@@ -27,7 +27,7 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .map_err(not_the_target)
         .and_then(|()| hard_link(&tmp, path));
     let _ = remove_file(&tmp);
-    result
+    result.and_then(|()| sync_dir(path))
 }
 
 pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
@@ -66,6 +66,23 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.flush()?;
     file.sync_all()
+}
+
+#[cfg(unix)]
+fn sync_dir(path: &Path) -> io::Result<()> {
+    File::open(parent_dir(path))?.sync_all()
+}
+
+#[cfg(unix)]
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 fn not_the_target(error: io::Error) -> io::Error {
@@ -249,6 +266,16 @@ mod tests {
             tmp_path(Path::new("/a/current.key")),
             Path::new("/a/current.key.tmp")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_directory_of_a_bare_file_name_is_the_current_directory() {
+        use super::parent_dir;
+
+        assert_eq!(parent_dir(Path::new("current.key")), Path::new("."));
+        assert_eq!(parent_dir(Path::new("/a/current.key")), Path::new("/a"));
+        assert_eq!(parent_dir(Path::new("a/current.key")), Path::new("a"));
     }
 
     #[test]
