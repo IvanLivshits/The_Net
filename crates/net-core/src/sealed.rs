@@ -10,19 +10,16 @@ use zeroize::Zeroizing;
 use crate::{
     error::{Error, Result},
     passphrase::Passphrase,
-    root::{RootKey, RootPublicKey},
+    root::{RootAlgorithm, RootKey, RootPublicKey},
 };
 
 pub(crate) const FORMAT: u8 = 0x02;
 const ARGON2ID: u8 = 0x01;
 const SALT: usize = 16;
 const NONCE: usize = 24;
-const PUBLIC: usize = 33;
-const SECRET: usize = 34;
 const TAG: usize = 16;
 const KEY: usize = 32;
-const HEADER: usize = 11 + SALT + NONCE + PUBLIC;
-const LENGTH: usize = HEADER + SECRET + TAG;
+const PUBLIC_AT: usize = 11 + SALT + NONCE;
 const MIB: u32 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +87,8 @@ fn seal_with(
     salt: &[u8; SALT],
     nonce: &[u8; NONCE],
 ) -> Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(LENGTH);
+    let public = key.public();
+    let mut bytes = Vec::with_capacity(length(public.algorithm()));
     bytes.push(FORMAT);
     bytes.push(ARGON2ID);
     bytes.extend_from_slice(&cost.memory_kib.to_be_bytes());
@@ -98,7 +96,7 @@ fn seal_with(
     bytes.push(cost.lanes);
     bytes.extend_from_slice(salt);
     bytes.extend_from_slice(nonce);
-    bytes.extend_from_slice(&key.public().to_canonical_bytes());
+    bytes.extend_from_slice(&public.to_canonical_bytes());
 
     let secret = key.to_secret_bytes();
     let sealed = cipher(passphrase, cost, salt)?
@@ -155,12 +153,13 @@ struct File<'a> {
     sealed: &'a [u8],
 }
 
+fn length(algorithm: RootAlgorithm) -> usize {
+    PUBLIC_AT + algorithm.public_length() + algorithm.secret_length() + TAG
+}
+
 fn parse(bytes: &[u8]) -> Result<File<'_>> {
-    let wrong_length = Error::InvalidEncryptedRoot("the file must be 134 bytes");
-    if bytes.len() != LENGTH {
-        return Err(wrong_length);
-    }
-    let (header, sealed) = bytes.split_at(HEADER);
+    let wrong_length = || Error::InvalidEncryptedRoot("the file has the wrong length");
+    let (fixed, rest) = bytes.split_at_checked(PUBLIC_AT).ok_or_else(wrong_length)?;
     let [
         format,
         kdf,
@@ -173,10 +172,10 @@ fn parse(bytes: &[u8]) -> Result<File<'_>> {
         t2,
         t3,
         lanes,
-        rest @ ..,
-    ] = header
+        random @ ..,
+    ] = fixed
     else {
-        return Err(wrong_length);
+        return Err(wrong_length());
     };
     if *format != FORMAT {
         return Err(Error::UnknownRootSecretFormat(*format));
@@ -186,11 +185,17 @@ fn parse(bytes: &[u8]) -> Result<File<'_>> {
             "the passphrase hash is not Argon2id",
         ));
     }
-    let (salt, rest) = rest.split_at(SALT);
-    let (nonce, public) = rest.split_at(NONCE);
+    let (salt, nonce) = random.split_at(SALT);
     let (Ok(salt), Ok(nonce)) = (salt.try_into(), nonce.try_into()) else {
-        return Err(wrong_length);
+        return Err(wrong_length());
     };
+
+    let algorithm = RootAlgorithm::from_id(*rest.first().ok_or_else(wrong_length)?)?;
+    if bytes.len() != length(algorithm) {
+        return Err(wrong_length());
+    }
+    let (header, sealed) = bytes.split_at(PUBLIC_AT + algorithm.public_length());
+    let public = &header[PUBLIC_AT..];
 
     Ok(File {
         cost: Cost {
@@ -226,7 +231,10 @@ fn cipher(passphrase: &Passphrase, cost: Cost, salt: &[u8; SALT]) -> Result<XCha
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Cost, HEADER, LENGTH, MIB, NONCE, Policy, SALT, open, public, seal, seal_with};
+    use super::{Cost, MIB, NONCE, Policy, SALT, open, public, seal, seal_with};
+
+    const HEADER: usize = 84;
+    const LENGTH: usize = 134;
     use crate::{error::Error, passphrase::Passphrase, root::RootKey};
 
     const GOLDEN: &str = "02010000001000000002010b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0c0c0c0c0c\
@@ -274,6 +282,53 @@ mod tests {
         let opened = open(&bytes, &passphrase(), &Policy::cheap()).unwrap();
 
         assert_eq!(*opened.to_secret_bytes(), *key().to_secret_bytes());
+    }
+
+    #[test]
+    fn a_sealed_hybrid_key_is_2118_bytes_and_opens_with_its_passphrase() {
+        let key = RootKey::from_seeds([1; 32], [2; 32]);
+        let bytes = seal(&key, &passphrase(), &Policy::cheap()).unwrap();
+
+        let opened = open(&bytes, &passphrase(), &Policy::cheap()).unwrap();
+
+        assert_eq!(bytes.len(), 84 - 33 + 1985 + 66 + 16);
+        assert_eq!(bytes.len(), 2118);
+        assert_eq!(bytes[51..2036], key.public().to_canonical_bytes());
+        assert_eq!(public(&bytes).unwrap(), key.public());
+        assert_eq!(*opened.to_secret_bytes(), *key.to_secret_bytes());
+    }
+
+    #[test]
+    fn a_file_with_the_length_of_the_other_algorithm_is_rejected() {
+        let hybrid = seal(
+            &RootKey::from_seeds([1; 32], [2; 32]),
+            &passphrase(),
+            &Policy::cheap(),
+        )
+        .unwrap();
+        let mut short = hybrid[..LENGTH].to_vec();
+        let mut long = golden();
+        long.resize(hybrid.len(), 0);
+
+        for wrong in [
+            &hybrid[..hybrid.len() - 1],
+            &short[..],
+            &long[..],
+            &hybrid[..51],
+        ] {
+            let error = public(wrong).unwrap_err();
+
+            assert!(
+                matches!(error, Error::InvalidEncryptedRoot(text) if text.contains("wrong length")),
+                "{error}"
+            );
+        }
+        short[51] = 0x03;
+        let error = public(&short).unwrap_err();
+        assert!(
+            matches!(error, Error::UnknownRootAlgorithm(0x03)),
+            "{error}"
+        );
     }
 
     #[test]
@@ -383,7 +438,7 @@ mod tests {
                 open(changed, &passphrase(), &Policy::cheap()).unwrap_err(),
             ] {
                 assert!(
-                    matches!(error, Error::InvalidEncryptedRoot(text) if text.contains("134 bytes")),
+                    matches!(error, Error::InvalidEncryptedRoot(text) if text.contains("wrong length")),
                     "{error}"
                 );
             }

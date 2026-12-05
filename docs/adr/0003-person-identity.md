@@ -2,7 +2,7 @@
 
 ## Context
 
-Today a key identifies one device. A person has more than one device and must stay the same person when a device is lost or a key is replaced. The identity must also survive a quantum computer that breaks Ed25519. This record is the plan for phase 1.2. None of it is in the code yet.
+Today a key identifies one device. A person has more than one device and must stay the same person when a device is lost or a key is replaced. The identity must also survive a quantum computer that breaks Ed25519. This record is the plan for phase 1.2. The hybrid root key is in the code since task 1.2.12. Rotation is not.
 
 ## Decision
 
@@ -17,8 +17,16 @@ Today a key identifies one device. A person has more than one device and must st
 - Every signature uses a context string, for example `thenet/device-cert/v1`.
 - The crates are `ed25519-dalek`, `sha2`, `data-encoding` and `zeroize`. All four are already in `Cargo.lock` through iroh. A separate task chooses the ML-DSA crate. It must be maintained, audited or formally verified, written in pure Rust, and it must build for WASM.
 
+## Implementation (task 1.2.12)
+
+- The hybrid has the algorithm id `0x02`. The public key is the id, the 32-byte Ed25519 key, then the 1952-byte ML-DSA-65 key. The signature is the id, the 64-byte Ed25519 signature, then the 3309-byte ML-DSA-65 signature. The secret is two 32-byte seeds, and the ML-DSA key is made from its seed on load (FIPS 204, `ML-DSA.KeyGen_internal`).
+- Both parts sign the same framed message. The ML-DSA context string is empty.
+- New root keys are hybrid. An identity that has Ed25519 root keys (id `0x01`) keeps them and keeps its `PersonId`. Only a rotation can move it to the hybrid.
+- The ML-DSA crate is `ml-dsa` 0.1.2 of RustCrypto, pinned to that exact version. This differs from the rule above: the crate is not audited. We accept it because a root signature needs both parts. A flaw in the ML-DSA part alone does not let anyone forge a signature while Ed25519 holds. We compared it with `libcrux-ml-dsa` 0.0.12 on a fixed seed: the public key and the deterministic signature are the same byte for byte.
+- The ML-DSA part signs in the deterministic variant. FIPS 204 recommends the hedged variant by default, because fresh randomness makes fault attacks harder. Fault attacks are out of scope, as are all physical attacks in the [threat model](../threat-model.md).
+
 ## Consequences
 
-- A root signature is about 3.4 KB because of ML-DSA. This is fine for rare signatures such as device certificates and rotations. It is too large to sign every packet.
+- A root signature is about 3.4 KB and a root public key is about 2 KB because of ML-DSA. This is fine for rare signatures such as device certificates and rotations. It is too large to sign every packet.
 - Until root keys are encrypted at rest (task 1.2.11), a stolen laptop means a stolen current root key. The next key must be stored apart from it.
 - Device keys and the TLS of iroh stay classical for now. A separate task checks if the TLS of iroh uses a hybrid ML-KEM key exchange.

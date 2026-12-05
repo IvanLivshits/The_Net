@@ -349,8 +349,16 @@ fn root_show_prints_the_person_that_root_init_created() {
     let out = stdout(&show);
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 5, "{out}");
-    assert!(lines[1].starts_with("root key : 01"), "{out}");
-    assert_eq!(lines[1].len(), "root key : ".len() + 66, "{out}");
+    let fingerprint = lines[1]
+        .strip_prefix("root key : ed25519+ml-dsa-65 ")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(fingerprint.len(), 32, "{out}");
+    assert!(
+        fingerprint
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+        "{out}"
+    );
     assert_eq!(lines[2], "next key : on this device");
     assert_eq!(lines[3], "encrypted: yes");
     assert_eq!(lines[4], format!("stored in: {}", root_dir.display()));
@@ -487,7 +495,7 @@ fn root_init_stores_encrypted_keys() {
     assert!(init.status.success(), "{}", stderr(&init));
     for name in ["current.key", "next.key"] {
         let bytes = std::fs::read(dir.file("root").join(name)).unwrap();
-        assert_eq!(bytes.len(), 134, "{name}");
+        assert_eq!(bytes.len(), 2118, "{name}");
         assert_eq!(bytes[0], 0x02, "{name}");
     }
     let shown = format!("{}{}", stdout(&init), stderr(&init));
@@ -576,9 +584,24 @@ fn the_whole_backup_cycle_works_with_passphrases() {
 
     assert_eq!(import.status.code(), Some(0), "{}", stderr(&import));
     assert_eq!(stdout(&import).trim_end(), exported.person);
+    assert_eq!(exported.current.len(), 148);
+    assert_eq!(exported.next.len(), 148);
     let show = copy(new_passphrase, &["show"]);
     assert_eq!(person_line(&show), exported.person);
     assert!(stdout(&show).contains("\nencrypted: yes\n"));
+    let original = net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+    let key_line = |output: &Output| stdout(output).lines().nth(1).unwrap().to_string();
+    assert!(key_line(&show).starts_with("root key : ed25519+ml-dsa-65 "));
+    assert_eq!(key_line(&show), key_line(&original));
+    for name in ["current.key", "next.key"] {
+        let length = std::fs::metadata(dir.file("copy").join(name))
+            .unwrap()
+            .len();
+        assert_eq!(length, 2118, "{name}");
+    }
     let again = copy(new_passphrase, &["export", "--current"]);
     assert_eq!(stdout(&again).trim_end(), exported.current);
     let old = copy(PASSPHRASE, &["export", "--current"]);
@@ -609,6 +632,49 @@ fn a_plain_store_of_an_older_version_is_shown_and_exported_without_a_passphrase(
     assert!(stdout(&show).contains("\nencrypted: no\n"));
     assert_eq!(export.status.code(), Some(0), "{}", stderr(&export));
     assert!(stdout(&export).starts_with("tnk_"));
+    assert_eq!(stdout(&export).trim_end().len(), 83);
+    assert_eq!(
+        stdout(&show).lines().nth(1).unwrap(),
+        "root key : ed25519 d2dd6e81a001b70a13607f6fbbb3b129"
+    );
+}
+
+#[test]
+fn the_keys_of_an_older_store_import_as_the_same_person_with_the_old_algorithm() {
+    let dir = TempDir::new("old-import");
+    old_store(&dir.file("root"));
+    let export = |slot: &str| {
+        let output = net_env(&dir.file("node.key"), &dir.file("root"))
+            .env_remove("NET_ROOT_PASSPHRASE")
+            .stdin(Stdio::null())
+            .args(["root", "export", slot])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stdout(&output)
+    };
+    let input = format!("{}{}", export("--current"), export("--next"));
+
+    let imported = import(&dir, "copy", &["--expect", OLD_PERSON], &input);
+
+    assert_eq!(imported.status.code(), Some(0), "{}", stderr(&imported));
+    assert_eq!(stdout(&imported).trim_end(), OLD_PERSON);
+    let show = net_env(&dir.file("node.key"), &dir.file("copy"))
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+    assert_eq!(person_line(&show), OLD_PERSON);
+    assert_eq!(
+        stdout(&show).lines().nth(1).unwrap(),
+        "root key : ed25519 d2dd6e81a001b70a13607f6fbbb3b129"
+    );
+    assert!(stdout(&show).contains("\nencrypted: yes\n"));
+    for name in ["current.key", "next.key"] {
+        let length = std::fs::metadata(dir.file("copy").join(name))
+            .unwrap()
+            .len();
+        assert_eq!(length, 134, "{name}");
+    }
 }
 
 fn root(dir: &TempDir, args: &[&str]) -> Output {
@@ -839,8 +905,13 @@ fn root_import_refuses_bad_input_and_leaves_the_directory_empty() {
     let exported = exported(&dir);
     let Exported { current, next, .. } = &exported;
     let mistyped = {
-        let last = if current.ends_with('a') { 'b' } else { 'a' };
-        format!("{}{last}", &current[..current.len() - 1])
+        let at = current.len() - 6;
+        let other = if current[at..].starts_with('a') {
+            'b'
+        } else {
+            'a'
+        };
+        format!("{}{other}{}", &current[..at], &current[at + 1..])
     };
     let other = "tnp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let long = format!("{current}\n{}\n", "a".repeat(4096));

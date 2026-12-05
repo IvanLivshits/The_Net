@@ -165,6 +165,27 @@ mod tests {
     }
 
     #[test]
+    fn a_record_of_hybrid_keys_is_2021_bytes_and_reads_back() {
+        let current = RootKey::from_seeds([1; 32], [2; 32]).public();
+        let next = RootKey::from_seeds([3; 32], [4; 32]).public();
+        let record = InceptionRecord::new(&current, &next);
+
+        let bytes = record.to_canonical_bytes();
+
+        assert_eq!(bytes.len(), 1 + 2 + 1985 + 1 + 32);
+        assert_eq!(bytes[1..3], 1985u16.to_be_bytes());
+        assert_eq!(bytes[3..1988], current.to_canonical_bytes());
+        let read = InceptionRecord::from_canonical_bytes(&bytes).unwrap();
+        assert_eq!(read.person_id(), record.person_id());
+        assert_eq!(*read.current(), current);
+        assert!(read.commits_to(&next));
+        assert_ne!(
+            record.person_id(),
+            InceptionRecord::new(&key(1), &next).person_id()
+        );
+    }
+
+    #[test]
     fn record_bytes_are_version_then_current_key_then_digest() {
         let current = key(1).to_canonical_bytes();
 
@@ -287,12 +308,12 @@ mod tests {
     #[test]
     fn a_record_with_an_unknown_key_algorithm_is_rejected() {
         let mut bytes = record().to_canonical_bytes();
-        bytes[3] = 0x02;
+        bytes[3] = 0x03;
 
         let error = InceptionRecord::from_canonical_bytes(&bytes).unwrap_err();
 
         assert!(
-            matches!(error, Error::UnknownRootAlgorithm(0x02)),
+            matches!(error, Error::UnknownRootAlgorithm(0x03)),
             "{error}"
         );
     }

@@ -56,23 +56,25 @@ Failures are returned as `Error`.
 
 The root key of a person (signatures are not used by the CLI yet):
 
-- `RootKey` is the secret root key. It has no link to `Node` or `Identity` and never goes into iroh. Today it is an Ed25519 key.
+- `RootKey` is the secret root key. It has no link to `Node` or `Identity` and never goes into iroh. A new key is hybrid: an Ed25519 key and an ML-DSA-65 key (FIPS 204). The secret is two 32-byte seeds.
 - `RootPublicKey` verifies a `RootSignature` for a context string and a payload. Its canonical bytes are the algorithm id followed by the key.
-- `RootAlgorithm` names the signature scheme. The only one today is `Ed25519`, with id `0x01`. Planned: the hybrid of Ed25519 and ML-DSA-65 from [ADR 0003](adr/0003-person-identity.md).
+- `RootAlgorithm` names the signature scheme. `Ed25519MlDsa65`, with id `0x02`, is the hybrid from [ADR 0003](adr/0003-person-identity.md). A hybrid signature is valid only if both parts verify. `Ed25519`, with id `0x01`, is the scheme of older stores. Such keys still load, sign and verify.
+- Sizes follow the algorithm. A hybrid public key is 1985 bytes: the id, 32 bytes of Ed25519 and 1952 bytes of ML-DSA-65. A hybrid signature is 3374 bytes: the id, 64 bytes and 3309 bytes. An Ed25519 public key is 33 bytes and its signature is 65 bytes.
+- `RootPublicKey::fingerprint` returns the first 16 bytes of the SHA-256 hash of the canonical bytes. `net root show` prints it after the name of the algorithm, for a check by eye. Nothing uses it as an id.
 - `RootStore` keeps the identity of a person in three files of one directory: `current.key`, `next.key` and `inception.record`. The caller names the directory. A stored file is never replaced. A `Passphrase` encrypts the two key files.
 - `RootStore::init` creates a new person. It writes the record last, so a directory with a record is complete. A directory with a key and no record is unfinished: `init` refuses it and changes nothing. `net root init` calls it.
 - `RootStore::status` reads the stored identity and returns a `RootStatus`: the id of the person, the current root public key, and if the next key is on the device. It fails if a key on disk is not the key that the record names. The next key may be absent. It needs no passphrase: an encrypted key file names its public key. That name is not protected until the key is decrypted, so `status` finds files that were mixed up, not files that were forged. `net root show` calls it.
 - `RootStore::export` returns the backup string of the current key or the next key. It runs the checks of `status` first. Then it decrypts the key with the passphrase and checks the key against the inception record, so it exports only a key that belongs to the stored identity. It fails if the next key is asked for and is not on the device. `net root export` calls it.
 - `RootStore::import` restores a person from the backup strings of the current key and the next key. It can check that the keys belong to an expected person. It writes the same files as `init`, in the same order, encrypted with a new passphrase, and refuses a directory that is not empty. `net root import` calls it and reads the strings from standard input, at most 4096 bytes.
-- An encrypted key file is 134 bytes: the format `0x02`, the id of the hash (`0x01`, Argon2id), its memory in KiB, its passes and its lanes, a 16-byte salt, a 24-byte nonce, the root public key, then the secret key sealed with XChaCha20-Poly1305. Argon2id turns the passphrase and the salt into the 32-byte key of the cipher. Every byte before the sealed key is authenticated, so a changed parameter, salt or public key stops the decryption.
+- An encrypted key file is 2118 bytes for a hybrid key and 134 bytes for an Ed25519 key: the format `0x02`, the id of the hash (`0x01`, Argon2id), its memory in KiB, its passes and its lanes, a 16-byte salt, a 24-byte nonce, the root public key, then the secret key sealed with XChaCha20-Poly1305. Argon2id turns the passphrase and the salt into the 32-byte key of the cipher. Every byte before the sealed key is authenticated, so a changed parameter, salt or public key stops the decryption.
 - A new file uses 64 MiB of memory, 3 passes and 1 lane. A file is read only if its memory is from 19 MiB to 1 GiB, its passes are from 1 to 10 and its lanes are from 1 to 4. The check runs before the hash, so a file cannot ask for too little or too much work.
 - A new passphrase must have at least 10 characters. A passphrase that opens a store has no such limit. A wrong passphrase is its own error and is not a broken file.
 - A plain key file of an older version has the format `0x01` and still loads. It stays plain: nothing replaces a stored file.
-- `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
+- `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. The string of a hybrid key has 148 characters, and the string of an Ed25519 key has 83. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
 The id of a person:
 
-- `InceptionRecord` holds the current root public key and the hash of the next one. Its canonical bytes have a fixed layout.
+- `InceptionRecord` holds the current root public key and the hash of the next one. Its canonical bytes have a fixed layout. The record of a hybrid key is 2021 bytes.
 - `PersonId` is the hash of the inception record. Its text form is `tnp_` followed by 52 lowercase base32 characters.
 
 ## Discovery

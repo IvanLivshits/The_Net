@@ -44,7 +44,8 @@ Network:
 
 Cryptography:
 
-- A root key is an Ed25519 key only. Planned: the hybrid of Ed25519 and ML-DSA-65 (1.2.12, [ADR 0003](adr/0003-person-identity.md)).
+- A new root key is the hybrid of Ed25519 and ML-DSA-65 ([ADR 0003](adr/0003-person-identity.md)). The ML-DSA part comes from the `ml-dsa` crate, which has no independent audit. A flaw in it alone forges nothing while Ed25519 holds, but then the hybrid gives no protection against a quantum computer.
+- An identity from an older version keeps its Ed25519 root keys. `net root show` prints `ed25519` for it. Planned: rotation moves it to the hybrid (1.9.x).
 - Device keys and the TLS session of iroh use classical cryptography. rustls with the `ring` provider has no ML-KEM key exchange. Someone who records the traffic today could decrypt it later with a quantum computer.
 
 ## Out of scope
