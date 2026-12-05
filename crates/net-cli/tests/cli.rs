@@ -143,6 +143,7 @@ fn help_describes_every_command_and_flag() {
     for about in [
         "Create a new identity: two root keys and the id of the person",
         "Show the stored identity and check that its keys belong to it",
+        "Print the backup string of a root key, to keep a copy off this device",
     ] {
         assert!(root.contains(about), "missing `{about}` in:\n{root}");
     }
@@ -421,6 +422,134 @@ fn root_show_prints_no_secret_and_does_not_create_the_node_key() {
         );
     }
     assert!(!key_file.exists());
+}
+
+fn root(dir: &TempDir, args: &[&str]) -> Output {
+    net_env(&dir.file("node.key"), &dir.file("root"))
+        .arg("root")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+const WARNING: &str = "in plain text";
+
+#[test]
+fn root_export_prints_only_the_backup_string_on_stdout() {
+    let dir = TempDir::new("export");
+    root(&dir, &["init"]);
+
+    let export = root(&dir, &["export", "--current"]);
+
+    assert_eq!(export.status.code(), Some(0), "{}", stderr(&export));
+    let out = stdout(&export);
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.starts_with("tnk_") && out.ends_with('\n'), "{out}");
+    let err = stderr(&export);
+    assert!(
+        err.starts_with("This is the secret current root key in plain text.\n"),
+        "{err}"
+    );
+    assert!(!err.contains(out.trim_end()), "{err}");
+    assert!(!dir.file("node.key").exists());
+}
+
+#[test]
+fn root_export_gives_a_different_string_for_each_key() {
+    let dir = TempDir::new("export-both");
+    root(&dir, &["init"]);
+    let before = files(&dir.file("root"));
+
+    let current = root(&dir, &["export", "--current"]);
+    let next = root(&dir, &["export", "--next"]);
+
+    assert!(next.status.success(), "{}", stderr(&next));
+    assert!(stdout(&next).starts_with("tnk_"));
+    assert_ne!(stdout(&current), stdout(&next));
+    assert!(
+        stderr(&next).starts_with("This is the secret next root key in plain text.\n"),
+        "{}",
+        stderr(&next)
+    );
+    assert!(!stderr(&next).contains(stdout(&next).trim_end()));
+    assert_eq!(files(&dir.file("root")), before);
+}
+
+#[test]
+fn root_export_requires_exactly_one_key() {
+    let dir = TempDir::new("export-flags");
+    root(&dir, &["init"]);
+
+    for flags in [&["export"][..], &["export", "--current", "--next"]] {
+        let export = root(&dir, flags);
+
+        assert_eq!(export.status.code(), Some(2), "{flags:?}");
+        assert!(stdout(&export).is_empty(), "{flags:?}");
+        assert!(!stderr(&export).contains(WARNING), "{flags:?}");
+    }
+}
+
+#[test]
+fn root_export_of_a_next_key_that_is_not_on_the_device_fails() {
+    let dir = TempDir::new("export-no-next");
+    root(&dir, &["init"]);
+    std::fs::remove_file(dir.file("root").join("next.key")).unwrap();
+
+    let next = root(&dir, &["export", "--next"]);
+    let current = root(&dir, &["export", "--current"]);
+
+    assert_eq!(next.status.code(), Some(1));
+    assert!(stdout(&next).is_empty());
+    let err = stderr(&next);
+    assert!(
+        err.contains(&format!(
+            "the next key is not on this device ({}). Nothing to export.",
+            dir.file("root").display()
+        )),
+        "{err}"
+    );
+    assert!(!err.contains(WARNING), "{err}");
+    assert!(current.status.success(), "{}", stderr(&current));
+    assert!(stdout(&current).starts_with("tnk_"));
+}
+
+#[test]
+fn root_export_without_an_identity_points_to_root_init() {
+    let dir = TempDir::new("export-empty");
+
+    let export = root(&dir, &["export", "--current"]);
+
+    assert_eq!(export.status.code(), Some(1));
+    assert!(stdout(&export).is_empty());
+    let err = stderr(&export);
+    assert!(err.contains("Create one with `net root init`."), "{err}");
+    assert!(!err.contains(WARNING), "{err}");
+    assert!(!dir.file("root").exists());
+    assert!(!dir.file("node.key").exists());
+}
+
+#[test]
+fn root_export_refuses_a_key_of_another_identity() {
+    let dir = TempDir::new("export-mismatch");
+    let (mine, other) = (dir.file("root"), dir.file("other"));
+    root(&dir, &["init"]);
+    let init = net_env(&dir.file("node.key"), &other)
+        .args(["root", "init"])
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    std::fs::copy(other.join("current.key"), mine.join("current.key")).unwrap();
+
+    let export = root(&dir, &["export", "--current"]);
+
+    assert_eq!(export.status.code(), Some(1));
+    assert!(stdout(&export).is_empty());
+    let err = stderr(&export);
+    assert!(
+        err.contains("current.key does not belong to the identity in"),
+        "{err}"
+    );
+    assert!(!err.contains(WARNING) && !err.contains("tnk_"), "{err}");
 }
 
 #[test]

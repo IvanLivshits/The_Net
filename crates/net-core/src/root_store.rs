@@ -3,7 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use zeroize::Zeroizing;
+
 use crate::{
+    backup::RootSlot,
     error::{Error, Result},
     fs::{create_private_dir, read_secret, write_new},
     person::{InceptionRecord, PersonId},
@@ -88,6 +91,24 @@ impl RootStore {
             current,
             next_on_device,
         })
+    }
+
+    /// Writes one root key of the stored identity as a backup string. The string is a plain secret.
+    ///
+    /// The store is checked first, as in [`RootStore::status`], so a key that does not belong
+    /// to the identity is never exported.
+    pub fn export(&self, slot: RootSlot) -> Result<Zeroizing<String>> {
+        let status = self.status()?;
+        let key = match slot {
+            RootSlot::Current => self.load_current()?,
+            RootSlot::Next if status.next_on_device() => self.load_next()?,
+            RootSlot::Next => {
+                return Err(Error::NextNotOnDevice {
+                    dir: self.dir.clone(),
+                });
+            }
+        };
+        Ok(key.to_backup(slot))
     }
 
     /// Stores the current root key. It never replaces a key that is already stored.
@@ -242,6 +263,7 @@ mod tests {
 
     use super::RootStore;
     use crate::{
+        backup::RootSlot,
         error::{Error, report},
         fs::testing::TempDir,
         person::InceptionRecord,
@@ -570,6 +592,134 @@ mod tests {
 
         assert!(text.contains("tnp_"), "{text}");
         assert!(!text.contains(&secret), "{text}");
+    }
+
+    #[test]
+    fn export_of_the_current_key_gives_the_key_of_the_identity() {
+        let dir = TempDir::new("export-current");
+        let store = store(&dir);
+        store.init().unwrap();
+
+        let text = store.export(RootSlot::Current).unwrap();
+
+        let imported = RootKey::from_backup(&text, RootSlot::Current).unwrap();
+        assert_eq!(imported.public(), *store.status().unwrap().current());
+    }
+
+    #[test]
+    fn export_of_the_next_key_gives_the_key_that_the_record_commits_to() {
+        let dir = TempDir::new("export-next");
+        let store = store(&dir);
+        store.init().unwrap();
+
+        let text = store.export(RootSlot::Next).unwrap();
+
+        let imported = RootKey::from_backup(&text, RootSlot::Next).unwrap();
+        assert!(store.load_record().unwrap().commits_to(&imported.public()));
+        assert_ne!(*text, *store.export(RootSlot::Current).unwrap());
+    }
+
+    #[test]
+    fn export_changes_nothing_on_disk() {
+        let dir = TempDir::new("export-quiet");
+        let store = store(&dir);
+        store.init().unwrap();
+        let before = contents(&store);
+
+        store.export(RootSlot::Current).unwrap();
+        store.export(RootSlot::Next).unwrap();
+
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn export_of_a_next_key_that_is_not_on_the_device_fails() {
+        let dir = TempDir::new("export-no-next");
+        let store = store(&dir);
+        store.init().unwrap();
+        std::fs::remove_file(store.dir.join("next.key")).unwrap();
+
+        let error = store.export(RootSlot::Next).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::NextNotOnDevice { dir } if *dir == store.dir),
+            "{error}"
+        );
+        let text = store.export(RootSlot::Current).unwrap();
+        let imported = RootKey::from_backup(&text, RootSlot::Current).unwrap();
+        assert_eq!(imported.public(), store.load_current().unwrap().public());
+    }
+
+    #[test]
+    fn export_without_an_identity_is_no_root() {
+        let dir = TempDir::new("export-missing");
+        let store = store(&dir);
+
+        for slot in [RootSlot::Current, RootSlot::Next] {
+            let error = store.export(slot).unwrap_err();
+
+            assert!(matches!(error, Error::NoRoot { .. }), "{error}");
+        }
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn export_refuses_a_store_with_a_key_of_another_person() {
+        let dir = TempDir::new("export-other");
+        let store = store(&dir);
+        store.init().unwrap();
+        replace(
+            &store,
+            "current.key",
+            &RootKey::from_seed([9; 32]).to_secret_bytes(),
+        );
+        let before = contents(&store);
+
+        for slot in [RootSlot::Current, RootSlot::Next] {
+            let error = store.export(slot).unwrap_err();
+
+            assert!(
+                matches!(&error, Error::RootMismatch { path } if *path == store.dir.join("current.key")),
+                "{error}"
+            );
+        }
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn export_does_not_give_a_next_key_of_another_person() {
+        let dir = TempDir::new("export-other-next");
+        let store = store(&dir);
+        store.init().unwrap();
+        replace(
+            &store,
+            "next.key",
+            &RootKey::from_seed([9; 32]).to_secret_bytes(),
+        );
+
+        let error = store.export(RootSlot::Next).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RootMismatch { path } if *path == store.dir.join("next.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn errors_of_export_show_no_secret() {
+        let dir = TempDir::new("export-errors");
+        let store = store(&dir);
+        store.init().unwrap();
+        let secret = hex(&read(store.dir.join("current.key")).unwrap()[2..]);
+        let backup = store.export(RootSlot::Current).unwrap().to_string();
+        std::fs::remove_file(store.dir.join("next.key")).unwrap();
+
+        let error = store.export(RootSlot::Next).unwrap_err();
+
+        for text in [format!("{error}"), format!("{error:?}"), report(&error)] {
+            assert!(!text.contains(&secret), "{text}");
+            assert!(!text.contains(&backup), "{text}");
+        }
     }
 
     #[test]

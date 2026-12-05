@@ -55,6 +55,15 @@ net root show
 
 The `person` line is the id that you give to other people. The `root key` line is for a check by eye only. Do not send it in place of the id.
 
+Print the backup string of a root key, to keep a copy off this device.
+
+```
+net root export --current
+net root export --next
+```
+
+The string starts with `tnk_`. It is the secret key in plain text: anyone who has it controls your identity. Only the string goes to standard output, so you can send it to a file. The command exports only a key that belongs to the stored identity.
+
 ### Global flags
 
 | Flag | Environment variable | Meaning |
