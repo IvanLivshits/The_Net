@@ -15,6 +15,7 @@ net-core.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
+rpassword.workspace = true
 tokio.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true

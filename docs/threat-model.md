@@ -7,6 +7,7 @@ This page says what The Net protects today, what it does not protect, and what w
 - The node that you dial owns the key that you dialed. You address a node only by its key. The TLS handshake of iroh fails if the other side does not hold that key.
 - The two nodes encrypt the content of a connection. A relay forwards the content and cannot read it.
 - The root keys control the identity of a person. The id of the person is the hash of the inception record, so other root keys give another id.
+- A passphrase encrypts the root key files (Argon2id, then XChaCha20-Poly1305). Someone who reads `~/.thenet/root` cannot use the keys without the passphrase.
 
 ## Who we assume is hostile
 
@@ -19,18 +20,21 @@ This page says what The Net protects today, what it does not protect, and what w
 
 Keys on the device:
 
-- The root key files are not encrypted. Anyone who can read `~/.thenet/root` controls the identity. Planned: encryption with a passphrase (1.2.11).
+- The passphrase is the only protection of the root key files. Someone who copies `~/.thenet/root` can guess passphrases offline. Argon2id with 64 MiB makes each guess slow, but it does not save a weak passphrase.
+- A root directory from an older version stays plain until you import its keys into a new directory. `net root show` prints `encrypted: no` for it.
+- `net root show` needs no passphrase. It reads the public key that an encrypted file names, and nothing protects that name until the key is decrypted. So `show` finds files that were mixed up, not files that were forged.
+- The code uses the passphrase byte for byte, without Unicode normalization. Letters with diacritics, including й and ё, can arrive in two forms, so the same passphrase can fail on another system.
+- `NET_ROOT_PASSPHRASE` gives the passphrase to scripts and tests. Other processes of the same user can read the environment.
 - `node.key` is not encrypted. A thief who has the device can act as this node.
 - Only Unix limits the key files to their owner (modes `0600` and `0700`). On Windows the files keep the permissions of their directory. Windows: not tested.
-- `next.key` lies next to `current.key`, so pre-rotation does not protect against the theft of the device yet. Planned: the next key comes from a phrase or from shares (1.4.x).
+- `next.key` lies next to `current.key` and the same passphrase opens both, so pre-rotation does not protect against the theft of the device yet. Planned: the next key comes from a phrase or from shares (1.4.x).
 - There is no rotation. The person cannot replace a stolen root key. Planned: 1.9.x.
-- A person who loses the device and has no backup loses the identity.
+- A person who loses the device or forgets the passphrase, and has no backup, loses the identity.
 - The store needs hard links to save a root key, so `net root init` and `net root import` fail on FAT and exFAT.
 
 Backup commands:
 
-- `net root export` prints a secret in plain text. The process does not wipe its stdout and stdin buffers. A terminal shows the keys that you type into `net root import`, so use a pipe.
-- `net root export` checks the store and then reads the key file again. A local process that replaces the file between the two reads can make the command export a key that was not checked.
+- `net root export` prints a secret in plain text, and a backup string has no passphrase. The process does not wipe its stdout and stdin buffers. A terminal shows the keys that you type into `net root import`, so use a pipe.
 
 Network:
 

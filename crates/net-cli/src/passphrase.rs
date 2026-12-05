@@ -1,0 +1,179 @@
+use std::{env::VarError, io};
+
+use net_core::Passphrase;
+use zeroize::Zeroizing;
+
+pub const ENV: &str = "NET_ROOT_PASSPHRASE";
+
+const UNLOCK: &str = "Passphrase of the root keys: ";
+const NEW: &str = "New passphrase for the root keys (at least 10 characters): ";
+const REPEAT: &str = "Repeat the passphrase: ";
+
+#[derive(Debug)]
+pub enum PassphraseError {
+    Mismatch,
+    NotText,
+    NoTerminal,
+}
+
+pub fn unlock() -> Result<Passphrase, PassphraseError> {
+    unlock_with(from_env(std::env::var(ENV))?, rpassword::prompt_password)
+}
+
+pub fn choose() -> Result<Passphrase, PassphraseError> {
+    choose_with(from_env(std::env::var(ENV))?, rpassword::prompt_password)
+}
+
+fn from_env(value: Result<String, VarError>) -> Result<Option<String>, PassphraseError> {
+    match value {
+        Ok(text) if text.is_empty() => Ok(None),
+        Ok(text) => Ok(Some(text)),
+        Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => Err(PassphraseError::NotText),
+    }
+}
+
+fn unlock_with(
+    env: Option<String>,
+    mut ask: impl FnMut(&'static str) -> io::Result<String>,
+) -> Result<Passphrase, PassphraseError> {
+    match env {
+        Some(text) => Ok(Passphrase::new(text)),
+        None => ask(UNLOCK)
+            .map(Passphrase::new)
+            .map_err(|_| PassphraseError::NoTerminal),
+    }
+}
+
+fn choose_with(
+    env: Option<String>,
+    mut ask: impl FnMut(&'static str) -> io::Result<String>,
+) -> Result<Passphrase, PassphraseError> {
+    if let Some(text) = env {
+        return Ok(Passphrase::new(text));
+    }
+
+    let mut first = Zeroizing::new(ask(NEW).map_err(|_| PassphraseError::NoTerminal)?);
+    let second = Zeroizing::new(ask(REPEAT).map_err(|_| PassphraseError::NoTerminal)?);
+    if *first != *second {
+        return Err(PassphraseError::Mismatch);
+    }
+    Ok(Passphrase::new(std::mem::take(&mut *first)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env::VarError, ffi::OsString, io};
+
+    use net_core::{Passphrase, RootStore};
+
+    use super::{NEW, PassphraseError, REPEAT, UNLOCK, choose_with, from_env, unlock_with};
+
+    fn same(test: &str, left: &Passphrase, text: &str) -> bool {
+        let dir =
+            std::env::temp_dir().join(format!("net-cli-passphrase-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = RootStore::new(&dir);
+        store.init(left).unwrap();
+        let opened = store.load_current(Some(&Passphrase::new(text.to_string())));
+        std::fs::remove_dir_all(&dir).unwrap();
+        opened.is_ok()
+    }
+
+    fn no_terminal(_: &'static str) -> io::Result<String> {
+        Err(io::Error::other("no terminal"))
+    }
+
+    #[test]
+    fn the_environment_gives_the_passphrase_when_it_is_set() {
+        assert_eq!(
+            from_env(Ok("from the env".to_string())).unwrap().as_deref(),
+            Some("from the env")
+        );
+    }
+
+    #[test]
+    fn an_empty_or_missing_variable_gives_no_passphrase() {
+        assert_eq!(from_env(Ok(String::new())).unwrap(), None);
+        assert_eq!(from_env(Err(VarError::NotPresent)).unwrap(), None);
+    }
+
+    #[test]
+    fn a_variable_that_is_not_text_is_refused() {
+        let error = from_env(Err(VarError::NotUnicode(OsString::new()))).unwrap_err();
+
+        assert!(matches!(error, PassphraseError::NotText));
+    }
+
+    #[test]
+    fn unlock_asks_once_when_the_environment_gives_nothing() {
+        let mut prompts = Vec::new();
+
+        let passphrase = unlock_with(None, |prompt| {
+            prompts.push(prompt);
+            Ok("typed passphrase".to_string())
+        })
+        .unwrap();
+
+        assert_eq!(prompts, [UNLOCK]);
+        assert_eq!(format!("{passphrase:?}"), "Passphrase(..)");
+    }
+
+    #[test]
+    fn unlock_does_not_ask_when_the_environment_gives_the_passphrase() {
+        let passphrase = unlock_with(Some("from the env".to_string()), no_terminal);
+
+        assert!(passphrase.is_ok());
+    }
+
+    #[test]
+    fn unlock_without_a_terminal_and_without_the_variable_fails() {
+        let error = unlock_with(None, no_terminal).unwrap_err();
+
+        assert!(matches!(error, PassphraseError::NoTerminal));
+    }
+
+    #[test]
+    fn choose_asks_twice_and_accepts_equal_answers() {
+        let mut prompts = Vec::new();
+
+        let passphrase = choose_with(None, |prompt| {
+            prompts.push(prompt);
+            Ok("typed passphrase".to_string())
+        })
+        .unwrap();
+
+        assert_eq!(prompts, [NEW, REPEAT]);
+        assert!(same("typed", &passphrase, "typed passphrase"));
+    }
+
+    #[test]
+    fn choose_refuses_answers_that_differ() {
+        let mut answers = ["typed passphrase", "typed passphrasf"].into_iter();
+
+        let error = choose_with(None, |_| Ok(answers.next().unwrap().to_string())).unwrap_err();
+
+        assert!(matches!(error, PassphraseError::Mismatch));
+    }
+
+    #[test]
+    fn choose_does_not_ask_when_the_environment_gives_the_passphrase() {
+        let passphrase = choose_with(Some("from the environment".to_string()), no_terminal);
+
+        assert!(same("env", &passphrase.unwrap(), "from the environment"));
+    }
+
+    #[test]
+    fn choose_without_a_terminal_and_without_the_variable_fails() {
+        let error = choose_with(None, no_terminal).unwrap_err();
+
+        assert!(matches!(error, PassphraseError::NoTerminal));
+    }
+
+    #[test]
+    fn the_test_helper_tells_passphrases_apart() {
+        let passphrase = Passphrase::new("typed passphrase".to_string());
+
+        assert!(!same("apart", &passphrase, "typed passphrasf"));
+    }
+}

@@ -9,8 +9,10 @@ use crate::{
     backup::RootSlot,
     error::{Error, Result},
     fs::{create_private_dir, read_secret, write_new},
+    passphrase::Passphrase,
     person::{InceptionRecord, PersonId},
     root::{RootKey, RootPublicKey},
+    sealed::{self, Policy},
 };
 
 const CURRENT: &str = "current.key";
@@ -18,10 +20,11 @@ const NEXT: &str = "next.key";
 const RECORD: &str = "inception.record";
 
 /// The directory that holds the identity of a person: the current root key, the next root key
-/// and the inception record.
+/// and the inception record. The keys are encrypted with a passphrase.
 #[derive(Debug, Clone)]
 pub struct RootStore {
     dir: PathBuf,
+    policy: Policy,
 }
 
 impl RootStore {
@@ -29,27 +32,48 @@ impl RootStore {
     pub fn new(dir: &Path) -> Self {
         Self {
             dir: dir.to_path_buf(),
+            policy: Policy::standard(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cheap(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            policy: Policy::cheap(),
         }
     }
 
     /// Creates a new person: two new root keys and the inception record. Returns the id of the person.
     ///
+    /// The keys are encrypted with `passphrase`, which must have at least 10 characters.
     /// The record is written last, so a directory with a record is complete. If the directory
     /// already holds a record or a key, nothing is written. After a crash in the middle the
     /// directory is unfinished: `init` refuses it, and the person removes it by hand.
-    pub fn init(&self) -> Result<PersonId> {
+    pub fn init(&self, passphrase: &Passphrase) -> Result<PersonId> {
+        passphrase.check_strength()?;
+
         let current = RootKey::generate()?;
         let next = RootKey::generate()?;
-        self.create(&current, &next)
+        self.create(&current, &next, passphrase)
     }
 
     /// Restores a person from the backup strings of the current key and the next key. Returns
     /// the id of the person.
     ///
-    /// With `expect`, the keys must belong to that person. The directory must be empty, as
-    /// for [`RootStore::init`]. Nothing is written if a string, the person or the directory
-    /// is refused.
-    pub fn import(&self, current: &str, next: &str, expect: Option<&PersonId>) -> Result<PersonId> {
+    /// The keys are encrypted with `passphrase`, which must have at least 10 characters. With
+    /// `expect`, the keys must belong to that person. The directory must be empty, as for
+    /// [`RootStore::init`]. Nothing is written if the passphrase, a string, the person or the
+    /// directory is refused.
+    pub fn import(
+        &self,
+        current: &str,
+        next: &str,
+        expect: Option<&PersonId>,
+        passphrase: &Passphrase,
+    ) -> Result<PersonId> {
+        passphrase.check_strength()?;
+
         let current = RootKey::from_backup(current, RootSlot::Current)?;
         let next = RootKey::from_backup(next, RootSlot::Next)?;
 
@@ -63,12 +87,14 @@ impl RootStore {
             });
         }
 
-        self.create(&current, &next)
+        self.create(&current, &next, passphrase)
     }
 
     /// Reads the stored identity and checks that the keys on disk belong to its inception record.
     ///
-    /// The next key may be absent: it can be kept off the device.
+    /// No passphrase is needed: an encrypted key file names its public key. That name is not
+    /// protected until the key is decrypted, so this check finds files that were mixed up,
+    /// not files that were forged. The next key may be absent: it can be kept off the device.
     pub fn status(&self) -> Result<RootStatus> {
         match self.stage()? {
             Stage::Empty => {
@@ -81,7 +107,7 @@ impl RootStore {
         }
 
         let record = self.load_record()?;
-        let current = self.load_current()?.public();
+        let (current, mut encrypted) = self.load_public(CURRENT)?;
         if current != *record.current() {
             return Err(Error::RootMismatch {
                 path: self.dir.join(CURRENT),
@@ -90,57 +116,63 @@ impl RootStore {
 
         let next = self.dir.join(NEXT);
         let next_on_device = exists(&next)?;
-        if next_on_device && !record.commits_to(&self.load_next()?.public()) {
-            return Err(Error::RootMismatch { path: next });
+        if next_on_device {
+            let (public, next_encrypted) = self.load_public(NEXT)?;
+            if !record.commits_to(&public) {
+                return Err(Error::RootMismatch { path: next });
+            }
+            encrypted &= next_encrypted;
         }
 
         Ok(RootStatus {
             person_id: record.person_id(),
             current,
             next_on_device,
+            encrypted,
         })
     }
 
     /// Writes one root key of the stored identity as a backup string. The string is a plain secret.
     ///
-    /// The store is checked first, as in [`RootStore::status`], so a key that does not belong
-    /// to the identity is never exported.
-    pub fn export(&self, slot: RootSlot) -> Result<Zeroizing<String>> {
+    /// The store is checked first, as in [`RootStore::status`]. The key is then decrypted
+    /// with `passphrase` and checked against the inception record, so a key that does not
+    /// belong to the identity is never exported. A store with plain keys needs no passphrase.
+    pub fn export(
+        &self,
+        slot: RootSlot,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<Zeroizing<String>> {
         let status = self.status()?;
-        let key = match slot {
-            RootSlot::Current => self.load_current()?,
-            RootSlot::Next if status.next_on_device() => self.load_next()?,
-            RootSlot::Next => {
-                return Err(Error::NextNotOnDevice {
-                    dir: self.dir.clone(),
-                });
-            }
-        };
+        if slot == RootSlot::Next && !status.next_on_device() {
+            return Err(Error::NextNotOnDevice {
+                dir: self.dir.clone(),
+            });
+        }
+
+        let key = self.load_checked(slot, passphrase, &self.load_record()?)?;
         Ok(key.to_backup(slot))
     }
 
-    /// Stores the current root key. It never replaces a key that is already stored.
-    pub fn save_current(&self, key: &RootKey) -> Result<()> {
-        self.save(CURRENT, &key.to_secret_bytes(), |path| {
-            Error::RootKeyExists { path }
-        })
+    /// Stores the current root key, encrypted with `passphrase`. It never replaces a key that
+    /// is already stored.
+    pub fn save_current(&self, key: &RootKey, passphrase: &Passphrase) -> Result<()> {
+        self.save_key(CURRENT, key, passphrase)
     }
 
-    /// Reads the current root key.
-    pub fn load_current(&self) -> Result<RootKey> {
-        self.load_key(CURRENT)
+    /// Reads the current root key. An encrypted key needs its passphrase.
+    pub fn load_current(&self, passphrase: Option<&Passphrase>) -> Result<RootKey> {
+        self.load_key(CURRENT, passphrase)
     }
 
-    /// Stores the next root key. It never replaces a key that is already stored.
-    pub fn save_next(&self, key: &RootKey) -> Result<()> {
-        self.save(NEXT, &key.to_secret_bytes(), |path| Error::RootKeyExists {
-            path,
-        })
+    /// Stores the next root key, encrypted with `passphrase`. It never replaces a key that
+    /// is already stored.
+    pub fn save_next(&self, key: &RootKey, passphrase: &Passphrase) -> Result<()> {
+        self.save_key(NEXT, key, passphrase)
     }
 
-    /// Reads the next root key.
-    pub fn load_next(&self) -> Result<RootKey> {
-        self.load_key(NEXT)
+    /// Reads the next root key. An encrypted key needs its passphrase.
+    pub fn load_next(&self, passphrase: Option<&Passphrase>) -> Result<RootKey> {
+        self.load_key(NEXT, passphrase)
     }
 
     /// Stores the inception record. It never replaces a record that is already stored.
@@ -160,7 +192,12 @@ impl RootStore {
         )
     }
 
-    fn create(&self, current: &RootKey, next: &RootKey) -> Result<PersonId> {
+    fn create(
+        &self,
+        current: &RootKey,
+        next: &RootKey,
+        passphrase: &Passphrase,
+    ) -> Result<PersonId> {
         match self.stage()? {
             Stage::Empty => {}
             Stage::Unfinished(present) => return Err(self.incomplete(present)),
@@ -173,10 +210,33 @@ impl RootStore {
 
         let record = InceptionRecord::new(&current.public(), &next.public());
 
-        self.save_next(next)?;
-        self.save_current(current)?;
+        self.save_next(next, passphrase)?;
+        self.save_current(current, passphrase)?;
         self.save_record(&record)?;
         Ok(record.person_id())
+    }
+
+    fn load_checked(
+        &self,
+        slot: RootSlot,
+        passphrase: Option<&Passphrase>,
+        record: &InceptionRecord,
+    ) -> Result<RootKey> {
+        let (name, key) = match slot {
+            RootSlot::Current => (CURRENT, self.load_current(passphrase)?),
+            RootSlot::Next => (NEXT, self.load_next(passphrase)?),
+        };
+        let public = key.public();
+        let belongs = match slot {
+            RootSlot::Current => public == *record.current(),
+            RootSlot::Next => record.commits_to(&public),
+        };
+        if !belongs {
+            return Err(Error::RootMismatch {
+                path: self.dir.join(name),
+            });
+        }
+        Ok(key)
     }
 
     fn stage(&self) -> Result<Stage> {
@@ -199,10 +259,34 @@ impl RootStore {
         }
     }
 
-    fn load_key(&self, name: &str) -> Result<RootKey> {
+    fn save_key(&self, name: &str, key: &RootKey, passphrase: &Passphrase) -> Result<()> {
+        let bytes = sealed::seal(key, passphrase, &self.policy)?;
+        self.save(name, &bytes, |path| Error::RootKeyExists { path })
+    }
+
+    fn load_key(&self, name: &str, passphrase: Option<&Passphrase>) -> Result<RootKey> {
         self.load(
             name,
-            RootKey::from_secret_bytes,
+            |bytes| match (is_encrypted(bytes), passphrase) {
+                (true, Some(passphrase)) => sealed::open(bytes, passphrase, &self.policy),
+                (true, None) => Err(Error::PassphraseRequired),
+                (false, _) => RootKey::from_secret_bytes(bytes),
+            },
+            |path| Error::RootKeyMissing { path },
+            |path, source| Error::InvalidRootSecret { path, source },
+        )
+    }
+
+    fn load_public(&self, name: &str) -> Result<(RootPublicKey, bool)> {
+        self.load(
+            name,
+            |bytes| {
+                if is_encrypted(bytes) {
+                    Ok((sealed::public(bytes)?, true))
+                } else {
+                    Ok((RootKey::from_secret_bytes(bytes)?.public(), false))
+                }
+            },
             |path| Error::RootKeyMissing { path },
             |path, source| Error::InvalidRootSecret { path, source },
         )
@@ -240,7 +324,10 @@ impl RootStore {
             }
         };
 
-        parse(&bytes).map_err(|source| invalid(path, Box::new(source)))
+        parse(&bytes).map_err(|source| match source {
+            Error::WrongPassphrase | Error::PassphraseRequired => source,
+            other => invalid(path, Box::new(other)),
+        })
     }
 }
 
@@ -256,6 +343,7 @@ pub struct RootStatus {
     person_id: PersonId,
     current: RootPublicKey,
     next_on_device: bool,
+    encrypted: bool,
 }
 
 impl RootStatus {
@@ -273,9 +361,18 @@ impl RootStatus {
     pub fn next_on_device(&self) -> bool {
         self.next_on_device
     }
+
+    /// Tells if every root key in the directory is encrypted with a passphrase.
+    pub fn encrypted(&self) -> bool {
+        self.encrypted
+    }
 }
 
 type Source = Box<dyn std::error::Error + Send + Sync>;
+
+fn is_encrypted(bytes: &[u8]) -> bool {
+    bytes.first() == Some(&sealed::FORMAT)
+}
 
 fn exists(path: &Path) -> Result<bool> {
     path.try_exists().map_err(|source| Error::ReadFile {
@@ -293,9 +390,29 @@ mod tests {
         backup::RootSlot,
         error::{Error, report},
         fs::testing::TempDir,
+        passphrase::Passphrase,
         person::{InceptionRecord, PersonId},
         root::RootKey,
     };
+
+    fn pass() -> Passphrase {
+        Passphrase::new("correct horse battery".to_string())
+    }
+
+    fn plain(store: &RootStore, name: &str, key: &RootKey) {
+        std::fs::create_dir_all(&store.dir).unwrap();
+        write(store.dir.join(name), key.to_secret_bytes()).unwrap();
+    }
+
+    fn known(store: &RootStore) -> PersonId {
+        store
+            .create(
+                &RootKey::from_seed([1; 32]),
+                &RootKey::from_seed([2; 32]),
+                &pass(),
+            )
+            .unwrap()
+    }
 
     fn record() -> InceptionRecord {
         InceptionRecord::new(
@@ -319,7 +436,7 @@ mod tests {
         let dir = TempDir::new("init");
         let store = store(&dir);
 
-        let id = store.init().unwrap();
+        let id = store.init(&pass()).unwrap();
 
         assert_eq!(
             names(&store),
@@ -327,20 +444,23 @@ mod tests {
         );
         let record = store.load_record().unwrap();
         assert_eq!(record.person_id(), id);
-        assert!(record.commits_to(&store.load_next().unwrap().public()));
-        assert_eq!(*record.current(), store.load_current().unwrap().public());
+        assert!(record.commits_to(&store.load_next(Some(&pass())).unwrap().public()));
+        assert_eq!(
+            *record.current(),
+            store.load_current(Some(&pass())).unwrap().public()
+        );
     }
 
     #[test]
     fn init_makes_a_new_person_each_time() {
         let dir = TempDir::new("init-twice");
-        let first = RootStore::new(&dir.file("a"));
-        let second = RootStore::new(&dir.file("b"));
+        let first = RootStore::cheap(&dir.file("a"));
+        let second = RootStore::cheap(&dir.file("b"));
 
-        assert_ne!(first.init().unwrap(), second.init().unwrap());
+        assert_ne!(first.init(&pass()).unwrap(), second.init(&pass()).unwrap());
         assert_ne!(
-            first.load_current().unwrap().public(),
-            first.load_next().unwrap().public()
+            first.load_current(Some(&pass())).unwrap().public(),
+            first.load_next(Some(&pass())).unwrap().public()
         );
     }
 
@@ -348,10 +468,10 @@ mod tests {
     fn init_refuses_a_complete_identity_and_writes_nothing() {
         let dir = TempDir::new("init-complete");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         let before = contents(&store);
 
-        let error = store.init().unwrap_err();
+        let error = store.init(&pass()).unwrap_err();
 
         assert!(
             matches!(&error, Error::RecordExists { path } if *path == store.dir.join("inception.record")),
@@ -367,7 +487,7 @@ mod tests {
         store.save_record(&record()).unwrap();
         let before = contents(&store);
 
-        let error = store.init().unwrap_err();
+        let error = store.init(&pass()).unwrap_err();
 
         assert!(matches!(error, Error::RecordExists { .. }), "{error}");
         assert_eq!(contents(&store), before);
@@ -377,10 +497,12 @@ mod tests {
     fn init_refuses_a_lone_current_key_as_unfinished_and_writes_nothing() {
         let dir = TempDir::new("init-current");
         let store = store(&dir);
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
         let before = contents(&store);
 
-        let error = store.init().unwrap_err();
+        let error = store.init(&pass()).unwrap_err();
 
         assert!(
             matches!(&error, Error::IncompleteRoot { dir, present }
@@ -394,10 +516,12 @@ mod tests {
     fn init_refuses_a_lone_next_key_as_unfinished_and_writes_nothing() {
         let dir = TempDir::new("init-next");
         let store = store(&dir);
-        store.save_next(&RootKey::from_seed([2; 32])).unwrap();
+        store
+            .save_next(&RootKey::from_seed([2; 32]), &pass())
+            .unwrap();
         let before = contents(&store);
 
-        let error = store.init().unwrap_err();
+        let error = store.init(&pass()).unwrap_err();
 
         assert!(
             matches!(&error, Error::IncompleteRoot { dir, present }
@@ -411,11 +535,15 @@ mod tests {
     fn init_reports_both_keys_without_a_record_as_unfinished() {
         let dir = TempDir::new("init-keys");
         let store = store(&dir);
-        store.save_next(&RootKey::from_seed([2; 32])).unwrap();
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        store
+            .save_next(&RootKey::from_seed([2; 32]), &pass())
+            .unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
         let before = contents(&store);
 
-        let error = store.init().unwrap_err();
+        let error = store.init(&pass()).unwrap_err();
 
         assert!(matches!(error, Error::IncompleteRoot { .. }), "{error}");
         assert_eq!(contents(&store), before);
@@ -426,9 +554,9 @@ mod tests {
         let dir = TempDir::new("init-blocked");
         let blocker = dir.file("blocker");
         write(&blocker, b"file").unwrap();
-        let store = RootStore::new(&blocker.join("root"));
+        let store = RootStore::cheap(&blocker.join("root"));
 
-        let error = store.init().unwrap_err();
+        let error = store.init(&pass()).unwrap_err();
 
         assert!(
             matches!(error, Error::ReadFile { .. } | Error::WriteFile { .. }),
@@ -447,12 +575,15 @@ mod tests {
     fn status_of_a_new_identity_names_the_person_and_both_keys() {
         let dir = TempDir::new("status");
         let store = store(&dir);
-        let id = store.init().unwrap();
+        let id = store.init(&pass()).unwrap();
 
         let status = store.status().unwrap();
 
         assert_eq!(*status.person_id(), id);
-        assert_eq!(*status.current(), store.load_current().unwrap().public());
+        assert_eq!(
+            *status.current(),
+            store.load_current(Some(&pass())).unwrap().public()
+        );
         assert!(status.next_on_device());
     }
 
@@ -460,7 +591,7 @@ mod tests {
     fn status_accepts_an_identity_without_the_next_key() {
         let dir = TempDir::new("status-no-next");
         let store = store(&dir);
-        let id = store.init().unwrap();
+        let id = store.init(&pass()).unwrap();
         std::fs::remove_file(store.dir.join("next.key")).unwrap();
 
         let status = store.status().unwrap();
@@ -473,7 +604,7 @@ mod tests {
     fn status_changes_nothing_on_disk() {
         let dir = TempDir::new("status-quiet");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         let before = contents(&store);
 
         store.status().unwrap();
@@ -510,7 +641,9 @@ mod tests {
     fn status_of_keys_without_a_record_is_an_unfinished_identity() {
         let dir = TempDir::new("status-unfinished");
         let store = store(&dir);
-        store.save_next(&RootKey::from_seed([2; 32])).unwrap();
+        store
+            .save_next(&RootKey::from_seed([2; 32]), &pass())
+            .unwrap();
 
         let error = store.status().unwrap_err();
 
@@ -525,7 +658,7 @@ mod tests {
     fn status_of_a_record_without_the_current_key_names_the_missing_file() {
         let dir = TempDir::new("status-no-current");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         std::fs::remove_file(store.dir.join("current.key")).unwrap();
 
         let error = store.status().unwrap_err();
@@ -540,7 +673,7 @@ mod tests {
     fn status_rejects_a_current_key_of_another_person() {
         let dir = TempDir::new("status-other-current");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         replace(
             &store,
             "current.key",
@@ -559,7 +692,7 @@ mod tests {
     fn status_rejects_a_next_key_of_another_person() {
         let dir = TempDir::new("status-other-next");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         replace(
             &store,
             "next.key",
@@ -578,7 +711,7 @@ mod tests {
     fn status_rejects_keys_that_changed_places() {
         let dir = TempDir::new("status-swapped");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         let current = read(store.dir.join("current.key")).unwrap();
         let next = read(store.dir.join("next.key")).unwrap();
         replace(&store, "current.key", &next);
@@ -596,7 +729,7 @@ mod tests {
     fn status_reports_a_broken_record_and_a_broken_key_as_such() {
         let dir = TempDir::new("status-broken");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         replace(&store, "next.key", b"broken");
 
         let error = store.status().unwrap_err();
@@ -612,8 +745,8 @@ mod tests {
     fn debug_output_of_a_status_shows_no_secret() {
         let dir = TempDir::new("status-debug");
         let store = store(&dir);
-        store.init().unwrap();
-        let secret = hex(&read(store.dir.join("current.key")).unwrap()[2..]);
+        known(&store);
+        let secret = hex(&[1; 32]);
 
         let text = format!("{:?}", store.status().unwrap());
 
@@ -625,9 +758,9 @@ mod tests {
     fn export_of_the_current_key_gives_the_key_of_the_identity() {
         let dir = TempDir::new("export-current");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
 
-        let text = store.export(RootSlot::Current).unwrap();
+        let text = store.export(RootSlot::Current, Some(&pass())).unwrap();
 
         let imported = RootKey::from_backup(&text, RootSlot::Current).unwrap();
         assert_eq!(imported.public(), *store.status().unwrap().current());
@@ -637,24 +770,27 @@ mod tests {
     fn export_of_the_next_key_gives_the_key_that_the_record_commits_to() {
         let dir = TempDir::new("export-next");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
 
-        let text = store.export(RootSlot::Next).unwrap();
+        let text = store.export(RootSlot::Next, Some(&pass())).unwrap();
 
         let imported = RootKey::from_backup(&text, RootSlot::Next).unwrap();
         assert!(store.load_record().unwrap().commits_to(&imported.public()));
-        assert_ne!(*text, *store.export(RootSlot::Current).unwrap());
+        assert_ne!(
+            *text,
+            *store.export(RootSlot::Current, Some(&pass())).unwrap()
+        );
     }
 
     #[test]
     fn export_changes_nothing_on_disk() {
         let dir = TempDir::new("export-quiet");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         let before = contents(&store);
 
-        store.export(RootSlot::Current).unwrap();
-        store.export(RootSlot::Next).unwrap();
+        store.export(RootSlot::Current, Some(&pass())).unwrap();
+        store.export(RootSlot::Next, Some(&pass())).unwrap();
 
         assert_eq!(contents(&store), before);
     }
@@ -663,18 +799,21 @@ mod tests {
     fn export_of_a_next_key_that_is_not_on_the_device_fails() {
         let dir = TempDir::new("export-no-next");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         std::fs::remove_file(store.dir.join("next.key")).unwrap();
 
-        let error = store.export(RootSlot::Next).unwrap_err();
+        let error = store.export(RootSlot::Next, Some(&pass())).unwrap_err();
 
         assert!(
             matches!(&error, Error::NextNotOnDevice { dir } if *dir == store.dir),
             "{error}"
         );
-        let text = store.export(RootSlot::Current).unwrap();
+        let text = store.export(RootSlot::Current, Some(&pass())).unwrap();
         let imported = RootKey::from_backup(&text, RootSlot::Current).unwrap();
-        assert_eq!(imported.public(), store.load_current().unwrap().public());
+        assert_eq!(
+            imported.public(),
+            store.load_current(Some(&pass())).unwrap().public()
+        );
     }
 
     #[test]
@@ -683,7 +822,7 @@ mod tests {
         let store = store(&dir);
 
         for slot in [RootSlot::Current, RootSlot::Next] {
-            let error = store.export(slot).unwrap_err();
+            let error = store.export(slot, Some(&pass())).unwrap_err();
 
             assert!(matches!(error, Error::NoRoot { .. }), "{error}");
         }
@@ -694,7 +833,7 @@ mod tests {
     fn export_refuses_a_store_with_a_key_of_another_person() {
         let dir = TempDir::new("export-other");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         replace(
             &store,
             "current.key",
@@ -703,7 +842,7 @@ mod tests {
         let before = contents(&store);
 
         for slot in [RootSlot::Current, RootSlot::Next] {
-            let error = store.export(slot).unwrap_err();
+            let error = store.export(slot, Some(&pass())).unwrap_err();
 
             assert!(
                 matches!(&error, Error::RootMismatch { path } if *path == store.dir.join("current.key")),
@@ -717,14 +856,14 @@ mod tests {
     fn export_does_not_give_a_next_key_of_another_person() {
         let dir = TempDir::new("export-other-next");
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         replace(
             &store,
             "next.key",
             &RootKey::from_seed([9; 32]).to_secret_bytes(),
         );
 
-        let error = store.export(RootSlot::Next).unwrap_err();
+        let error = store.export(RootSlot::Next, Some(&pass())).unwrap_err();
 
         assert!(
             matches!(&error, Error::RootMismatch { path } if *path == store.dir.join("next.key")),
@@ -736,12 +875,15 @@ mod tests {
     fn errors_of_export_show_no_secret() {
         let dir = TempDir::new("export-errors");
         let store = store(&dir);
-        store.init().unwrap();
-        let secret = hex(&read(store.dir.join("current.key")).unwrap()[2..]);
-        let backup = store.export(RootSlot::Current).unwrap().to_string();
+        known(&store);
+        let secret = hex(&[1; 32]);
+        let backup = store
+            .export(RootSlot::Current, Some(&pass()))
+            .unwrap()
+            .to_string();
         std::fs::remove_file(store.dir.join("next.key")).unwrap();
 
-        let error = store.export(RootSlot::Next).unwrap_err();
+        let error = store.export(RootSlot::Next, Some(&pass())).unwrap_err();
 
         for text in [format!("{error}"), format!("{error:?}"), report(&error)] {
             assert!(!text.contains(&secret), "{text}");
@@ -750,10 +892,16 @@ mod tests {
     }
 
     fn exported(dir: &TempDir) -> (RootStore, PersonId, String, String) {
-        let source = RootStore::new(&dir.file("source"));
-        let id = source.init().unwrap();
-        let current = source.export(RootSlot::Current).unwrap().to_string();
-        let next = source.export(RootSlot::Next).unwrap().to_string();
+        let source = RootStore::cheap(&dir.file("source"));
+        let id = source.init(&pass()).unwrap();
+        let current = source
+            .export(RootSlot::Current, Some(&pass()))
+            .unwrap()
+            .to_string();
+        let next = source
+            .export(RootSlot::Next, Some(&pass()))
+            .unwrap()
+            .to_string();
         (source, id, current, next)
     }
 
@@ -768,13 +916,26 @@ mod tests {
         let (source, id, current, next) = exported(&dir);
         let store = store(&dir);
 
-        let imported = store.import(&current, &next, None).unwrap();
+        let imported = store.import(&current, &next, None, &pass()).unwrap();
 
         assert_eq!(imported, id);
         let status = store.status().unwrap();
         assert_eq!(*status.person_id(), id);
         assert!(status.next_on_device());
-        assert_eq!(contents(&store), contents(&source));
+        assert!(status.encrypted());
+        assert_eq!(names(&store), names(&source));
+        assert_eq!(
+            store.load_current(Some(&pass())).unwrap().public(),
+            source.load_current(Some(&pass())).unwrap().public()
+        );
+        assert_eq!(
+            store.load_next(Some(&pass())).unwrap().public(),
+            source.load_next(Some(&pass())).unwrap().public()
+        );
+        assert_eq!(
+            read(store.dir.join("inception.record")).unwrap(),
+            read(source.dir.join("inception.record")).unwrap()
+        );
     }
 
     #[test]
@@ -783,7 +944,7 @@ mod tests {
         let (_, _, current, next) = exported(&dir);
         let store = store(&dir);
 
-        let error = store.import(&next, &current, None).unwrap_err();
+        let error = store.import(&next, &current, None, &pass()).unwrap_err();
 
         assert!(
             matches!(
@@ -805,7 +966,7 @@ mod tests {
         let store = store(&dir);
 
         for (current, next) in [(typo(&current), next.clone()), (current, typo(&next))] {
-            let error = store.import(&current, &next, None).unwrap_err();
+            let error = store.import(&current, &next, None, &pass()).unwrap_err();
 
             assert!(matches!(error, Error::BackupChecksum), "{error}");
             assert!(!store.dir.exists());
@@ -818,7 +979,10 @@ mod tests {
         let (_, id, current, next) = exported(&dir);
         let store = store(&dir);
 
-        assert_eq!(store.import(&current, &next, Some(&id)).unwrap(), id);
+        assert_eq!(
+            store.import(&current, &next, Some(&id), &pass()).unwrap(),
+            id
+        );
     }
 
     #[test]
@@ -828,7 +992,9 @@ mod tests {
         let other = record().person_id();
         let store = store(&dir);
 
-        let error = store.import(&current, &next, Some(&other)).unwrap_err();
+        let error = store
+            .import(&current, &next, Some(&other), &pass())
+            .unwrap_err();
 
         assert!(
             matches!(&error, Error::PersonMismatch { expected, found }
@@ -843,10 +1009,10 @@ mod tests {
         let dir = TempDir::new("import-complete");
         let (_, _, current, next) = exported(&dir);
         let store = store(&dir);
-        store.init().unwrap();
+        store.init(&pass()).unwrap();
         let before = contents(&store);
 
-        let error = store.import(&current, &next, None).unwrap_err();
+        let error = store.import(&current, &next, None, &pass()).unwrap_err();
 
         assert!(
             matches!(&error, Error::RecordExists { path } if *path == store.dir.join("inception.record")),
@@ -860,10 +1026,12 @@ mod tests {
         let dir = TempDir::new("import-unfinished");
         let (_, _, current, next) = exported(&dir);
         let store = store(&dir);
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
         let before = contents(&store);
 
-        let error = store.import(&current, &next, None).unwrap_err();
+        let error = store.import(&current, &next, None, &pass()).unwrap_err();
 
         assert!(
             matches!(&error, Error::IncompleteRoot { dir, present }
@@ -882,10 +1050,12 @@ mod tests {
         let mistyped = typo(&current);
 
         for error in [
-            store.import(&next, &current, None).unwrap_err(),
-            store.import(&mistyped, &next, None).unwrap_err(),
-            store.import("tnk_short", &next, None).unwrap_err(),
-            store.import(&current, &next, Some(&other)).unwrap_err(),
+            store.import(&next, &current, None, &pass()).unwrap_err(),
+            store.import(&mistyped, &next, None, &pass()).unwrap_err(),
+            store.import("tnk_short", &next, None, &pass()).unwrap_err(),
+            store
+                .import(&current, &next, Some(&other), &pass())
+                .unwrap_err(),
         ] {
             for text in [format!("{error}"), format!("{error:?}"), report(&error)] {
                 for secret in [&current, &next, &mistyped] {
@@ -896,12 +1066,287 @@ mod tests {
         }
     }
 
+    fn short() -> Passphrase {
+        Passphrase::new("short".to_string())
+    }
+
+    fn other_pass() -> Passphrase {
+        Passphrase::new("another horse battery".to_string())
+    }
+
+    #[test]
+    fn a_new_identity_is_encrypted() {
+        let dir = TempDir::new("encrypted");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+
+        assert!(store.status().unwrap().encrypted());
+        for name in ["current.key", "next.key"] {
+            assert_eq!(read(store.dir.join(name)).unwrap()[0], 0x02, "{name}");
+        }
+    }
+
+    #[test]
+    fn init_refuses_a_weak_passphrase_and_writes_nothing() {
+        let dir = TempDir::new("init-weak");
+        let store = store(&dir);
+
+        let error = store.init(&short()).unwrap_err();
+
+        assert!(
+            matches!(error, Error::WeakPassphrase { min: 10 }),
+            "{error}"
+        );
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn import_refuses_a_weak_passphrase_and_writes_nothing() {
+        let dir = TempDir::new("import-weak");
+        let (_, _, current, next) = exported(&dir);
+        let store = store(&dir);
+
+        let error = store.import(&current, &next, None, &short()).unwrap_err();
+
+        assert!(
+            matches!(error, Error::WeakPassphrase { min: 10 }),
+            "{error}"
+        );
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn a_store_with_a_short_passphrase_still_unlocks() {
+        let dir = TempDir::new("short-unlocks");
+        let store = store(&dir);
+        let id = store
+            .create(
+                &RootKey::from_seed([1; 32]),
+                &RootKey::from_seed([2; 32]),
+                &short(),
+            )
+            .unwrap();
+
+        assert_eq!(*store.status().unwrap().person_id(), id);
+        assert_eq!(
+            store.load_current(Some(&short())).unwrap().public(),
+            RootKey::from_seed([1; 32]).public()
+        );
+        let text = store.export(RootSlot::Next, Some(&short())).unwrap();
+        let imported = RootKey::from_backup(&text, RootSlot::Next).unwrap();
+        assert_eq!(imported.public(), RootKey::from_seed([2; 32]).public());
+    }
+
+    #[test]
+    fn a_wrong_passphrase_is_reported_as_such_and_changes_nothing() {
+        let dir = TempDir::new("wrong-passphrase");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+        let before = contents(&store);
+
+        for error in [
+            store.load_current(Some(&other_pass())).unwrap_err(),
+            store.load_next(Some(&other_pass())).unwrap_err(),
+            store
+                .export(RootSlot::Current, Some(&other_pass()))
+                .unwrap_err(),
+            store
+                .export(RootSlot::Next, Some(&other_pass()))
+                .unwrap_err(),
+        ] {
+            assert!(matches!(error, Error::WrongPassphrase), "{error}");
+        }
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn an_encrypted_key_needs_a_passphrase() {
+        let dir = TempDir::new("no-passphrase");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+
+        for error in [
+            store.load_current(None).unwrap_err(),
+            store.load_next(None).unwrap_err(),
+            store.export(RootSlot::Current, None).unwrap_err(),
+        ] {
+            assert!(matches!(error, Error::PassphraseRequired), "{error}");
+        }
+    }
+
+    #[test]
+    fn status_needs_no_passphrase_and_finds_an_encrypted_key_of_another_person() {
+        let dir = TempDir::new("status-encrypted-other");
+        for (name, own_passphrase) in [
+            ("current.key", true),
+            ("current.key", false),
+            ("next.key", true),
+        ] {
+            let store = RootStore::cheap(&dir.file(&format!("{name}-{own_passphrase}")));
+            store.init(&pass()).unwrap();
+            let foreign = RootStore::cheap(&dir.file("foreign"));
+            let passphrase = if own_passphrase { pass() } else { other_pass() };
+            foreign
+                .save_current(&RootKey::from_seed([9; 32]), &passphrase)
+                .unwrap();
+            replace(
+                &store,
+                name,
+                &read(foreign.dir.join("current.key")).unwrap(),
+            );
+            std::fs::remove_dir_all(&foreign.dir).unwrap();
+
+            let error = store.status().unwrap_err();
+
+            assert!(
+                matches!(&error, Error::RootMismatch { path } if *path == store.dir.join(name)),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plain_store_of_an_older_version_works_without_a_passphrase() {
+        let dir = TempDir::new("plain-store");
+        let store = store(&dir);
+        plain(&store, "current.key", &RootKey::from_seed([1; 32]));
+        plain(&store, "next.key", &RootKey::from_seed([2; 32]));
+        store.save_record(&record()).unwrap();
+
+        let status = store.status().unwrap();
+
+        assert_eq!(*status.person_id(), record().person_id());
+        assert!(!status.encrypted());
+        assert!(status.next_on_device());
+        for passphrase in [None, Some(&pass())] {
+            let text = store.export(RootSlot::Current, passphrase).unwrap();
+            let imported = RootKey::from_backup(&text, RootSlot::Current).unwrap();
+            assert_eq!(imported.public(), RootKey::from_seed([1; 32]).public());
+        }
+    }
+
+    #[test]
+    fn a_store_with_one_plain_key_is_not_encrypted() {
+        let dir = TempDir::new("mixed-store");
+        for plain_name in ["current.key", "next.key"] {
+            let store = RootStore::cheap(&dir.file(plain_name));
+            let (current, next) = (RootKey::from_seed([1; 32]), RootKey::from_seed([2; 32]));
+            if plain_name == "current.key" {
+                plain(&store, "current.key", &current);
+                store.save_next(&next, &pass()).unwrap();
+            } else {
+                store.save_current(&current, &pass()).unwrap();
+                plain(&store, "next.key", &next);
+            }
+            store.save_record(&record()).unwrap();
+
+            assert!(!store.status().unwrap().encrypted(), "{plain_name}");
+        }
+    }
+
+    #[test]
+    fn an_encrypted_store_without_the_next_key_is_encrypted() {
+        let dir = TempDir::new("encrypted-no-next");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+        std::fs::remove_file(store.dir.join("next.key")).unwrap();
+
+        assert!(store.status().unwrap().encrypted());
+    }
+
+    #[test]
+    fn a_key_is_checked_against_the_record_after_it_is_decrypted() {
+        let dir = TempDir::new("checked-after");
+        let store = store(&dir);
+        known(&store);
+        let own = store.load_record().unwrap();
+        let other = InceptionRecord::new(
+            &RootKey::from_seed([7; 32]).public(),
+            &RootKey::from_seed([8; 32]).public(),
+        );
+
+        for (slot, name) in [
+            (RootSlot::Current, "current.key"),
+            (RootSlot::Next, "next.key"),
+        ] {
+            assert!(store.load_checked(slot, Some(&pass()), &own).is_ok());
+
+            let error = store.load_checked(slot, Some(&pass()), &other).unwrap_err();
+
+            assert!(
+                matches!(&error, Error::RootMismatch { path } if *path == store.dir.join(name)),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_with_a_cost_out_of_range_is_a_broken_file_and_not_a_wrong_passphrase() {
+        let dir = TempDir::new("cost-out-of-range");
+        let cheap = store(&dir);
+        cheap.init(&pass()).unwrap();
+        let strict = RootStore::new(&cheap.dir);
+
+        let error = strict.load_current(Some(&pass())).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::InvalidRootSecret { path, .. } if *path == cheap.dir.join("current.key")),
+            "{error}"
+        );
+        assert!(
+            report(&error).contains("out of range"),
+            "{}",
+            report(&error)
+        );
+        assert!(strict.status().is_ok());
+    }
+
+    #[test]
+    fn a_broken_encrypted_key_file_is_reported_with_its_path() {
+        let dir = TempDir::new("encrypted-broken");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+        let mut bytes = read(store.dir.join("current.key")).unwrap();
+        bytes.truncate(100);
+        replace(&store, "current.key", &bytes);
+
+        for error in [
+            store.status().unwrap_err(),
+            store.load_current(Some(&pass())).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, Error::InvalidRootSecret { path, .. } if *path == store.dir.join("current.key")),
+                "{error}"
+            );
+            assert!(report(&error).contains("134 bytes"), "{}", report(&error));
+        }
+    }
+
+    #[test]
+    fn errors_of_a_locked_store_show_no_passphrase() {
+        let dir = TempDir::new("passphrase-errors");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+
+        for error in [
+            store.load_current(Some(&other_pass())).unwrap_err(),
+            store.load_current(None).unwrap_err(),
+            store.init(&short()).unwrap_err(),
+        ] {
+            let text = format!("{error} {error:?} {}", report(&error));
+
+            for secret in ["correct horse", "another horse", "short"] {
+                assert!(!text.contains(secret), "{text}");
+            }
+        }
+    }
+
     #[test]
     fn file_errors_do_not_speak_of_a_key() {
         let dir = TempDir::new("file-errors");
         let blocker = dir.file("blocker");
         write(&blocker, b"file").unwrap();
-        let store = RootStore::new(&blocker.join("root"));
+        let store = RootStore::cheap(&blocker.join("root"));
 
         for error in [
             store.status().unwrap_err(),
@@ -1002,7 +1447,7 @@ mod tests {
     }
 
     fn store(dir: &TempDir) -> RootStore {
-        RootStore::new(&dir.file("root"))
+        RootStore::cheap(&dir.file("root"))
     }
 
     fn names(store: &RootStore) -> Vec<String> {
@@ -1033,9 +1478,12 @@ mod tests {
         let store = store(&dir);
         let key = RootKey::from_seed([1; 32]);
 
-        store.save_current(&key).unwrap();
+        store.save_current(&key, &pass()).unwrap();
 
-        assert_eq!(store.load_current().unwrap().public(), key.public());
+        assert_eq!(
+            store.load_current(Some(&pass())).unwrap().public(),
+            key.public()
+        );
     }
 
     #[test]
@@ -1044,9 +1492,12 @@ mod tests {
         let store = store(&dir);
         let key = RootKey::from_seed([2; 32]);
 
-        store.save_next(&key).unwrap();
+        store.save_next(&key, &pass()).unwrap();
 
-        assert_eq!(store.load_next().unwrap().public(), key.public());
+        assert_eq!(
+            store.load_next(Some(&pass())).unwrap().public(),
+            key.public()
+        );
     }
 
     #[test]
@@ -1055,9 +1506,12 @@ mod tests {
         let store = store(&dir);
         let key = RootKey::generate().unwrap();
 
-        store.save_current(&key).unwrap();
+        store.save_current(&key, &pass()).unwrap();
 
-        assert_eq!(store.load_current().unwrap().public(), key.public());
+        assert_eq!(
+            store.load_current(Some(&pass())).unwrap().public(),
+            key.public()
+        );
     }
 
     #[test]
@@ -1065,10 +1519,12 @@ mod tests {
         let dir = TempDir::new("store-only-current");
         let store = store(&dir);
 
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
 
         assert_eq!(names(&store), ["current.key"]);
-        let error = store.load_next().unwrap_err();
+        let error = store.load_next(Some(&pass())).unwrap_err();
         assert!(matches!(error, Error::RootKeyMissing { .. }), "{error}");
     }
 
@@ -1077,10 +1533,12 @@ mod tests {
         let dir = TempDir::new("store-only-next");
         let store = store(&dir);
 
-        store.save_next(&RootKey::from_seed([2; 32])).unwrap();
+        store
+            .save_next(&RootKey::from_seed([2; 32]), &pass())
+            .unwrap();
 
         assert_eq!(names(&store), ["next.key"]);
-        let error = store.load_current().unwrap_err();
+        let error = store.load_current(Some(&pass())).unwrap_err();
         assert!(matches!(error, Error::RootKeyMissing { .. }), "{error}");
     }
 
@@ -1091,12 +1549,18 @@ mod tests {
         let current = RootKey::from_seed([1; 32]);
         let next = RootKey::from_seed([2; 32]);
 
-        store.save_current(&current).unwrap();
-        store.save_next(&next).unwrap();
+        store.save_current(&current, &pass()).unwrap();
+        store.save_next(&next, &pass()).unwrap();
 
         assert_eq!(names(&store), ["current.key", "next.key"]);
-        assert_eq!(store.load_current().unwrap().public(), current.public());
-        assert_eq!(store.load_next().unwrap().public(), next.public());
+        assert_eq!(
+            store.load_current(Some(&pass())).unwrap().public(),
+            current.public()
+        );
+        assert_eq!(
+            store.load_next(Some(&pass())).unwrap().public(),
+            next.public()
+        );
     }
 
     #[test]
@@ -1104,11 +1568,11 @@ mod tests {
         let dir = TempDir::new("store-twice-current");
         let store = store(&dir);
         let first = RootKey::from_seed([1; 32]);
-        store.save_current(&first).unwrap();
+        store.save_current(&first, &pass()).unwrap();
         let before = read(store.dir.join("current.key")).unwrap();
 
         let error = store
-            .save_current(&RootKey::from_seed([3; 32]))
+            .save_current(&RootKey::from_seed([3; 32]), &pass())
             .unwrap_err();
 
         assert!(
@@ -1116,7 +1580,10 @@ mod tests {
             "{error}"
         );
         assert_eq!(read(store.dir.join("current.key")).unwrap(), before);
-        assert_eq!(store.load_current().unwrap().public(), first.public());
+        assert_eq!(
+            store.load_current(Some(&pass())).unwrap().public(),
+            first.public()
+        );
         assert_eq!(names(&store), ["current.key"]);
     }
 
@@ -1125,15 +1592,20 @@ mod tests {
         let dir = TempDir::new("store-twice-next");
         let store = store(&dir);
         let first = RootKey::from_seed([2; 32]);
-        store.save_next(&first).unwrap();
+        store.save_next(&first, &pass()).unwrap();
 
-        let error = store.save_next(&RootKey::from_seed([3; 32])).unwrap_err();
+        let error = store
+            .save_next(&RootKey::from_seed([3; 32]), &pass())
+            .unwrap_err();
 
         assert!(
             matches!(&error, Error::RootKeyExists { path } if *path == store.dir.join("next.key")),
             "{error}"
         );
-        assert_eq!(store.load_next().unwrap().public(), first.public());
+        assert_eq!(
+            store.load_next(Some(&pass())).unwrap().public(),
+            first.public()
+        );
         assert_eq!(names(&store), ["next.key"]);
     }
 
@@ -1142,8 +1614,12 @@ mod tests {
         let dir = TempDir::new("store-tmp");
         let store = store(&dir);
 
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
-        store.save_next(&RootKey::from_seed([2; 32])).unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
+        store
+            .save_next(&RootKey::from_seed([2; 32]), &pass())
+            .unwrap();
 
         assert_eq!(names(&store), ["current.key", "next.key"]);
     }
@@ -1153,7 +1629,7 @@ mod tests {
         let dir = TempDir::new("store-missing");
         let store = store(&dir);
 
-        let error = store.load_current().unwrap_err();
+        let error = store.load_current(Some(&pass())).unwrap_err();
 
         assert!(
             matches!(&error, Error::RootKeyMissing { path } if *path == store.dir.join("current.key")),
@@ -1162,28 +1638,48 @@ mod tests {
     }
 
     #[test]
-    fn the_key_file_is_the_34_secret_bytes_of_the_key() {
+    fn a_saved_key_file_is_encrypted() {
         let dir = TempDir::new("store-layout");
         let store = store(&dir);
 
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
+
+        let bytes = read(store.dir.join("current.key")).unwrap();
+        assert_eq!(bytes.len(), 134);
+        assert_eq!(bytes[0], 0x02);
+        assert!(!bytes.windows(8).any(|window| window == [1; 8]));
+    }
+
+    #[test]
+    fn a_plain_key_file_of_an_older_store_still_loads() {
+        let dir = TempDir::new("store-plain");
+        let store = store(&dir);
+        let key = RootKey::from_seed([1; 32]);
+        plain(&store, "current.key", &key);
 
         let mut expected = vec![0x01, 0x01];
         expected.extend_from_slice(&[1; 32]);
         assert_eq!(read(store.dir.join("current.key")).unwrap(), expected);
+        assert_eq!(store.load_current(None).unwrap().public(), key.public());
+        assert_eq!(
+            store.load_current(Some(&pass())).unwrap().public(),
+            key.public()
+        );
     }
 
     fn broken(name: &str, change: impl FnOnce(&mut Vec<u8>)) -> Error {
         let dir = TempDir::new(name);
         let store = store(&dir);
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        plain(&store, "current.key", &RootKey::from_seed([1; 32]));
         let path = store.dir.join("current.key");
         let mut bytes = read(&path).unwrap();
         change(&mut bytes);
         std::fs::remove_file(&path).unwrap();
         write(&path, &bytes).unwrap();
 
-        let error = store.load_current().unwrap_err();
+        let error = store.load_current(None).unwrap_err();
 
         assert!(
             matches!(&error, Error::InvalidRootSecret { path: reported, .. } if *reported == path),
@@ -1211,10 +1707,10 @@ mod tests {
 
     #[test]
     fn a_key_file_with_an_unknown_format_is_rejected() {
-        let error = broken("store-format", |bytes| bytes[0] = 0x02);
+        let error = broken("store-format", |bytes| bytes[0] = 0x03);
 
         assert!(
-            report(&error).contains("unknown root secret format 0x02"),
+            report(&error).contains("unknown root secret format 0x03"),
             "{}",
             report(&error)
         );
@@ -1252,7 +1748,7 @@ mod tests {
         let store = store(&dir);
         std::fs::create_dir_all(store.dir.join("current.key")).unwrap();
 
-        let error = store.load_current().unwrap_err();
+        let error = store.load_current(Some(&pass())).unwrap_err();
 
         assert!(matches!(error, Error::ReadFile { .. }), "{error}");
     }
@@ -1262,10 +1758,10 @@ mod tests {
         let dir = TempDir::new("store-blocked");
         let blocker = dir.file("blocker");
         write(&blocker, b"file").unwrap();
-        let store = RootStore::new(&blocker.join("root"));
+        let store = RootStore::cheap(&blocker.join("root"));
 
         let error = store
-            .save_current(&RootKey::from_seed([1; 32]))
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
             .unwrap_err();
 
         assert!(matches!(error, Error::WriteFile { .. }), "{error}");
@@ -1278,7 +1774,7 @@ mod tests {
         write(&store.dir, b"file").unwrap();
 
         let error = store
-            .save_current(&RootKey::from_seed([1; 32]))
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
             .unwrap_err();
 
         assert!(
@@ -1295,8 +1791,12 @@ mod tests {
 
         let dir = TempDir::new("store-modes");
         let store = store(&dir);
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
-        store.save_next(&RootKey::from_seed([2; 32])).unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
+        store
+            .save_next(&RootKey::from_seed([2; 32]), &pass())
+            .unwrap();
 
         let mode = |name: &str| {
             std::fs::metadata(store.dir.join(name))
@@ -1315,7 +1815,9 @@ mod tests {
     fn debug_output_shows_the_directory_and_no_secret() {
         let dir = TempDir::new("store-debug");
         let store = store(&dir);
-        store.save_current(&RootKey::from_seed([1; 32])).unwrap();
+        store
+            .save_current(&RootKey::from_seed([1; 32]), &pass())
+            .unwrap();
 
         let text = format!("{store:?}");
 

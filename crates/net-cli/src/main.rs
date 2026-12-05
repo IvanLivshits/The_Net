@@ -1,6 +1,7 @@
 mod cli;
 mod input;
 mod output;
+mod passphrase;
 
 use std::{
     io::{IsTerminal, stdin},
@@ -15,14 +16,17 @@ use net_core::{
     RootStore,
 };
 use tracing_subscriber::{EnvFilter, fmt};
+use zeroize::Zeroizing;
 
 use crate::{
     cli::{Cli, Cmd, RootCmd, default_key_file, default_root_dir, export_slot},
     input::read_backups,
     output::{
         current_route_text, dial_hint, event_line, export_warning, identity_exists, import_notice,
-        import_prompt, init_notice, input_refusal, ping_line, root_refusal, status_text,
+        import_prompt, init_notice, input_refusal, passphrase_refusal, ping_line, root_refusal,
+        status_text,
     },
+    passphrase::{PassphraseError, choose, unlock},
 };
 
 #[tokio::main]
@@ -74,15 +78,18 @@ fn load_identity(key_file: Option<PathBuf>) -> Result<Identity> {
 async fn root_init(root_dir: Option<PathBuf>) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
     let store = RootStore::new(&dir);
+    let target = dir.clone();
 
-    match tokio::task::spawn_blocking(move || store.init()).await? {
-        Ok(id) => {
-            println!("{id}");
-            eprintln!("{}", init_notice(&dir));
-            Ok(())
-        }
-        Err(error) => Err(refuse(error)),
-    }
+    let id = tokio::task::spawn_blocking(move || init(&store, &target)).await??;
+    println!("{id}");
+    eprintln!("{}", init_notice(&dir));
+    Ok(())
+}
+
+fn init(store: &RootStore, dir: &Path) -> Result<PersonId> {
+    vacant(store, dir)?;
+    let passphrase = choose().map_err(ask_failed)?;
+    store.init(&passphrase).map_err(refuse)
 }
 
 async fn root_show(root_dir: Option<PathBuf>) -> Result<()> {
@@ -102,13 +109,19 @@ async fn root_export(root_dir: Option<PathBuf>, slot: RootSlot) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
     let store = RootStore::new(&dir);
 
-    match tokio::task::spawn_blocking(move || store.export(slot)).await? {
-        Ok(text) => {
-            eprintln!("{}", export_warning(slot));
-            println!("{}", text.as_str());
-            Ok(())
+    let text = tokio::task::spawn_blocking(move || export(&store, slot)).await??;
+    eprintln!("{}", export_warning(slot));
+    println!("{}", text.as_str());
+    Ok(())
+}
+
+fn export(store: &RootStore, slot: RootSlot) -> Result<Zeroizing<String>> {
+    match store.export(slot, None) {
+        Err(Error::PassphraseRequired) => {
+            let passphrase = unlock().map_err(ask_failed)?;
+            store.export(slot, Some(&passphrase)).map_err(refuse)
         }
-        Err(error) => Err(refuse(error)),
+        other => other.map_err(refuse),
     }
 }
 
@@ -125,11 +138,7 @@ async fn root_import(root_dir: Option<PathBuf>, expect: Option<PersonId>) -> Res
 }
 
 fn import(store: &RootStore, dir: &Path, expect: Option<&PersonId>) -> Result<PersonId> {
-    match store.status() {
-        Err(Error::NoRoot { .. }) => {}
-        Ok(_) => bail!(identity_exists(dir)),
-        Err(error) => return Err(refuse(error)),
-    }
+    vacant(store, dir)?;
 
     let input = stdin();
     let terminal = input.is_terminal();
@@ -139,10 +148,23 @@ fn import(store: &RootStore, dir: &Path, expect: Option<&PersonId>) -> Result<Pe
         }
     })
     .map_err(|error| anyhow!(input_refusal(&error)))?;
+    let passphrase = choose().map_err(ask_failed)?;
 
     store
-        .import(backups.current(), backups.next(), expect)
+        .import(backups.current(), backups.next(), expect, &passphrase)
         .map_err(refuse)
+}
+
+fn vacant(store: &RootStore, dir: &Path) -> Result<()> {
+    match store.status() {
+        Err(Error::NoRoot { .. }) => Ok(()),
+        Ok(_) => bail!(identity_exists(dir)),
+        Err(error) => Err(refuse(error)),
+    }
+}
+
+fn ask_failed(error: PassphraseError) -> anyhow::Error {
+    anyhow!(passphrase_refusal(&error))
 }
 
 fn refuse(error: Error) -> anyhow::Error {

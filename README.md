@@ -45,6 +45,8 @@ Create the identity of a person: two root keys and the id of the person.
 net root init
 ```
 
+The command asks for a new passphrase two times and does not show it. The passphrase must have at least 10 characters. It encrypts the two root keys on disk.
+
 The command prints the id of the person. It starts with `tnp_`. The keys are stored in the root directory. The next key is the recovery key, so keep a copy of it off this device. A second run changes nothing and fails.
 
 Show the stored identity and check that the keys on disk belong to it.
@@ -53,7 +55,7 @@ Show the stored identity and check that the keys on disk belong to it.
 net root show
 ```
 
-The `person` line is the id that you give to other people. The `root key` line is for a check by eye only. Do not send it in place of the id.
+The command needs no passphrase. The `person` line is the id that you give to other people. The `root key` line is for a check by eye only. Do not send it in place of the id. The `encrypted` line tells if a passphrase protects the key files.
 
 Print the backup string of a root key, to keep a copy off this device.
 
@@ -62,7 +64,7 @@ net root export --current
 net root export --next
 ```
 
-The string starts with `tnk_`. It is the secret key in plain text: anyone who has it controls your identity. Only the string goes to standard output, so you can send it to a file. The command exports only a key that belongs to the stored identity.
+The command asks for the passphrase. The string starts with `tnk_`. It is the secret key in plain text, without the passphrase: anyone who has it controls your identity. Only the string goes to standard output. The command exports only a key that belongs to the stored identity.
 
 Restore the identity on another device from the two backup strings.
 
@@ -71,7 +73,21 @@ net root import
 net root import --expect <PERSON_ID>
 ```
 
-The command reads two lines from standard input: the current key, then the next key. The strings are never command-line arguments. In a terminal the lines that you type are visible, so a pipe is safer. With `--expect`, the command fails if the keys belong to another person. The root directory must be empty. The command prints the id of the person.
+The command reads two lines from standard input: the current key, then the next key. The strings are never command-line arguments. In a terminal the lines that you type are visible, so a pipe is safer.
+
+With `--expect`, the command fails if the keys belong to another person. The root directory must be empty. The command asks for a new passphrase two times, on the terminal, so a pipe still works. It prints the id of the person.
+
+A script can give the passphrase in the environment variable `NET_ROOT_PASSPHRASE`. The command then does not ask. Other processes of the same user can read the environment, so use the variable only for tests and scripts.
+
+A root directory that an older version made holds plain keys, and `net root show` prints `encrypted: no` for it. To encrypt the keys, import them into a new directory and then replace the old one. `net root export` prints plain secrets, so send them through a pipe and not into a file.
+
+```
+{ net root export --current; net root export --next; } | net --root-dir ~/.thenet/root-new root import
+net --root-dir ~/.thenet/root-new root show
+rm -r ~/.thenet/root && mv ~/.thenet/root-new ~/.thenet/root
+```
+
+Before the last command, check that `show` prints the same person and `encrypted: yes`.
 
 ### Global flags
 

@@ -217,6 +217,25 @@ pub enum Error {
         found: PersonId,
     },
 
+    /// A new passphrase is too short to protect a root key.
+    #[error("the passphrase must have at least {min} characters")]
+    WeakPassphrase {
+        /// The smallest number of characters that is accepted.
+        min: usize,
+    },
+
+    /// The passphrase does not open the encrypted root key, or the key file was changed.
+    #[error("the passphrase does not open the root key")]
+    WrongPassphrase,
+
+    /// The root key is encrypted and no passphrase was given.
+    #[error("the root key is encrypted and needs a passphrase")]
+    PassphraseRequired,
+
+    /// The bytes of an encrypted root key are damaged or ask for a cost that is not accepted.
+    #[error("the encrypted root key is not valid: {0}")]
+    InvalidEncryptedRoot(&'static str),
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,
