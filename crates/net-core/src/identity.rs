@@ -1,14 +1,10 @@
-use std::{
-    fmt,
-    fs::{create_dir_all, read},
-    io,
-    path::Path as FsPath,
-};
+use std::{fmt, fs::read, path::Path as FsPath};
 
 use iroh::SecretKey;
 
 use crate::{
     error::{Error, Result},
+    fs::create,
     id::NodeId,
 };
 
@@ -61,30 +57,6 @@ impl fmt::Debug for Identity {
     }
 }
 
-fn create(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        create_dir_all(dir)?;
-    }
-    write_private(path, bytes)
-}
-
-#[cfg(unix)]
-fn write_private(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
-    use std::{io::Write, os::unix::fs::OpenOptionsExt};
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?;
-
-    f.write_all(bytes)
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &FsPath, bytes: &[u8]) -> io::Result<()> {
-    std::fs::write(path, bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -92,7 +64,7 @@ mod tests {
         path::PathBuf,
     };
 
-    use super::{Identity, write_private};
+    use super::Identity;
     use crate::error::Error;
 
     struct TempDir(PathBuf);
@@ -170,41 +142,6 @@ mod tests {
 
         assert!(matches!(error, Error::KeyLength { .. }), "{error}");
         assert!(error.to_string().contains("is not a 32-byte key"));
-    }
-
-    #[test]
-    fn write_private_stores_the_given_bytes() {
-        let dir = TempDir::new("write");
-        let path = dir.file("node.key");
-
-        write_private(&path, &[9u8; 32]).unwrap();
-
-        assert_eq!(read(&path).unwrap(), [9u8; 32]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn write_private_limits_access_to_the_owner() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = TempDir::new("mode");
-        let path = dir.file("node.key");
-
-        write_private(&path, &[9u8; 32]).unwrap();
-
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn write_private_refuses_to_overwrite_an_existing_file() {
-        let dir = TempDir::new("overwrite");
-        let path = dir.file("node.key");
-        write(&path, [1u8; 32]).unwrap();
-
-        assert!(write_private(&path, &[2u8; 32]).is_err());
-        assert_eq!(read(&path).unwrap(), [1u8; 32]);
     }
 
     #[test]
