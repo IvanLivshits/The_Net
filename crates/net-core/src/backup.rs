@@ -1,0 +1,494 @@
+use std::fmt;
+
+use data_encoding::BASE32_NOPAD_NOCASE;
+use zeroize::Zeroizing;
+
+use crate::{
+    domain::{BACKUP, hash},
+    error::{Error, Result},
+    root::RootKey,
+};
+
+const VERSION: u8 = 0x01;
+const CURRENT_ID: u8 = 0x01;
+const NEXT_ID: u8 = 0x02;
+const PREFIX: &str = "tnk_";
+const LENGTH: usize = 40;
+const CHECKSUM_LENGTH: usize = 4;
+const ENCODED_LENGTH: usize = 64;
+const GROUP: usize = 4;
+
+/// Which of the two root keys of a person a key is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RootSlot {
+    /// The key that signs for the person now.
+    Current,
+    /// The key that replaces the current one at the next rotation.
+    Next,
+}
+
+impl RootSlot {
+    fn id(self) -> u8 {
+        match self {
+            Self::Current => CURRENT_ID,
+            Self::Next => NEXT_ID,
+        }
+    }
+
+    fn from_id(id: u8) -> Option<Self> {
+        match id {
+            CURRENT_ID => Some(Self::Current),
+            NEXT_ID => Some(Self::Next),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for RootSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Current => "current",
+            Self::Next => "next",
+        })
+    }
+}
+
+impl RootKey {
+    /// Writes this key as a backup string that a person can copy. The string is a plain secret.
+    pub fn to_backup(&self, slot: RootSlot) -> Zeroizing<String> {
+        let mut body = Zeroizing::new(Vec::with_capacity(LENGTH));
+        body.push(VERSION);
+        body.push(slot.id());
+        body.extend_from_slice(&self.to_secret_bytes());
+        encode(body)
+    }
+
+    /// Reads a key from a backup string. The string must be a backup of the `slot` key.
+    ///
+    /// Case, `-` and ASCII white space are ignored. Every version of the format computes the
+    /// last 4 bytes in the same way, with the tag `thenet/backup/v1`. A new version that
+    /// changes the checksum also changes the prefix.
+    pub fn from_backup(text: &str, slot: RootSlot) -> Result<Self> {
+        let mut cleaned = Zeroizing::new(String::with_capacity(text.len()));
+        cleaned.extend(
+            text.chars()
+                .filter(|c| *c != '-' && !c.is_ascii_whitespace()),
+        );
+
+        let (prefix, encoded) = cleaned
+            .split_at_checked(PREFIX.len())
+            .ok_or(Error::InvalidBackup)?;
+        if !prefix.eq_ignore_ascii_case(PREFIX) || encoded.len() != ENCODED_LENGTH {
+            return Err(Error::InvalidBackup);
+        }
+
+        let mut bytes = Zeroizing::new([0u8; LENGTH]);
+        if BASE32_NOPAD_NOCASE.decode_len(encoded.len()) != Ok(LENGTH) {
+            return Err(Error::InvalidBackup);
+        }
+        BASE32_NOPAD_NOCASE
+            .decode_mut(encoded.as_bytes(), bytes.as_mut_slice())
+            .map_err(|_| Error::InvalidBackup)?;
+
+        let (body, found) = bytes.split_at(LENGTH - CHECKSUM_LENGTH);
+        if checksum(body) != found {
+            return Err(Error::BackupChecksum);
+        }
+
+        let [version, slot_id, secret @ ..] = body else {
+            return Err(Error::InvalidBackup);
+        };
+        if *version != VERSION {
+            return Err(Error::InvalidBackup);
+        }
+        let found = RootSlot::from_id(*slot_id).ok_or(Error::InvalidBackup)?;
+        if found != slot {
+            return Err(Error::WrongRootSlot {
+                expected: slot,
+                found,
+            });
+        }
+
+        Self::from_secret_bytes(secret)
+    }
+}
+
+fn encode(mut bytes: Zeroizing<Vec<u8>>) -> Zeroizing<String> {
+    let checksum = checksum(&bytes);
+    bytes.extend_from_slice(&checksum);
+
+    let mut encoded = Zeroizing::new(vec![0u8; BASE32_NOPAD_NOCASE.encode_len(bytes.len())]);
+    BASE32_NOPAD_NOCASE.encode_mut(&bytes, &mut encoded);
+    encoded.make_ascii_lowercase();
+
+    let mut text = Zeroizing::new(String::with_capacity(
+        PREFIX.len() + encoded.len() + encoded.len() / GROUP,
+    ));
+    text.push_str(PREFIX);
+    for (index, group) in encoded.chunks(GROUP).enumerate() {
+        if index > 0 {
+            text.push('-');
+        }
+        text.extend(group.iter().map(|byte| char::from(*byte)));
+    }
+    text
+}
+
+fn checksum(body: &[u8]) -> [u8; CHECKSUM_LENGTH] {
+    let digest = hash(BACKUP, body);
+    [digest[0], digest[1], digest[2], digest[3]]
+}
+
+#[cfg(test)]
+mod tests {
+    use zeroize::Zeroizing;
+
+    use super::{RootSlot, checksum, encode};
+    use crate::{
+        domain::{BACKUP, hash},
+        error::{Error, report},
+        person::InceptionRecord,
+        root::RootKey,
+    };
+
+    const GOLDEN: &str =
+        "tnk_aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeaq-caib-aeid-3i7g";
+    const GOLDEN_NEXT: &str =
+        "tnk_aeba-caih-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4dq-obyh-a4kg-uoec";
+    const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz234567";
+
+    fn key(seed: u8) -> RootKey {
+        RootKey::from_seed([seed; 32])
+    }
+
+    fn golden() -> String {
+        key(1).to_backup(RootSlot::Current).to_string()
+    }
+
+    fn with_body(change: impl FnOnce(&mut Vec<u8>)) -> String {
+        let mut body = vec![0x01, 0x01];
+        body.extend_from_slice(&key(1).to_secret_bytes());
+        change(&mut body);
+        encode(Zeroizing::new(body)).to_string()
+    }
+
+    fn import(text: &str, slot: RootSlot) -> Error {
+        RootKey::from_backup(text, slot).err().unwrap()
+    }
+
+    #[test]
+    fn the_backup_of_a_fixed_key_never_changes() {
+        assert_eq!(golden(), GOLDEN);
+    }
+
+    #[test]
+    fn the_backup_of_a_fixed_next_key_never_changes() {
+        let key = key(7);
+
+        assert_eq!(*key.to_backup(RootSlot::Next), GOLDEN_NEXT);
+        assert_eq!(
+            RootKey::from_backup(GOLDEN_NEXT, RootSlot::Next)
+                .unwrap()
+                .public(),
+            key.public()
+        );
+    }
+
+    #[test]
+    fn a_backup_is_the_prefix_and_16_groups_of_4_lowercase_base32_characters() {
+        let text = golden();
+        let groups: Vec<&str> = text.strip_prefix("tnk_").unwrap().split('-').collect();
+
+        assert_eq!(text.len(), 4 + 64 + 15);
+        assert_eq!(groups.len(), 16);
+        for group in groups {
+            assert_eq!(group.len(), 4, "{group}");
+            assert!(group.chars().all(|c| ALPHABET.contains(c)), "{group}");
+        }
+    }
+
+    #[test]
+    fn the_checksum_is_the_first_4_bytes_of_the_tagged_hash() {
+        let body = [7u8; 36];
+
+        assert_eq!(checksum(&body), hash(BACKUP, &body)[..4]);
+    }
+
+    #[test]
+    fn current_and_next_backups_of_one_key_differ() {
+        let key = key(1);
+
+        assert_ne!(
+            *key.to_backup(RootSlot::Current),
+            *key.to_backup(RootSlot::Next)
+        );
+    }
+
+    #[test]
+    fn imported_keys_give_the_same_person_id() {
+        let current = RootKey::generate().unwrap();
+        let next = RootKey::generate().unwrap();
+        let original = InceptionRecord::new(&current.public(), &next.public());
+
+        let current =
+            RootKey::from_backup(&current.to_backup(RootSlot::Current), RootSlot::Current).unwrap();
+        let next = RootKey::from_backup(&next.to_backup(RootSlot::Next), RootSlot::Next).unwrap();
+        let imported = InceptionRecord::new(&current.public(), &next.public());
+
+        assert_eq!(imported.person_id(), original.person_id());
+        assert_eq!(imported, original);
+    }
+
+    #[test]
+    fn the_golden_string_imports_the_fixed_key() {
+        let imported = RootKey::from_backup(GOLDEN, RootSlot::Current).unwrap();
+
+        assert_eq!(imported.public(), key(1).public());
+    }
+
+    #[test]
+    fn any_changed_character_is_a_checksum_error() {
+        let text = golden();
+        let start = "tnk_".len();
+
+        let mut checked = 0;
+        for (index, original) in text.char_indices().skip(start) {
+            if original == '-' {
+                continue;
+            }
+            for replacement in ALPHABET.chars().filter(|c| *c != original) {
+                let mut changed = text.clone();
+                changed.replace_range(index..index + 1, &replacement.to_string());
+
+                let error = import(&changed, RootSlot::Current);
+
+                assert!(
+                    matches!(error, Error::BackupChecksum),
+                    "position {index}: {error}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 64 * 31);
+    }
+
+    #[test]
+    fn a_typo_is_a_checksum_error() {
+        let text = golden();
+        let first = text.as_bytes()[4];
+        let other = if first == b'a' { "b" } else { "a" };
+        let changed = format!("tnk_{other}{}", &text[5..]);
+
+        let error = import(&changed, RootSlot::Current);
+
+        assert!(matches!(error, Error::BackupChecksum), "{error}");
+    }
+
+    #[test]
+    fn a_current_backup_is_not_imported_as_the_next_key() {
+        let text = key(1).to_backup(RootSlot::Current);
+
+        let error = import(&text, RootSlot::Next);
+
+        assert!(
+            matches!(
+                error,
+                Error::WrongRootSlot {
+                    expected: RootSlot::Next,
+                    found: RootSlot::Current
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "this is a backup of the current root key, not of the next one"
+        );
+    }
+
+    #[test]
+    fn a_next_backup_is_not_imported_as_the_current_key() {
+        let text = key(1).to_backup(RootSlot::Next);
+
+        let error = import(&text, RootSlot::Current);
+
+        assert!(
+            matches!(
+                error,
+                Error::WrongRootSlot {
+                    expected: RootSlot::Current,
+                    found: RootSlot::Next
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_next_backup_imports_as_the_next_key() {
+        let text = key(2).to_backup(RootSlot::Next);
+
+        let imported = RootKey::from_backup(&text, RootSlot::Next).unwrap();
+
+        assert_eq!(imported.public(), key(2).public());
+    }
+
+    #[test]
+    fn upper_case_is_accepted() {
+        let imported = RootKey::from_backup(&golden().to_uppercase(), RootSlot::Current).unwrap();
+
+        assert_eq!(imported.public(), key(1).public());
+    }
+
+    #[test]
+    fn a_backup_without_dashes_is_accepted() {
+        let imported = RootKey::from_backup(&golden().replace('-', ""), RootSlot::Current).unwrap();
+
+        assert_eq!(imported.public(), key(1).public());
+    }
+
+    #[test]
+    fn spaces_and_line_breaks_are_ignored() {
+        let spread = format!(
+            "  \t{}\r\n",
+            golden().replace('-', " \n").replace('_', "_ ")
+        );
+
+        let imported = RootKey::from_backup(&spread, RootSlot::Current).unwrap();
+
+        assert_eq!(imported.public(), key(1).public());
+    }
+
+    #[test]
+    fn white_space_that_is_not_ascii_is_rejected() {
+        let text = golden().replacen('-', "\u{a0}", 1);
+
+        let error = import(&text, RootSlot::Current);
+
+        assert!(matches!(error, Error::InvalidBackup), "{error}");
+    }
+
+    #[test]
+    fn a_backup_without_the_prefix_is_rejected() {
+        let text = golden();
+
+        for wrong in [
+            text[4..].to_string(),
+            format!("tnp_{}", &text[4..]),
+            format!("tnk{}", &text[4..]),
+            String::new(),
+            "tn".to_string(),
+            "é".to_string(),
+        ] {
+            let error = import(&wrong, RootSlot::Current);
+
+            assert!(matches!(error, Error::InvalidBackup), "{wrong:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_backup_of_63_or_65_characters_is_rejected() {
+        let text = golden();
+
+        for wrong in [text[..text.len() - 1].to_string(), format!("{text}a")] {
+            let error = import(&wrong, RootSlot::Current);
+
+            assert!(matches!(error, Error::InvalidBackup), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_character_outside_base32_is_rejected() {
+        let text = golden();
+
+        for bad in ["1", "8", "0", "=", "!", "é"] {
+            let wrong = format!("{}{bad}{}", &text[..4], &text[5..]);
+
+            let error = import(&wrong, RootSlot::Current);
+
+            assert!(matches!(error, Error::InvalidBackup), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_version_is_rejected() {
+        let text = with_body(|body| body[0] = 0x02);
+
+        let error = import(&text, RootSlot::Current);
+
+        assert!(matches!(error, Error::InvalidBackup), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_slot_byte_is_rejected() {
+        for id in [0x00, 0x03] {
+            let text = with_body(|body| body[1] = id);
+
+            let error = import(&text, RootSlot::Current);
+
+            assert!(matches!(error, Error::InvalidBackup), "{id}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_secret_format_inside_a_valid_backup_is_reported_as_such() {
+        let text = with_body(|body| body[2] = 0x02);
+
+        let error = import(&text, RootSlot::Current);
+
+        assert!(
+            matches!(error, Error::UnknownRootSecretFormat(0x02)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_algorithm_inside_a_valid_backup_is_reported_as_such() {
+        let text = with_body(|body| body[3] = 0x02);
+
+        let error = import(&text, RootSlot::Current);
+
+        assert!(
+            matches!(error, Error::UnknownRootAlgorithm(0x02)),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_slot_names_are_current_and_next() {
+        assert_eq!(RootSlot::Current.to_string(), "current");
+        assert_eq!(RootSlot::Next.to_string(), "next");
+    }
+
+    #[test]
+    fn no_error_shows_a_part_of_the_input() {
+        let text = golden();
+        let typo = format!(
+            "tnk_{}{}",
+            if text.as_bytes()[4] == b'a' { "b" } else { "a" },
+            &text[5..]
+        );
+        let cases = [
+            (typo, RootSlot::Current),
+            (text.clone(), RootSlot::Next),
+            (format!("{text}a"), RootSlot::Current),
+            (text[4..].to_string(), RootSlot::Current),
+            (with_body(|body| body[0] = 0x02), RootSlot::Current),
+            (with_body(|body| body[1] = 0x03), RootSlot::Current),
+            (with_body(|body| body[2] = 0x02), RootSlot::Current),
+            (with_body(|body| body[3] = 0x02), RootSlot::Current),
+        ];
+
+        for (input, slot) in cases {
+            let error = import(&input, slot);
+            let shown = format!("{error} {error:?} {}", report(&error));
+
+            let encoded = input.replace("tnk_", "").replace('-', "");
+            for start in 0..encoded.len() - 3 {
+                let part = &encoded[start..start + 4];
+                assert!(!shown.contains(part), "{shown} shows {part}");
+            }
+        }
+    }
+}

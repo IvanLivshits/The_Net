@@ -19,7 +19,7 @@ ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
 iroh = "1.5.0"
 n0-future = "0.3.2"
-sha2 = { version = "0.11.3", default-features = false }
+sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
