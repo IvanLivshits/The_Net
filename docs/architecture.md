@@ -52,7 +52,7 @@ Configuration and identity:
 
 Failures are returned as `Error`.
 
-The root key of a person (signatures and backup strings are not used by the CLI yet):
+The root key of a person (signatures and the import of a backup string are not used by the CLI yet):
 
 - `RootKey` is the secret root key. It has no link to `Node` or `Identity` and never goes into iroh. Today it is an Ed25519 key.
 - `RootPublicKey` verifies a `RootSignature` for a context string and a payload. Its canonical bytes are the algorithm id followed by the key.
@@ -60,6 +60,7 @@ The root key of a person (signatures and backup strings are not used by the CLI 
 - `RootStore` keeps the identity of a person in three files of one directory: `current.key`, `next.key` and `inception.record`. The caller names the directory. A stored file is never replaced. The files are not encrypted yet.
 - `RootStore::init` creates a new person. It writes the record last, so a directory with a record is complete. A directory with a key and no record is unfinished: `init` refuses it and changes nothing. `net root init` calls it.
 - `RootStore::status` reads the stored identity and returns a `RootStatus`: the id of the person, the current root public key, and if the next key is on the device. It fails if a key on disk is not the key that the record names. The next key may be absent. `net root show` calls it.
+- `RootStore::export` returns the backup string of the current key or the next key. It runs the checks of `status` first, so it exports only a key that belongs to the stored identity. It fails if the next key is asked for and is not on the device. `net root export` calls it.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
 The id of a person:

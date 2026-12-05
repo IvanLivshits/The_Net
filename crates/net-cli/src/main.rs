@@ -9,15 +9,15 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    Discovery, Error, Events, Identity, Node, NodeConfig, NodeId, RelayAddr, RootStore,
+    Discovery, Error, Events, Identity, Node, NodeConfig, NodeId, RelayAddr, RootSlot, RootStore,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 
 use crate::{
-    cli::{Cli, Cmd, RootCmd, default_key_file, default_root_dir},
+    cli::{Cli, Cmd, RootCmd, default_key_file, default_root_dir, export_slot},
     output::{
-        current_route_text, dial_hint, event_line, init_notice, ping_line, root_refusal,
-        status_text,
+        current_route_text, dial_hint, event_line, export_warning, init_notice, ping_line,
+        root_refusal, status_text,
     },
 };
 
@@ -48,6 +48,9 @@ async fn main() -> Result<()> {
         }
         Cmd::Root { cmd: RootCmd::Init } => root_init(cli.root_dir).await,
         Cmd::Root { cmd: RootCmd::Show } => root_show(cli.root_dir).await,
+        Cmd::Root {
+            cmd: RootCmd::Export { next, .. },
+        } => root_export(cli.root_dir, export_slot(next)).await,
     }
 }
 
@@ -82,6 +85,20 @@ async fn root_show(root_dir: Option<PathBuf>) -> Result<()> {
     match tokio::task::spawn_blocking(move || store.status()).await? {
         Ok(status) => {
             println!("{}", status_text(&status, &dir));
+            Ok(())
+        }
+        Err(error) => Err(refuse(error)),
+    }
+}
+
+async fn root_export(root_dir: Option<PathBuf>, slot: RootSlot) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let store = RootStore::new(&dir);
+
+    match tokio::task::spawn_blocking(move || store.export(slot)).await? {
+        Ok(text) => {
+            eprintln!("{}", export_warning(slot));
+            println!("{}", text.as_str());
             Ok(())
         }
         Err(error) => Err(refuse(error)),

@@ -64,7 +64,7 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 ## Reliability and security
 
 - No `unwrap()` or `expect()` in `net-core` outside tests. A failure is returned as a `Result`. Clippy enforces this.
-- A secret key is never printed and never reaches logs, including debug logs and error messages.
+- A secret key is never printed and never reaches logs, including debug logs and error messages. The one exception is `net root export`: it prints a backup string to stdout, on request, and nowhere else (not in logs, errors or `Debug`).
 - Every wait for a reply from a peer has a timeout. Waiting for new connections or events may be unbounded.
 - Do not block the async runtime: no synchronous I/O or long computation inside `async` code without `spawn_blocking`.
 - Do not hold a lock across an `.await`.

@@ -1,6 +1,6 @@
 use std::{path::Path, time::Duration};
 
-use net_core::{Error, NetEvent, RootStatus, Route};
+use net_core::{Error, NetEvent, RootSlot, RootStatus, Route};
 
 pub fn init_notice(dir: &Path) -> String {
     format!(
@@ -43,8 +43,20 @@ pub fn root_refusal(error: &Error) -> Option<String> {
                 dir = dir.display(),
             ))
         }
+        Error::NextNotOnDevice { dir } => Some(format!(
+            "the next key is not on this device ({}). Nothing to export.",
+            dir.display()
+        )),
         _ => None,
     }
+}
+
+pub fn export_warning(slot: RootSlot) -> String {
+    format!(
+        "This is the secret {slot} root key in plain text.\n\
+         Anyone who has it controls your identity.\n\
+         Keep it off this device and do not send it in a chat or by email."
+    )
 }
 
 pub fn status_text(status: &RootStatus, dir: &Path) -> String {
@@ -142,11 +154,11 @@ pub fn ms(duration: Duration) -> f64 {
 mod tests {
     use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
-    use net_core::{Error, NetEvent, NodeId, Route};
+    use net_core::{Error, NetEvent, NodeId, RootSlot, Route};
 
     use super::{
-        current_route_text, dial_hint, event_line, init_notice, ms, ping_line, root_refusal,
-        route_text,
+        current_route_text, dial_hint, event_line, export_warning, init_notice, ms, ping_line,
+        root_refusal, route_text,
     };
 
     #[test]
@@ -221,6 +233,32 @@ mod tests {
         );
         assert!(!text.contains("remove"));
         assert!(!text.contains("delete"));
+    }
+
+    #[test]
+    fn a_next_key_that_is_not_on_the_device_has_nothing_to_export() {
+        let error = Error::NextNotOnDevice {
+            dir: PathBuf::from("/r/root"),
+        };
+
+        assert_eq!(
+            root_refusal(&error).unwrap(),
+            "the next key is not on this device (/r/root). Nothing to export."
+        );
+    }
+
+    #[test]
+    fn the_export_warning_names_the_exported_key() {
+        assert_eq!(
+            export_warning(RootSlot::Current),
+            "This is the secret current root key in plain text.\n\
+             Anyone who has it controls your identity.\n\
+             Keep it off this device and do not send it in a chat or by email."
+        );
+        assert!(
+            export_warning(RootSlot::Next)
+                .starts_with("This is the secret next root key in plain text.\n")
+        );
     }
 
     #[test]

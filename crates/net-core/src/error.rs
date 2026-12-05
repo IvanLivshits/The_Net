@@ -201,6 +201,13 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The next root key was asked for, but the store does not hold it.
+    #[error("the next root key is not stored in {}", .dir.display())]
+    NextNotOnDevice {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,

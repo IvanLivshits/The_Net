@@ -1,7 +1,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use clap::{Parser, Subcommand};
-use net_core::{NodeId, RelayAddr};
+use clap::{ArgGroup, Parser, Subcommand};
+use net_core::{NodeId, RelayAddr, RootSlot};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -71,6 +71,28 @@ pub enum RootCmd {
     Init,
     #[command(about = "Show the stored identity and check that its keys belong to it")]
     Show,
+    #[command(
+        about = "Print the backup string of a root key, to keep a copy off this device",
+        group(ArgGroup::new("slot").required(true).multiple(false))
+    )]
+    Export {
+        #[arg(long, group = "slot", help = "Export the current root key")]
+        current: bool,
+        #[arg(
+            long,
+            group = "slot",
+            help = "Export the next root key, the recovery key"
+        )]
+        next: bool,
+    },
+}
+
+pub fn export_slot(next: bool) -> RootSlot {
+    if next {
+        RootSlot::Next
+    } else {
+        RootSlot::Current
+    }
 }
 
 pub fn default_key_file() -> PathBuf {
@@ -96,8 +118,11 @@ mod tests {
     use std::path::Path;
 
     use clap::{Parser, error::ErrorKind};
+    use net_core::RootSlot;
 
-    use super::{Cli, Cmd, RootCmd, default_key_file, default_root_dir, home, home_from};
+    use super::{
+        Cli, Cmd, RootCmd, default_key_file, default_root_dir, export_slot, home, home_from,
+    };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
 
@@ -198,6 +223,38 @@ mod tests {
         let cli = Cli::try_parse_from(["net", "root", "show"]).unwrap();
 
         assert!(matches!(cli.cmd, Cmd::Root { cmd: RootCmd::Show }));
+    }
+
+    fn parse_export(flags: &[&str]) -> Result<RootSlot, clap::Error> {
+        let args = ["net", "root", "export"].iter().chain(flags);
+        let Cmd::Root {
+            cmd: RootCmd::Export { current, next },
+        } = Cli::try_parse_from(args)?.cmd
+        else {
+            panic!("expected root export");
+        };
+        assert_ne!(current, next);
+        Ok(export_slot(next))
+    }
+
+    #[test]
+    fn root_export_reads_the_slot_from_its_flag() {
+        assert_eq!(parse_export(&["--current"]).unwrap(), RootSlot::Current);
+        assert_eq!(parse_export(&["--next"]).unwrap(), RootSlot::Next);
+    }
+
+    #[test]
+    fn root_export_requires_a_slot() {
+        let error = parse_export(&[]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn root_export_takes_only_one_slot() {
+        let error = parse_export(&["--current", "--next"]).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
     }
 
     #[test]
