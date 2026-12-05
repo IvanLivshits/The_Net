@@ -1,6 +1,38 @@
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use net_core::{Error, NetEvent, Route};
+
+pub fn init_notice(dir: &Path) -> String {
+    format!(
+        "Root keys stored in {}\n\
+         The next key (next.key) is your recovery key.\n\
+         Anyone who has this directory controls your identity.\n\
+         Keep a copy of the next key off this device.",
+        dir.display()
+    )
+}
+
+pub fn init_refusal(error: &Error) -> Option<String> {
+    match error {
+        Error::RecordExists { path } => {
+            let dir = path.parent().unwrap_or(path);
+            Some(format!(
+                "an identity already exists in {}. Nothing was changed.",
+                dir.display()
+            ))
+        }
+        Error::IncompleteRoot { dir, present } => {
+            let file = present.file_name().unwrap_or(present.as_os_str());
+            Some(format!(
+                "{dir} holds an unfinished identity: {file} is present, inception.record is missing.\n\
+                 Nothing was changed. If an earlier `net root init` was interrupted, remove {dir} and run it again.",
+                dir = dir.display(),
+                file = Path::new(file).display(),
+            ))
+        }
+        _ => None,
+    }
+}
 
 pub fn event_line(event: &NetEvent) -> Option<String> {
     let line = match event {
@@ -72,11 +104,71 @@ pub fn ms(duration: Duration) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::SocketAddr, time::Duration};
+    use std::{net::SocketAddr, path::PathBuf, time::Duration};
 
     use net_core::{Error, NetEvent, NodeId, Route};
 
-    use super::{current_route_text, dial_hint, event_line, ms, ping_line, route_text};
+    use super::{
+        current_route_text, dial_hint, event_line, init_notice, init_refusal, ms, ping_line,
+        route_text,
+    };
+
+    #[test]
+    fn the_init_notice_names_the_directory_and_the_recovery_key() {
+        let text = init_notice(&PathBuf::from("/home/u/.thenet/root"));
+
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                "Root keys stored in /home/u/.thenet/root",
+                "The next key (next.key) is your recovery key.",
+                "Anyone who has this directory controls your identity.",
+                "Keep a copy of the next key off this device.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_complete_identity_is_reported_without_advice_to_remove_it() {
+        let error = Error::RecordExists {
+            path: PathBuf::from("/r/root/inception.record"),
+        };
+
+        let text = init_refusal(&error).unwrap();
+
+        assert_eq!(
+            text,
+            "an identity already exists in /r/root. Nothing was changed."
+        );
+        assert!(!text.contains("remove"));
+    }
+
+    #[test]
+    fn an_unfinished_identity_names_the_file_and_how_to_start_again() {
+        let error = Error::IncompleteRoot {
+            dir: PathBuf::from("/r/root"),
+            present: PathBuf::from("/r/root/next.key"),
+        };
+
+        let text = init_refusal(&error).unwrap();
+
+        assert_eq!(
+            text,
+            "/r/root holds an unfinished identity: next.key is present, inception.record is missing.\n\
+             Nothing was changed. If an earlier `net root init` was interrupted, remove /r/root and run it again."
+        );
+    }
+
+    #[test]
+    fn other_errors_of_init_have_no_special_text() {
+        assert_eq!(init_refusal(&Error::EchoMismatch), None);
+        assert_eq!(
+            init_refusal(&Error::RootKeyExists {
+                path: PathBuf::from("/r/root/next.key")
+            }),
+            None
+        );
+    }
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
 

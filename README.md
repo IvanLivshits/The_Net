@@ -39,11 +39,20 @@ net dial <KEY> [--count N]
 
 `--count` is the number of pings. The default is 30.
 
+Create the identity of a person: two root keys and the id of the person.
+
+```
+net root init
+```
+
+The command prints the id of the person. It starts with `tnp_`. The keys are stored in the root directory. The next key is the recovery key, so keep a copy of it off this device. A second run changes nothing and fails.
+
 ### Global flags
 
 | Flag | Environment variable | Meaning |
 |---|---|---|
 | `--key-file <KEY_FILE>` | `NET_KEY_FILE` | Where the secret key of this node is stored. Default: `~/.thenet/node.key` |
+| `--root-dir <ROOT_DIR>` | `NET_ROOT_DIR` | Where the root keys of the person are stored. Default: `~/.thenet/root` |
 | `--relay <RELAY>` | `NET_RELAY` | The URL of a relay to use instead of the default ones |
 | `--port <PORT>` | | The UDP port to bind. A free one is picked when not set |
 

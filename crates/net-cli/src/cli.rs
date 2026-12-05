@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 use clap::{Parser, Subcommand};
 use net_core::{NodeId, RelayAddr};
@@ -17,6 +17,14 @@ pub struct Cli {
         help = "File with the secret key of this node [default: ~/.thenet/node.key]"
     )]
     pub key_file: Option<PathBuf>,
+
+    #[arg(
+        long,
+        global = true,
+        env = "NET_ROOT_DIR",
+        help = "Directory with the root keys of the person [default: ~/.thenet/root]"
+    )]
+    pub root_dir: Option<PathBuf>,
 
     #[arg(
         long,
@@ -50,15 +58,35 @@ pub enum Cmd {
         )]
         count: u32,
     },
+    #[command(about = "Manage the identity of a person")]
+    Root {
+        #[command(subcommand)]
+        cmd: RootCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RootCmd {
+    #[command(about = "Create a new identity: two root keys and the id of the person")]
+    Init,
 }
 
 pub fn default_key_file() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| ".".into());
+    home().join(".thenet").join("node.key")
+}
 
-    home.join(".thenet").join("node.key")
+pub fn default_root_dir() -> PathBuf {
+    home().join(".thenet").join("root")
+}
+
+fn home() -> PathBuf {
+    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
+}
+
+fn home_from(home: Option<OsString>, profile: Option<OsString>) -> PathBuf {
+    home.or(profile)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ".".into())
 }
 
 #[cfg(test)]
@@ -67,7 +95,7 @@ mod tests {
 
     use clap::{Parser, error::ErrorKind};
 
-    use super::{Cli, Cmd, default_key_file};
+    use super::{Cli, Cmd, RootCmd, default_key_file, default_root_dir, home, home_from};
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
 
@@ -153,6 +181,60 @@ mod tests {
     #[test]
     fn requires_a_subcommand() {
         assert!(Cli::try_parse_from(["net"]).is_err());
+    }
+
+    #[test]
+    fn parses_root_init() {
+        let cli = Cli::try_parse_from(["net", "root", "init"]).unwrap();
+
+        assert!(matches!(cli.cmd, Cmd::Root { cmd: RootCmd::Init }));
+        assert_eq!(cli.root_dir, None);
+    }
+
+    #[test]
+    fn root_requires_a_subcommand() {
+        assert!(Cli::try_parse_from(["net", "root"]).is_err());
+    }
+
+    #[test]
+    fn reads_the_root_directory_before_and_after_the_subcommand() {
+        let before = Cli::try_parse_from(["net", "--root-dir", "/tmp/r", "root", "init"]).unwrap();
+        let after = Cli::try_parse_from(["net", "root", "init", "--root-dir", "/tmp/r"]).unwrap();
+
+        assert_eq!(before.root_dir.as_deref(), Some(Path::new("/tmp/r")));
+        assert_eq!(after.root_dir.as_deref(), Some(Path::new("/tmp/r")));
+    }
+
+    #[test]
+    fn default_root_dir_is_root_inside_the_thenet_directory() {
+        let path = default_root_dir();
+
+        assert!(path.ends_with(Path::new(".thenet").join("root")));
+        assert_eq!(path.parent(), default_key_file().parent());
+    }
+
+    #[test]
+    fn the_home_directory_is_home_then_the_user_profile_then_the_current_directory() {
+        let (unix, windows) = (Some("/home/u".into()), Some("C:/Users/u".into()));
+
+        assert_eq!(
+            home_from(unix.clone(), windows.clone()),
+            Path::new("/home/u")
+        );
+        assert_eq!(home_from(None, windows), Path::new("C:/Users/u"));
+        assert_eq!(home_from(None, None), Path::new("."));
+    }
+
+    #[test]
+    fn the_default_paths_are_inside_the_home_directory() {
+        let expected = home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
+
+        assert_eq!(home(), expected);
+        assert_eq!(default_root_dir(), expected.join(".thenet").join("root"));
+        assert_eq!(
+            default_key_file(),
+            expected.join(".thenet").join("node.key")
+        );
     }
 
     #[test]
