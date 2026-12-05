@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![warn(missing_docs)]
 
+mod backup;
 mod config;
 mod connection;
 mod domain;
@@ -18,6 +19,7 @@ mod ping;
 mod root;
 mod root_store;
 
+pub use backup::RootSlot;
 pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
 pub use connection::Connection;
 pub use error::Error;

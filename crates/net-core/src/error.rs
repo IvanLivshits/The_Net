@@ -1,5 +1,7 @@
 use std::{error::Error as StdError, io, path::PathBuf, time::Duration};
 
+use crate::backup::RootSlot;
+
 type Source = Box<dyn StdError + Send + Sync>;
 
 pub(crate) type Result<T> = std::result::Result<T, Error>;
@@ -130,6 +132,23 @@ pub enum Error {
         path: PathBuf,
         /// What is wrong with the file.
         source: Source,
+    },
+
+    /// The text is not a backup of a root key.
+    #[error("the text is not a backup of a root key")]
+    InvalidBackup,
+
+    /// The checksum of a backup does not match. A character was mistyped.
+    #[error("the backup has a mistyped character: its checksum does not match")]
+    BackupChecksum,
+
+    /// The backup holds the other root key of the person.
+    #[error("this is a backup of the {found} root key, not of the {expected} one")]
+    WrongRootSlot {
+        /// The key that was asked for.
+        expected: RootSlot,
+        /// The key that the backup holds.
+        found: RootSlot,
     },
 
     /// The signature does not belong to this key, context and payload.

@@ -4,6 +4,7 @@ use crate::error::{Error, Result};
 
 const MAX_CONTEXT: usize = 255;
 
+pub(crate) const BACKUP: Tag = Tag::new("thenet/backup/v1");
 pub(crate) const NEXT_ROOT: Tag = Tag::new("thenet/next-root/v1");
 pub(crate) const PERSON: Tag = Tag::new("thenet/person/v1");
 
@@ -25,7 +26,11 @@ pub(crate) fn frame(context: &str, payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn hash(tag: Tag, bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(join(tag.0, bytes)).into()
+    let mut hasher = Sha256::new();
+    hasher.update((tag.0.len() as u16).to_be_bytes());
+    hasher.update(tag.0);
+    hasher.update(bytes);
+    hasher.finalize().into()
 }
 
 const fn valid(context: &str) -> bool {
@@ -46,7 +51,7 @@ fn join(context: &str, payload: &[u8]) -> Vec<u8> {
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{NEXT_ROOT, PERSON, Tag, frame, hash, valid};
+    use super::{BACKUP, NEXT_ROOT, PERSON, Tag, frame, hash, valid};
     use crate::error::Error;
 
     #[test]
@@ -101,6 +106,12 @@ mod tests {
         let expected: [u8; 32] = Sha256::digest([0, 2, b'a', b'b', b'c']).into();
 
         assert_eq!(hash(Tag::new("ab"), b"c"), expected);
+        assert_eq!(
+            hash(PERSON, b"record"),
+            <[u8; 32]>::from(Sha256::digest(
+                frame("thenet/person/v1", b"record").unwrap()
+            ))
+        );
     }
 
     #[test]
@@ -123,6 +134,8 @@ mod tests {
     #[test]
     fn the_protocol_tags_differ() {
         assert_ne!(hash(NEXT_ROOT, b"x"), hash(PERSON, b"x"));
+        assert_ne!(hash(BACKUP, b"x"), hash(PERSON, b"x"));
+        assert_eq!(BACKUP.0, "thenet/backup/v1");
         assert_eq!(NEXT_ROOT.0, "thenet/next-root/v1");
         assert_eq!(PERSON.0, "thenet/person/v1");
     }
