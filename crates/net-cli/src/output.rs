@@ -38,8 +38,7 @@ pub fn root_refusal(error: &Error) -> Option<String> {
             let dir = path.parent().unwrap_or(path);
             let file = path.file_name().unwrap_or(path.as_os_str());
             Some(format!(
-                "{file} does not belong to the identity in {dir}.\n\
-                 Nothing was changed.",
+                "{file} does not belong to the identity in {dir}.",
                 file = Path::new(file).display(),
                 dir = dir.display(),
             ))
@@ -218,7 +217,7 @@ mod tests {
 
         assert_eq!(
             text,
-            "current.key does not belong to the identity in /r/root.\nNothing was changed."
+            "current.key does not belong to the identity in /r/root."
         );
         assert!(!text.contains("remove"));
         assert!(!text.contains("delete"));
