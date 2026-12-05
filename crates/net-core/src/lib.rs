@@ -5,12 +5,14 @@
 
 mod config;
 mod connection;
+mod domain;
 mod error;
 mod event;
 mod id;
 mod identity;
 mod node;
 mod paths;
+mod person;
 mod ping;
 mod root;
 
@@ -21,4 +23,5 @@ pub use event::{Events, NetEvent, Route};
 pub use id::NodeId;
 pub use identity::Identity;
 pub use node::Node;
+pub use person::{InceptionRecord, PersonId};
 pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};

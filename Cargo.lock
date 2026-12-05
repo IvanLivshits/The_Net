@@ -1711,10 +1711,12 @@ dependencies = [
 name = "net-core"
 version = "0.1.0"
 dependencies = [
+ "data-encoding",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "iroh",
  "n0-future",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",

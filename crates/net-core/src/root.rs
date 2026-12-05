@@ -3,10 +3,12 @@ use std::fmt;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use zeroize::Zeroizing;
 
-use crate::error::{Error, Result};
+use crate::{
+    domain::frame,
+    error::{Error, Result},
+};
 
 const ED25519_ID: u8 = 0x01;
-const MAX_CONTEXT: usize = 255;
 
 /// The signature scheme of a root key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,6 +47,11 @@ impl RootKey {
         let mut seed = Zeroizing::new([0u8; 32]);
         getrandom::fill(seed.as_mut_slice()).map_err(|source| Error::Random(Box::new(source)))?;
         Ok(Self(Secret::Ed25519(SigningKey::from_bytes(&seed))))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
+        Self(Secret::Ed25519(SigningKey::from_bytes(&seed)))
     }
 
     /// The public half of this key.
@@ -172,19 +179,6 @@ impl RootSignature {
     }
 }
 
-fn frame(context: &str, payload: &[u8]) -> Result<Vec<u8>> {
-    if context.is_empty() || context.len() > MAX_CONTEXT || !context.is_ascii() {
-        return Err(Error::InvalidContext);
-    }
-    let length = u16::try_from(context.len()).map_err(|_| Error::InvalidContext)?;
-
-    let mut message = Vec::with_capacity(2 + context.len() + payload.len());
-    message.extend_from_slice(&length.to_be_bytes());
-    message.extend_from_slice(context.as_bytes());
-    message.extend_from_slice(payload);
-    Ok(message)
-}
-
 fn tagged(algorithm: RootAlgorithm, body: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(1 + body.len());
     bytes.push(algorithm.id());
@@ -201,7 +195,7 @@ mod tests {
     use ed25519_dalek::{SigningKey, VerifyingKey};
     use zeroize::ZeroizeOnDrop;
 
-    use super::{RootAlgorithm, RootKey, RootPublicKey, RootSignature, Secret, frame, hex};
+    use super::{RootAlgorithm, RootKey, RootPublicKey, RootSignature, Secret, hex};
     use crate::error::Error;
 
     const CONTEXT: &str = "thenet/test/v1";
@@ -296,23 +290,6 @@ mod tests {
         let error = key.public().verify("a", b"bc", &signature).unwrap_err();
 
         assert!(matches!(error, Error::BadSignature), "{error}");
-    }
-
-    #[test]
-    fn frame_is_the_big_endian_context_length_then_context_then_payload() {
-        assert_eq!(frame("ab", b"c").unwrap(), [0, 2, b'a', b'b', b'c']);
-        assert_eq!(frame("a", b"bc").unwrap(), [0, 1, b'a', b'b', b'c']);
-        assert_eq!(frame("a", b"").unwrap(), [0, 1, b'a']);
-    }
-
-    #[test]
-    fn frame_accepts_the_longest_context() {
-        let context = "c".repeat(255);
-
-        let message = frame(&context, b"p").unwrap();
-
-        assert_eq!(message[..2], [0, 255]);
-        assert_eq!(message.len(), 2 + 255 + 1);
     }
 
     #[test]

@@ -58,6 +58,11 @@ The root key of a person (not used by the CLI yet):
 - `RootPublicKey` verifies a `RootSignature` for a context string and a payload. Its canonical bytes are the algorithm id followed by the key.
 - `RootAlgorithm` names the signature scheme. The only one today is `Ed25519`, with id `0x01`. Planned: the hybrid of Ed25519 and ML-DSA-65 from [ADR 0003](adr/0003-person-identity.md).
 
+The id of a person (not used by the CLI yet):
+
+- `InceptionRecord` holds the current root public key and the hash of the next one. Its canonical bytes have a fixed layout.
+- `PersonId` is the hash of the inception record. Its text form is `tnp_` followed by 52 lowercase base32 characters.
+
 ## Discovery
 
 A node is dialed by key only. No public API and no command-line flag takes the
