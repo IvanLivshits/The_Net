@@ -29,10 +29,10 @@ use crate::{
     clock::seconds_since_epoch,
     input::read_backups,
     output::{
-        NO_PROOF, current_route_text, dial_hint, event_line, export_warning, file_exists,
-        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
-        issue_notice, passphrase_refusal, peer_line, person_line, ping_line, root_refusal,
-        save_refusal, show_text, status_text,
+        NO_PROOF, access_line, current_route_text, dial_hint, dial_refusal, event_line,
+        export_warning, file_exists, identity_exists, import_notice, import_prompt, init_notice,
+        input_refusal, install_notice, issue_notice, passphrase_refusal, peer_line, person_line,
+        ping_line, root_refusal, save_refusal, show_text, status_text,
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{installed, node_config, proof_path, read_text, refuse_proof},
@@ -332,6 +332,7 @@ async fn listen(node: &Node) -> Result<()> {
     if let Some(proof) = node.proof() {
         println!("{}", person_line(proof));
     }
+    println!("{}", access_line(node.access()));
     println!("\n waiting for connections. on the other machine run:");
     println!(" net dial {}\n", node.id());
 
@@ -352,6 +353,9 @@ async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
         Ok(conn) => conn,
         Err(error) => {
             printing.abort();
+            if let Some(refusal) = dial_refusal(&error, key) {
+                bail!(refusal);
+            }
             if let Some(hint) = dial_hint(&error) {
                 eprintln!("{hint}");
             }

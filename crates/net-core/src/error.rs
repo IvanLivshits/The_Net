@@ -63,6 +63,14 @@ pub enum Error {
     #[error("the hello failed: {0}")]
     HelloFailed(&'static str),
 
+    /// This node turned the peer away after the hello, because of its access policy.
+    #[error("the peer was rejected: {0}")]
+    PeerRejected(&'static str),
+
+    /// The peer turned this node away after the hello, because of its access policy.
+    #[error("the peer rejected this node")]
+    RejectedByPeer,
+
     /// The peer went silent in the middle of an exchange.
     #[error("no answer from the peer within {0:?}")]
     PeerTimeout(Duration),

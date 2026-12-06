@@ -38,9 +38,9 @@ Backup commands:
 
 Network:
 
-- Two nodes exchange their device proofs and verify them, but a node decides nothing with the result yet. Planned: 1.5.2.
-- Until 1.5.2, a node shows its proof (`PersonId` and device name) to any dialer whose hello is valid. A dialer shows its proof to the node it dials.
-- Any node that knows your `NodeId` can connect to you. Planned: a node accepts only the devices of its person (1.5.2).
+- A node without a device proof stays open. Any node that knows its `NodeId` can connect to it.
+- A dialer shows its proof (`PersonId` and device name) to the node it dials, also when that node then rejects it.
+- A node with a proof that rejects a peer shows that it has a proof. It does not show whose proof it is.
 - The relays and the n0 lookup servers see which `NodeId` connects to which, when, and from which IP address. They do not see the content. A node that has a direct connection to you sees your IP address.
 
 Cryptography:

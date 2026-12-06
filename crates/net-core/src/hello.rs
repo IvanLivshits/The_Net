@@ -1,12 +1,18 @@
 use std::future::Future;
 
-use iroh::endpoint::{Connection, ReadExactError, ReadToEndError, RecvStream, SendStream};
+use iroh::endpoint::{
+    Connection, ConnectionError, ReadExactError, ReadToEndError, RecvStream, SendStream,
+};
 
-use crate::{device_proof::DeviceProof, id::NodeId, peer::Peer, ping::PEER_TIMEOUT};
+use crate::{
+    access::admit, device_proof::DeviceProof, id::NodeId, peer::Peer, person::PersonId,
+    ping::PEER_TIMEOUT,
+};
 
 pub(crate) const ALPN: &[u8] = b"thenet/0";
 pub(crate) const CLOSED_NORMALLY: u32 = 0;
 pub(crate) const CLOSED_AFTER_HELLO_FAILED: u32 = 1;
+pub(crate) const CLOSED_AFTER_REJECTION: u32 = 2;
 
 const VERSION: u8 = 0x01;
 const NO_PROOF: u8 = 0x00;
@@ -25,6 +31,47 @@ const NOT_CHECKED: &str = "the proof could not be checked";
 
 type Outcome<T> = Result<T, &'static str>;
 
+#[derive(Debug)]
+pub(crate) struct Hello {
+    frame: Vec<u8>,
+    person: Option<PersonId>,
+}
+
+impl Hello {
+    pub(crate) fn new(proof: Option<&DeviceProof>) -> Self {
+        Self {
+            frame: frame(proof),
+            person: proof.map(|proof| proof.cert().person_id()),
+        }
+    }
+
+    fn admitted(&self, peer: Peer) -> Result<Peer, Refusal> {
+        match admit(self.person, peer.person()) {
+            Ok(()) => Ok(peer),
+            Err(reason) => Err(Refusal::Rejected {
+                person: peer.person(),
+                reason,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Failed(&'static str),
+    Rejected {
+        person: Option<PersonId>,
+        reason: &'static str,
+    },
+    RejectedByPeer,
+}
+
+impl From<&'static str> for Refusal {
+    fn from(reason: &'static str) -> Self {
+        Self::Failed(reason)
+    }
+}
+
 pub(crate) fn frame(proof: Option<&DeviceProof>) -> Vec<u8> {
     let Some(proof) = proof else {
         return vec![VERSION, NO_PROOF];
@@ -39,33 +86,55 @@ pub(crate) fn frame(proof: Option<&DeviceProof>) -> Vec<u8> {
     bytes
 }
 
-pub(crate) async fn greet(conn: &Connection, own: &[u8]) -> Outcome<Peer> {
+pub(crate) async fn greet(conn: &Connection, own: &Hello) -> Result<Peer, Refusal> {
     let remote = NodeId::new(conn.remote_id());
-    within(conn, async {
+    let outcome = within(async {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|_| CLOSED)?;
-        write(&mut send, own).await?;
-        read(&mut recv, remote).await
+        write(&mut send, &own.frame).await?;
+        let peer = read(&mut recv, remote).await?;
+        own.admitted(peer)
     })
-    .await
+    .await;
+    settle(conn, outcome.map_err(|refusal| heard(conn, refusal)))
 }
 
-pub(crate) async fn answer(conn: &Connection, own: &[u8]) -> Outcome<Peer> {
+pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Peer, Refusal> {
     let remote = NodeId::new(conn.remote_id());
-    within(conn, async {
+    let outcome = within(async {
         let (mut send, mut recv) = conn.accept_bi().await.map_err(|_| CLOSED)?;
         let peer = read(&mut recv, remote).await?;
-        write(&mut send, own).await?;
+        let peer = own.admitted(peer)?;
+        write(&mut send, &own.frame).await?;
         Ok(peer)
     })
-    .await
+    .await;
+    settle(conn, outcome)
 }
 
-async fn within(conn: &Connection, exchange: impl Future<Output = Outcome<Peer>>) -> Outcome<Peer> {
-    let outcome = tokio::time::timeout(PEER_TIMEOUT, exchange)
+async fn within(exchange: impl Future<Output = Result<Peer, Refusal>>) -> Result<Peer, Refusal> {
+    tokio::time::timeout(PEER_TIMEOUT, exchange)
         .await
-        .unwrap_or(Err(NO_HELLO));
-    if outcome.is_err() {
-        conn.close(CLOSED_AFTER_HELLO_FAILED.into(), b"hello");
+        .unwrap_or(Err(Refusal::Failed(NO_HELLO)))
+}
+
+fn heard(conn: &Connection, refusal: Refusal) -> Refusal {
+    let rejected = matches!(
+        conn.close_reason(),
+        Some(ConnectionError::ApplicationClosed(close))
+            if close.error_code == CLOSED_AFTER_REJECTION.into()
+    );
+    if rejected && refusal == Refusal::Failed(CLOSED) {
+        Refusal::RejectedByPeer
+    } else {
+        refusal
+    }
+}
+
+fn settle(conn: &Connection, outcome: Result<Peer, Refusal>) -> Result<Peer, Refusal> {
+    match &outcome {
+        Ok(_) | Err(Refusal::RejectedByPeer) => {}
+        Err(Refusal::Failed(_)) => conn.close(CLOSED_AFTER_HELLO_FAILED.into(), b"hello"),
+        Err(Refusal::Rejected { .. }) => conn.close(CLOSED_AFTER_REJECTION.into(), b"rejected"),
     }
     outcome
 }
@@ -143,10 +212,11 @@ mod tests {
     };
 
     use super::{
-        ALPN, CLOSED, FOREIGN, MALFORMED, NO_HELLO, NOT_A_PROOF, NOT_VALID, TOO_LARGE,
-        UNKNOWN_VERSION, check, frame, greet,
+        ALPN, CLOSED, FOREIGN, Hello, MALFORMED, NO_HELLO, NOT_A_PROOF, NOT_VALID, Refusal,
+        TOO_LARGE, UNKNOWN_VERSION, check, frame, greet,
     };
     use crate::{
+        access::{ANOTHER_PERSON, Access, NO_PROOF},
         config::{Discovery, LocalDirectory, NodeConfig},
         device_proof::testing::{proof_for, proof_of},
         error::Error,
@@ -193,7 +263,9 @@ mod tests {
             loop {
                 match events.next().await {
                     Some(
-                        event @ (NetEvent::PeerIdentified { .. } | NetEvent::HelloFailed { .. }),
+                        event @ (NetEvent::PeerIdentified { .. }
+                        | NetEvent::HelloFailed { .. }
+                        | NetEvent::PeerRejected { .. }),
                     ) => return event,
                     Some(_) => continue,
                     None => panic!("the node closed"),
@@ -222,6 +294,12 @@ mod tests {
             }
         );
         conn.ping().await.unwrap();
+        drop(conn);
+        dialing.close().await;
+        listening.close().await;
+        while let Some(event) = events.next().await {
+            assert!(!matches!(event, NetEvent::PeerRejected { .. }), "{event:?}");
+        }
     }
 
     #[test]
@@ -257,20 +335,173 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_devices_of_one_person_see_the_person_of_each_other() {
+    async fn two_devices_of_one_person_connect_both_ways() {
+        let (first, second) = pair(Some(ALICE), Some(ALICE)).await;
+
+        let mut there = first.dial(second.id()).await.unwrap();
+        let mut back = second.dial(first.id()).await.unwrap();
+
+        assert_eq!(there.peer().person(), Some(person(ALICE)));
+        assert_eq!(back.peer().person(), Some(person(ALICE)));
+        there.ping().await.unwrap();
+        back.ping().await.unwrap();
         sees(Some(ALICE), Some(ALICE)).await;
     }
 
     #[tokio::test]
-    async fn devices_of_two_persons_connect_and_each_sees_the_person_of_the_other() {
-        sees(Some(ALICE), Some(BOB)).await;
+    async fn two_nodes_without_proofs_connect() {
+        sees(None, None).await;
     }
 
     #[tokio::test]
-    async fn a_node_without_a_proof_connects_and_has_no_person() {
-        sees(Some(ALICE), None).await;
-        sees(None, Some(ALICE)).await;
-        sees(None, None).await;
+    async fn the_access_of_a_node_follows_its_proof() {
+        let (with, without) = pair(Some(ALICE), None).await;
+
+        assert_eq!(with.access(), Access::OwnDevices);
+        assert_eq!(without.access(), Access::Open);
+    }
+
+    async fn turned_away(dialer: Option<u8>, listener: u8, reason: &'static str) {
+        let (dialing, listening) = pair(dialer, Some(listener)).await;
+        let mut events = listening.events();
+        let mut own = dialing.events();
+        let rejected = NetEvent::PeerRejected {
+            peer: dialing.id(),
+            person: dialer.map(person),
+            reason,
+        };
+
+        let error = dialing.dial(listening.id()).await.unwrap_err();
+
+        assert!(matches!(error, Error::RejectedByPeer), "{error}");
+        assert_eq!(error.to_string(), "the peer rejected this node");
+        assert_eq!(hello_event(&mut events).await, rejected);
+
+        let conn = dialing.connect(listening.id()).await.unwrap();
+        let hello = frame(dialing.proof());
+        let (_send, mut recv) = send(&conn, &hello, true).await;
+
+        assert_eq!(hello_event(&mut events).await, rejected);
+        let reply = recv.read_to_end(64 * 1024).await;
+        assert!(
+            !matches!(&reply, Ok(bytes) if !bytes.is_empty()),
+            "{reply:?}"
+        );
+        assert!(
+            matches!(
+                conn.closed().await,
+                ConnectionError::ApplicationClosed(close) if close.error_code == 2u32.into()
+            ),
+            "{:?}",
+            conn.close_reason()
+        );
+        assert!(ping(&conn, 1).await.is_err());
+
+        dialing.close().await;
+        while let Some(event) = own.next().await {
+            assert!(
+                !matches!(
+                    event,
+                    NetEvent::PeerRejected { .. } | NetEvent::PeerIdentified { .. }
+                ),
+                "{event:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_acceptor_rejects_a_device_of_another_person_and_sends_no_hello() {
+        turned_away(Some(BOB), ALICE, ANOTHER_PERSON).await;
+    }
+
+    #[tokio::test]
+    async fn an_acceptor_with_a_proof_rejects_a_dialer_without_a_proof_and_sends_no_hello() {
+        turned_away(None, ALICE, NO_PROOF).await;
+    }
+
+    #[tokio::test]
+    async fn a_dialer_with_a_proof_rejects_an_acceptor_without_a_proof() {
+        let (dialer, listener) = pair(Some(ALICE), None).await;
+        let mut events = dialer.events();
+        let mut heard = listener.events();
+
+        let error = dialer.dial(listener.id()).await.unwrap_err();
+
+        assert!(
+            matches!(error, Error::PeerRejected(reason) if reason == NO_PROOF),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the peer was rejected: the peer has no device proof"
+        );
+        assert_eq!(
+            hello_event(&mut events).await,
+            NetEvent::PeerRejected {
+                peer: listener.id(),
+                person: None,
+                reason: NO_PROOF,
+            }
+        );
+        assert_eq!(
+            hello_event(&mut heard).await,
+            NetEvent::PeerIdentified {
+                peer: dialer.id(),
+                person: Some(person(ALICE)),
+            }
+        );
+        listener.close().await;
+        while let Some(event) = heard.next().await {
+            assert!(!matches!(event, NetEvent::PeerRejected { .. }), "{event:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dialer_rejects_an_acceptor_of_another_person_with_the_code_2() {
+        let directory = LocalDirectory::new();
+        let dialer = node(&directory, Some(ALICE)).await;
+        let mut events = dialer.events();
+        let (id, closed) = acceptor(&directory, |own| frame(Some(&proof_of(BOB, own)))).await;
+
+        let error = dialer.dial(id).await.unwrap_err();
+
+        assert!(
+            matches!(error, Error::PeerRejected(reason) if reason == ANOTHER_PERSON),
+            "{error}"
+        );
+        assert_eq!(
+            hello_event(&mut events).await,
+            NetEvent::PeerRejected {
+                peer: id,
+                person: Some(person(BOB)),
+                reason: ANOTHER_PERSON,
+            }
+        );
+        let reason = closed.await.unwrap();
+        assert!(
+            matches!(
+                &reason,
+                ConnectionError::ApplicationClosed(close) if close.error_code == 2u32.into()
+            ),
+            "{reason:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_broken_proof_of_another_person_is_a_failed_hello_and_not_a_rejection() {
+        let tampered = |own| {
+            let mut hello = frame(Some(&proof_of(BOB, own)));
+            hello[6 + 3 + 69 + 2 + 85] ^= 0x01;
+            hello
+        };
+        let foreign = |_| frame(Some(&proof_of(BOB, Identity::generate().id())));
+
+        assert_eq!(refused_by(Some(ALICE), tampered, true).await, NOT_VALID);
+        assert_eq!(refused_by(Some(ALICE), foreign, true).await, FOREIGN);
+        assert_eq!(
+            refused_by(Some(ALICE), |_| vec![0x02, 0x00], true).await,
+            UNKNOWN_VERSION
+        );
     }
 
     async fn send(conn: &Connection, bytes: &[u8], finish: bool) -> (SendStream, RecvStream) {
@@ -283,7 +514,15 @@ mod tests {
     }
 
     async fn refused(bytes_for: impl FnOnce(NodeId) -> Vec<u8>, finish: bool) -> &'static str {
-        let (dialer, listener) = pair(None, None).await;
+        refused_by(None, bytes_for, finish).await
+    }
+
+    async fn refused_by(
+        listener: Option<u8>,
+        bytes_for: impl FnOnce(NodeId) -> Vec<u8>,
+        finish: bool,
+    ) -> &'static str {
+        let (dialer, listener) = pair(None, listener).await;
         let mut events = listener.events();
         let conn = dialer.connect(listener.id()).await.unwrap();
         let started = Instant::now();
@@ -424,17 +663,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_events_of_a_good_and_of_a_failed_hello_are_in_order() {
-        let (dialer, listener) = pair(Some(ALICE), None).await;
+    async fn the_events_of_a_good_a_failed_and_a_rejected_hello_are_in_order() {
+        let (dialer, listener) = pair(Some(ALICE), Some(ALICE)).await;
         let mut events = listener.events();
         let peer = dialer.id();
 
         dialer.dial(listener.id()).await.unwrap().close();
         let conn = dialer.connect(listener.id()).await.unwrap();
         send(&conn, &[0x02, 0x00], true).await;
+        conn.closed().await;
+        let conn = dialer.connect(listener.id()).await.unwrap();
+        send(&conn, &frame(None), true).await;
 
         let mut seen = Vec::new();
-        while seen.len() < 6 {
+        while seen.len() < 9 {
             let event = tokio::time::timeout(Duration::from_secs(8), events.next())
                 .await
                 .expect("no event within 8 s")
@@ -464,32 +706,42 @@ mod tests {
                     reason: UNKNOWN_VERSION,
                 },
                 NetEvent::Disconnected { peer },
+                NetEvent::Connected { peer },
+                NetEvent::PeerRejected {
+                    peer,
+                    person: None,
+                    reason: NO_PROOF,
+                },
+                NetEvent::Disconnected { peer },
             ]
         );
     }
 
-    async fn acceptor(directory: &LocalDirectory, reply: impl FnOnce(NodeId) -> Vec<u8>) -> NodeId {
+    async fn acceptor(
+        directory: &LocalDirectory,
+        reply: impl FnOnce(NodeId) -> Vec<u8>,
+    ) -> (NodeId, tokio::task::JoinHandle<ConnectionError>) {
         let endpoint = bind_local(SecretKey::generate(), directory, None)
             .await
             .unwrap();
         let id = NodeId::new(endpoint.id());
         let reply = reply(id);
-        tokio::spawn(async move {
+        let closed = tokio::spawn(async move {
             let conn = endpoint.accept().await.unwrap().await.unwrap();
             assert_eq!(conn.alpn(), ALPN);
             let (mut send, mut recv) = conn.accept_bi().await.unwrap();
             recv.read_to_end(64 * 1024).await.unwrap();
             send.write_all(&reply).await.unwrap();
             send.finish().unwrap();
-            conn.closed().await;
+            conn.closed().await
         });
-        id
+        (id, closed)
     }
 
     async fn dial(reply: impl FnOnce(NodeId) -> Vec<u8>) -> crate::error::Result<Option<PersonId>> {
         let directory = LocalDirectory::new();
-        let dialer = node(&directory, Some(ALICE)).await;
-        let id = acceptor(&directory, reply).await;
+        let dialer = node(&directory, None).await;
+        let (id, _closed) = acceptor(&directory, reply).await;
 
         let conn = dialer.dial(id).await?;
         assert_eq!(conn.peer().node(), id);
@@ -539,6 +791,11 @@ mod tests {
         let conn = dialer.connect(listener.id()).await.unwrap();
         let foreign = frame(Some(&proof_for(Identity::generate().id())));
 
-        assert_eq!(greet(&conn, &foreign).await, Err(CLOSED));
+        let hello = Hello {
+            frame: foreign,
+            person: None,
+        };
+
+        assert_eq!(greet(&conn, &hello).await, Err(Refusal::Failed(CLOSED)));
     }
 }
