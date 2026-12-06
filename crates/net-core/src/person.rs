@@ -100,6 +100,16 @@ fn next_digest(next: &RootPublicKey) -> [u8; 32] {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PersonId([u8; 32]);
 
+impl PersonId {
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+}
+
 impl fmt::Display for PersonId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let encoded = BASE32_NOPAD_NOCASE.encode(&self.0).to_ascii_lowercase();
@@ -137,6 +147,7 @@ mod tests {
 
     use super::{InceptionRecord, PersonId};
     use crate::{
+        domain::{PERSON, hash},
         error::Error,
         root::{RootKey, RootPublicKey},
     };
@@ -424,6 +435,15 @@ mod tests {
 
         assert!(matches!(error, Error::InvalidPersonId(_)), "{error}");
         assert!(error.to_string().contains(&node_id));
+    }
+
+    #[test]
+    fn the_bytes_of_a_person_id_are_its_hash_and_read_back() {
+        let id = record().person_id();
+
+        assert_eq!(*id.as_bytes(), hash(PERSON, &record().to_canonical_bytes()));
+        assert_eq!(PersonId::from_bytes(*id.as_bytes()), id);
+        assert_ne!(PersonId::from_bytes([0; 32]), id);
     }
 
     #[test]

@@ -21,6 +21,14 @@ impl NodeId {
     pub(crate) fn endpoint_id(self) -> EndpointId {
         self.0
     }
+
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8; 32]) -> Option<Self> {
+        EndpointId::from_bytes(bytes).ok().map(Self)
+    }
 }
 
 impl fmt::Display for NodeId {
@@ -77,5 +85,23 @@ mod tests {
 
         assert_eq!(id.endpoint_id(), endpoint_id);
         assert_eq!(id.to_string(), endpoint_id.to_string());
+    }
+
+    #[test]
+    fn the_bytes_are_the_32_bytes_of_the_key_and_read_back() {
+        let id: NodeId = KEY.parse().unwrap();
+        let hex: String = id
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+
+        assert_eq!(hex, KEY);
+        assert_eq!(NodeId::from_bytes(id.as_bytes()), Some(id));
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_curve_point_are_not_a_node_id() {
+        assert_eq!(NodeId::from_bytes(&[0x02; 32]), None);
     }
 }

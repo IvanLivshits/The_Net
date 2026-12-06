@@ -6,6 +6,7 @@
 mod backup;
 mod config;
 mod connection;
+mod device_cert;
 mod domain;
 mod error;
 mod event;
@@ -24,6 +25,7 @@ mod sealed;
 pub use backup::RootSlot;
 pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
 pub use connection::Connection;
+pub use device_cert::{DeviceActions, DeviceCert, DeviceName, DeviceRole};
 pub use error::Error;
 pub use event::{Events, NetEvent, Route};
 pub use id::NodeId;

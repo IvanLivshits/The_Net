@@ -163,10 +163,6 @@ impl RootKey {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the records of later tasks are signed with it")
-    )]
     pub(crate) fn sign(&self, context: &str, payload: &[u8]) -> Result<RootSignature> {
         let message = Zeroizing::new(frame(context, payload)?);
         match &self.0 {
