@@ -236,6 +236,31 @@ pub enum Error {
     #[error("the encrypted root key is not valid: {0}")]
     InvalidEncryptedRoot(&'static str),
 
+    /// The text is not the name of a device.
+    #[error("the name of a device is not valid: {0}")]
+    InvalidDeviceName(&'static str),
+
+    /// The root key is not the key that the inception record names as current.
+    #[error("the root key is not the current root key of the inception record")]
+    NotCurrentRoot,
+
+    /// The certificate names another person than the inception record.
+    #[error("the certificate belongs to {found}, not to {expected}")]
+    CertPersonMismatch {
+        /// The person of the inception record.
+        expected: PersonId,
+        /// The person that the certificate names.
+        found: PersonId,
+    },
+
+    /// The certificate names a root key that this version of the core does not know.
+    #[error("unknown root key number {0}")]
+    UnknownRootSeq(u32),
+
+    /// The bytes are not a device certificate.
+    #[error("the bytes are not a device certificate: {0}")]
+    InvalidDeviceCert(&'static str),
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,

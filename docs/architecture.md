@@ -77,7 +77,16 @@ The id of a person:
 - `InceptionRecord` holds the current root public key and the hash of the next one. Its canonical bytes have a fixed layout. The record of a hybrid key is 2021 bytes.
 - `PersonId` is the hash of the inception record. Its text form is `tnp_` followed by 52 lowercase base32 characters.
 
-Planned: a device certificate, signed by a root key, binds a node to a person. [ADR 0004](adr/0004-device-certificate.md) decides its format.
+The certificate of a device (the CLI does not use it yet):
+
+- `DeviceCert` is the statement of a root key that a node is a device of a person. [ADR 0004](adr/0004-device-certificate.md) decides its format. Its canonical bytes are 3462 bytes for a hybrid root key and a name of 6 bytes.
+- `DeviceCert::issue` signs a certificate with the current root key of an inception record. It refuses a root key that the record does not name as current. The caller gives the time of issue: the core never reads the clock.
+- `DeviceCert::verify` checks a certificate against an inception record. The person must be the same and the root key number must be 0. The current root key of the record must have signed the fields. It does not check that the node of the certificate is the node on the other end of a connection. Planned: task 1.5.2.
+- `DeviceCert::from_canonical_bytes` checks the layout only. It reads a root key number other than 0, and `verify` then refuses it.
+- `DeviceRole` is `Full` or `Limited`. `Limited` holds a `DeviceActions` list, which is empty in this version.
+- `DeviceName` is at most 64 bytes of UTF-8 without a control character. It can be empty.
+
+Planned: the commands that issue and store a certificate (1.3.4, 1.3.5) and the protocol that sends it (1.5.1).
 
 ## Discovery
 
