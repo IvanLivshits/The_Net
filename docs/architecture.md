@@ -98,6 +98,13 @@ The certificate of a device:
 
 Two nodes exchange their proofs in the hello of a connection. A node with a proof accepts only the devices of its person.
 
+Pairing (nothing uses the invite yet):
+
+- `Invite` is the invitation for one new device to join a person. [ADR 0005](adr/0005-pairing.md) decides the exchange. An invite holds the `NodeId` of the machine that issues the certificate and a random secret of 18 bytes for one use.
+- `Invite::generate` makes an invite with a secret from the operating system. `Invite::to_text` writes it as `tni_` followed by 88 characters of base32 in groups of 4: 113 characters, or 92 without the `-`. `Invite::parse` reads the text and ignores case, `-` and ASCII white space.
+- The text ends with a 4-byte checksum, so a mistyped character is caught. The text is a plain secret. `Invite` has no `Display`, and its `Debug` shows only the `NodeId`.
+- Planned: the pairing protocol and the commands `net pair invite` and `net pair join` (1.6.2 to 1.6.4), and a QR code (1.6.5).
+
 ## Discovery
 
 A node is dialed by key only. No public API and no command-line flag takes the

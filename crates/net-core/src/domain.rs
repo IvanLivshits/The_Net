@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 const MAX_CONTEXT: usize = 255;
 
 pub(crate) const BACKUP: Tag = Tag::new("thenet/backup/v1");
+pub(crate) const INVITE: Tag = Tag::new("thenet/invite/v1");
 pub(crate) const NEXT_ROOT: Tag = Tag::new("thenet/next-root/v1");
 pub(crate) const PERSON: Tag = Tag::new("thenet/person/v1");
 
@@ -51,7 +52,7 @@ fn join(context: &str, payload: &[u8]) -> Vec<u8> {
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{BACKUP, NEXT_ROOT, PERSON, Tag, frame, hash, valid};
+    use super::{BACKUP, INVITE, NEXT_ROOT, PERSON, Tag, frame, hash, valid};
     use crate::error::Error;
 
     #[test]
@@ -136,6 +137,8 @@ mod tests {
         assert_ne!(hash(NEXT_ROOT, b"x"), hash(PERSON, b"x"));
         assert_ne!(hash(BACKUP, b"x"), hash(PERSON, b"x"));
         assert_eq!(BACKUP.0, "thenet/backup/v1");
+        assert_eq!(INVITE.0, "thenet/invite/v1");
+        assert_ne!(hash(INVITE, b"x"), hash(BACKUP, b"x"));
         assert_eq!(NEXT_ROOT.0, "thenet/next-root/v1");
         assert_eq!(PERSON.0, "thenet/person/v1");
     }
