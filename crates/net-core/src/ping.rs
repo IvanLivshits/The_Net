@@ -7,19 +7,12 @@ use crate::{
     error::{Error, Result, report},
     event::NetEvent,
     id::NodeId,
-    paths::watch_paths,
 };
 
-pub(crate) const ALPN: &[u8] = b"thenet/ping/0";
-
-const PEER_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PAYLOAD: usize = 64;
 
-pub(crate) async fn serve(conn: Connection, events: broadcast::Sender<NetEvent>) {
-    let peer = NodeId::new(conn.remote_id());
-    let _ = events.send(NetEvent::Connected { peer });
-    watch_paths(&conn, peer, events.clone());
-
+pub(crate) async fn serve(conn: &Connection, peer: NodeId, events: &broadcast::Sender<NetEvent>) {
     while let Ok((send, recv)) = conn.accept_bi().await {
         let events = events.clone();
         tokio::spawn(async move {
@@ -31,7 +24,6 @@ pub(crate) async fn serve(conn: Connection, events: broadcast::Sender<NetEvent>)
             }
         });
     }
-    let _ = events.send(NetEvent::Disconnected { peer });
 }
 
 async fn echo(mut send: SendStream, mut recv: RecvStream) -> Result<()> {
@@ -67,9 +59,16 @@ mod tests {
         config::{Discovery, LocalDirectory, NodeConfig},
         error::Error,
         event::{Events, NetEvent},
+        hello::{frame, greet},
         identity::Identity,
         node::Node,
     };
+
+    async fn connect(dialer: &Node, listener: &Node) -> iroh::endpoint::Connection {
+        let conn = dialer.connect(listener.id()).await.unwrap();
+        greet(&conn, &frame(None)).await.unwrap();
+        conn
+    }
 
     async fn node(directory: &LocalDirectory) -> Node {
         let config = NodeConfig {
@@ -101,7 +100,7 @@ mod tests {
         let directory = LocalDirectory::new();
         let (dialer, listener) = (node(&directory).await, node(&directory).await);
         let mut events = listener.events();
-        let conn = dialer.connect(listener.id()).await.unwrap();
+        let conn = connect(&dialer, &listener).await;
 
         let (mut send, _recv) = conn.open_bi().await.unwrap();
         send.write_all(&[0u8; MAX_PAYLOAD + 1]).await.unwrap();
@@ -119,7 +118,7 @@ mod tests {
     async fn a_stalled_request_does_not_hold_up_the_next_one() {
         let directory = LocalDirectory::new();
         let (dialer, listener) = (node(&directory).await, node(&directory).await);
-        let conn = dialer.connect(listener.id()).await.unwrap();
+        let conn = connect(&dialer, &listener).await;
 
         let (mut stalled, _recv) = conn.open_bi().await.unwrap();
         stalled.write_all(b"half").await.unwrap();
@@ -134,7 +133,7 @@ mod tests {
     async fn ping_fails_once_the_peer_is_gone() {
         let directory = LocalDirectory::new();
         let (dialer, listener) = (node(&directory).await, node(&directory).await);
-        let conn = dialer.connect(listener.id()).await.unwrap();
+        let conn = connect(&dialer, &listener).await;
         ping(&conn, 1).await.unwrap();
 
         listener.close().await;

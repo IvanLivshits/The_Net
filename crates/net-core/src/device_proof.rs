@@ -183,8 +183,13 @@ pub(crate) mod testing {
     };
 
     pub(crate) fn proof_for(node: NodeId) -> DeviceProof {
-        let root = RootKey::from_seed([1; 32]);
-        let record = InceptionRecord::new(&root.public(), &RootKey::from_seed([3; 32]).public());
+        proof_of(1, node)
+    }
+
+    pub(crate) fn proof_of(person: u8, node: NodeId) -> DeviceProof {
+        let root = RootKey::from_seed([person; 32]);
+        let next = RootKey::from_seed([person.wrapping_add(2); 32]);
+        let record = InceptionRecord::new(&root.public(), &next.public());
         let cert = DeviceCert::issue(
             &root,
             &record,
@@ -645,6 +650,18 @@ mod tests {
 
         proof.belongs_to(&stranger()).unwrap();
         assert!(proof.belongs_to(&own()).is_err());
+    }
+
+    #[test]
+    fn the_test_proofs_of_two_persons_differ() {
+        let (first, second) = (
+            super::testing::proof_of(1, own()),
+            super::testing::proof_of(5, own()),
+        );
+
+        assert_eq!(first, super::testing::proof_for(own()));
+        assert_ne!(first.record().person_id(), second.record().person_id());
+        second.verify().unwrap();
     }
 
     #[test]

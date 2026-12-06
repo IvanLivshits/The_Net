@@ -66,13 +66,23 @@ async fn a_node_dials_another_by_key_and_gets_its_ping_answered() {
     let mut conn = dialer.dial(listener.id()).await.unwrap();
     conn.ping().await.unwrap();
 
-    assert_eq!(conn.peer(), listener.id());
+    assert_eq!(conn.peer().node(), listener.id());
+    assert_eq!(conn.peer().person(), None);
+    assert_eq!(conn.peer().proof(), None);
     assert!(
         matches!(conn.route(), Some(Route::Direct(addr)) if addr.ip().is_loopback()),
         "{:?}",
         conn.route()
     );
     wait_for(&mut events, NetEvent::Connected { peer: dialer.id() }).await;
+    wait_for(
+        &mut events,
+        NetEvent::PeerIdentified {
+            peer: dialer.id(),
+            person: None,
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

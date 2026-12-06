@@ -1,23 +1,26 @@
 use std::time::{Duration, Instant};
 
-use crate::{error::Result, event::Route, id::NodeId, paths::current_route, ping::ping};
+use crate::{
+    error::Result, event::Route, hello::CLOSED_NORMALLY, paths::current_route, peer::Peer,
+    ping::ping,
+};
 
 /// An open connection to another node.
 #[derive(Debug)]
 pub struct Connection {
     conn: iroh::endpoint::Connection,
-    peer: NodeId,
+    peer: Peer,
     seq: u32,
 }
 
 impl Connection {
-    pub(crate) fn new(conn: iroh::endpoint::Connection, peer: NodeId) -> Self {
+    pub(crate) fn new(conn: iroh::endpoint::Connection, peer: Peer) -> Self {
         Self { conn, peer, seq: 0 }
     }
 
-    /// The node on the other end.
-    pub fn peer(&self) -> NodeId {
-        self.peer
+    /// The node on the other end, as its hello showed it.
+    pub fn peer(&self) -> &Peer {
+        &self.peer
     }
 
     /// The route traffic takes right now, if one is selected.
@@ -36,6 +39,6 @@ impl Connection {
 
     /// Closes the connection.
     pub fn close(self) {
-        self.conn.close(0u32.into(), b"bye");
+        self.conn.close(CLOSED_NORMALLY.into(), b"bye");
     }
 }

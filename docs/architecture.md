@@ -40,7 +40,7 @@ A node:
 
 A `Connection`:
 
-- `peer()` is the `NodeId` on the other end.
+- `peer()` is the `Peer` on the other end: its `NodeId`, and its device proof and `PersonId` if it sent a proof.
 - `route()` is the `Route` traffic takes now: `Direct`, `Relay` or `Other`.
 - `ping()` sends one ping and returns how long the reply took.
 - `close()` closes the connection.
@@ -82,7 +82,7 @@ The certificate of a device:
 
 - `DeviceCert` is the statement of a root key that a node is a device of a person. [ADR 0004](adr/0004-device-certificate.md) decides its format. Its canonical bytes are 3462 bytes for a hybrid root key and a name of 6 bytes.
 - `DeviceCert::issue` signs a certificate with the current root key of an inception record. It refuses a root key that the record does not name as current. The caller gives the time of issue: the core never reads the clock.
-- `DeviceCert::verify` checks a certificate against an inception record. The person must be the same and the root key number must be 0. The current root key of the record must have signed the fields. It does not check that the node of the certificate is the node on the other end of a connection. Planned: task 1.5.2.
+- `DeviceCert::verify` checks a certificate against an inception record. The person must be the same and the root key number must be 0. The current root key of the record must have signed the fields. It does not check that the node of the certificate is the node on the other end of a connection. The hello of a connection does that check.
 - `DeviceCert::from_canonical_bytes` checks the layout only. It reads a root key number other than 0, and `verify` then refuses it.
 - `DeviceRole` is `Full` or `Limited`. `Limited` holds a `DeviceActions` list, which is empty in this version.
 - `DeviceName` is at most 64 bytes of UTF-8 without a control character. It can be empty.
@@ -95,7 +95,7 @@ The certificate of a device:
 - `DeviceProof::install` stores a proof on its device. It verifies the proof first and refuses a proof for another node. `net device install` calls it and `net device show` prints the stored proof.
 - `NodeConfig` has an optional `proof`. `Node::bind` verifies it and does not start with a proof that is not valid or that names another node. `node.proof()` returns it. `net listen` and `net dial` pass the proof that lies next to the node key. [Storage](storage.md) lists the files.
 
-Planned: the protocol that sends a proof to a peer (1.5.1).
+Two nodes exchange their proofs in the hello of a connection. Planned: a node accepts only the devices of its person (1.5.2).
 
 ## Discovery
 
@@ -120,6 +120,7 @@ into lines of text:
 
 - `Online`, `RelayUnreachable`: if the node reached its relays.
 - `Connected`, `Disconnected`: a peer connected to this node or went away.
+- `PeerIdentified`, `HelloFailed`: the hello of a peer that connected was good, or it failed and the node closed the connection.
 - `ConnectionFailed`: an incoming connection failed before it was established.
 - `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
@@ -132,9 +133,29 @@ The Net owns identity, protocols and events. iroh owns QUIC, NAT traversal,
 relays and the address lookup services. The Net configures iroh and never
 reimplements it. iroh types are wrapped in newtypes and stay inside `net-core`.
 
-## Protocol today
+## Connection
 
-There is one protocol, with ALPN `thenet/ping/0`:
+There is one ALPN, `thenet/0`. A connection starts with the hello. All other streams come after it.
+
+The hello uses the first bidirectional stream of the connection:
+
+- The dialer opens the stream, sends its hello and closes its side.
+- The acceptor reads the hello of the dialer and checks it. Only if it accepts that hello, it sends its own hello on the same stream and closes its side.
+- The dialer reads the hello of the acceptor and checks it.
+
+A hello frame is the version `0x01`, then one byte: `0x00` for no proof or `0x01` for a proof. After `0x01` come the length of the proof as a u32 in big-endian and the canonical bytes of a `DeviceProof`. A proof has at most 16 KiB. A node checks the length before it reads the proof. Nothing follows the frame.
+
+A node checks a proof that it receives in three steps. The bytes parse. The proof verifies. The `NodeId` of the certificate is the key of the TLS peer. A peer that sends no proof is known only by its `NodeId`.
+
+- Each side has 5 seconds for the whole hello.
+- If the hello fails, the node closes the connection with the error code 1. The code 0 is a normal close. The other side sees only that the connection closed.
+- The acceptor answers pings only after a good hello. `Node::dial` returns only after a good hello.
+- Today the acceptor accepts a hello with a valid proof or with no proof. Planned (1.5.2): it also needs the same person. The acceptor sends its proof only after it accepts the dialer, so it never shows its `PersonId` or its device name to a peer that it refuses.
+- A failed hello is `Error::HelloFailed` for the dialer and `NetEvent::HelloFailed` for the acceptor. The reason is a fixed text that holds nothing that the peer sent.
+
+## Ping
+
+After the hello, a node can ping its peer:
 
 - Each ping opens one bidirectional stream.
 - The dialer sends 4 bytes and closes its side of the stream.
