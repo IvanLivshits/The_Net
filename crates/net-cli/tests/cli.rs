@@ -147,6 +147,22 @@ fn the_first_run_reports_the_new_key_file_and_later_runs_do_not() {
     assert!(!String::from_utf8_lossy(&second.stderr).contains("New node key"));
 }
 
+#[cfg(unix)]
+#[test]
+fn id_creates_the_directory_of_the_key_for_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("id-mode");
+    let home = dir.file("home").join(".thenet");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    node_id(&home.join("node.key"));
+
+    assert_eq!(mode(&home), 0o700);
+    assert_eq!(mode(&dir.file("home")), 0o700);
+    assert_eq!(mode(&home.join("node.key")), 0o600);
+}
+
 #[test]
 fn help_describes_every_command_and_flag() {
     let dir = TempDir::new("help");

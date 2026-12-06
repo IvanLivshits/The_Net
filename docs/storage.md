@@ -15,7 +15,7 @@ The Net keeps its files in `~/.thenet/`. This page lists each file. `--key-file`
 - The proof lies next to the node key. It has the name of the key file with the extension `.proof`: `node.key` gives `node.proof`, and `dev.key` gives `dev.proof`. So two keys in one directory do not share a proof.
 - No command replaces a file that exists. To replace a file, remove it first.
 - `net listen` and `net dial` read `node.proof` if it is present. They do not start if the file is damaged or holds a proof for another node.
-- The `root` directory has the mode `0700`. The directory `~/.thenet` has the mode `0700` only if `net root init` or `net root import` creates it. If another command creates it, it has the default mode of the system.
+- The Net creates `~/.thenet` and `root` with the mode `0700`. A directory that exists keeps its mode.
 - Only Unix sets these modes. On Windows the files keep the permissions of their directory.
 - A machine needs the `root` directory only to issue certificates and to export the root keys. A device that only connects needs `node.key` and `node.proof`.
 - `net device issue --out <FILE>` writes a proof to a path that you choose. That file is a copy to carry to the device. It is not part of `~/.thenet/`.

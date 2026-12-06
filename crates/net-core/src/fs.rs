@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
-    fs::{DirBuilder, File, OpenOptions, create_dir_all, hard_link, remove_file},
+    fs::{DirBuilder, File, OpenOptions, hard_link, remove_file},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -12,7 +12,7 @@ const MAX_SECRET: u64 = 4096;
 
 pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        create_dir_all(dir)?;
+        create_private_dir(dir)?;
     }
     write_private(path, bytes)
 }
@@ -210,6 +210,38 @@ mod tests {
         create(&path, &[3u8; 32]).unwrap();
 
         assert_eq!(read(&path).unwrap(), [3u8; 32]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_limits_the_directories_that_it_makes_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("create-mode");
+        let path = dir.file("a").join("b").join("node.key");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        create(&path, &[3u8; 32]).unwrap();
+
+        assert_eq!(mode(&dir.file("a")), 0o700);
+        assert_eq!(mode(&dir.file("a").join("b")), 0o700);
+        assert_eq!(mode(&path), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_leaves_the_mode_of_a_directory_that_exists() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("create-existing");
+        let shared = dir.file("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        create(&shared.join("node.key"), &[3u8; 32]).unwrap();
+
+        let mode = std::fs::metadata(&shared).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[test]
