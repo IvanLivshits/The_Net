@@ -77,7 +77,7 @@ The id of a person:
 - `InceptionRecord` holds the current root public key and the hash of the next one. Its canonical bytes have a fixed layout. The record of a hybrid key is 2021 bytes.
 - `PersonId` is the hash of the inception record. Its text form is `tnp_` followed by 52 lowercase base32 characters.
 
-The certificate of a device (the CLI does not use it yet):
+The certificate of a device:
 
 - `DeviceCert` is the statement of a root key that a node is a device of a person. [ADR 0004](adr/0004-device-certificate.md) decides its format. Its canonical bytes are 3462 bytes for a hybrid root key and a name of 6 bytes.
 - `DeviceCert::issue` signs a certificate with the current root key of an inception record. It refuses a root key that the record does not name as current. The caller gives the time of issue: the core never reads the clock.
@@ -85,8 +85,12 @@ The certificate of a device (the CLI does not use it yet):
 - `DeviceCert::from_canonical_bytes` checks the layout only. It reads a root key number other than 0, and `verify` then refuses it.
 - `DeviceRole` is `Full` or `Limited`. `Limited` holds a `DeviceActions` list, which is empty in this version.
 - `DeviceName` is at most 64 bytes of UTF-8 without a control character. It can be empty.
+- `DeviceProof` is what a device shows: the inception record of the person and the certificate. Its canonical bytes are a version, then each part behind a u16 length. `DeviceProof::verify` checks the certificate against the record of the same proof. The proof is public.
+- The text form of a proof is `tnd_` followed by base64url without padding. A parser ignores ASCII white space. The prefix and the case are exact. The proof of a hybrid root key is 5488 bytes and 7322 characters.
+- `DeviceProof::save` writes the canonical bytes to a new file and never replaces a file.
+- `RootStore::issue_device` issues a certificate for a node and returns the proof. It runs the checks of `status` first. Then it decrypts the current root key with the passphrase and checks the key against the inception record. It verifies the proof before it returns it, and it writes nothing. `net device issue` calls it and gives the time of the system clock.
 
-Planned: the commands that issue and store a certificate (1.3.4, 1.3.5) and the protocol that sends it (1.5.1).
+Planned: the command that stores a proof on the device (1.3.5) and the protocol that sends it (1.5.1).
 
 ## Discovery
 

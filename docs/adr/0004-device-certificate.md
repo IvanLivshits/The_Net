@@ -10,6 +10,7 @@ A `PersonId` is not bound to nodes, so a root key proves nothing on the network 
 - The signed fields, in this order: version (`0x01`), `PersonId` (32 bytes), `root_seq` (u32), the `NodeId` of the device (32 bytes, the Ed25519 key that iroh uses), role, name, `issued_at` (u64). The signature comes after them, behind a u16 length.
 - `root_seq` tells which root key of the person signed the certificate. 0 is the key in the inception record, and version 1 accepts only 0. After rotation the verifier holds a chain of root keys, and this field names the key without a change of format.
 - The certificate holds the `PersonId`, not the root key. The verifier also gets the inception record. It checks that `record.person_id()` is the `PersonId` of the certificate. Then it verifies the signature with `record.current()`. So the proof that a device shows is the inception record and the certificate.
+- The proof travels as a `DeviceProof`: a version (`0x01`), then the inception record and the certificate, each behind a u16 length. Its text form is `tnd_` followed by base64url without padding.
 - The verifier checks that the `NodeId` of the certificate is the key of the TLS peer.
 - The verifier trusts a `PersonId` it already knows (its own, from its own certificate). It never learns which `PersonId` to trust from the connection itself.
 - The role is a tag: `0x01` is full and `0x02` is limited. A u16 count of allowed actions follows `0x02`. Version 1 defines no actions, so the count must be 0.

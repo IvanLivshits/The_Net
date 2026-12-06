@@ -1,6 +1,6 @@
-use std::{path::Path, time::Duration};
+use std::{io, path::Path, time::Duration};
 
-use net_core::{Error, NetEvent, RootSlot, RootStatus, Route};
+use net_core::{DeviceProof, Error, NetEvent, RootSlot, RootStatus, Route};
 
 use crate::{
     input::{InputError, LIMIT},
@@ -114,6 +114,47 @@ pub fn export_warning(slot: RootSlot) -> String {
     )
 }
 
+pub fn issue_notice(proof: &DeviceProof, out: Option<&Path>) -> String {
+    let cert = proof.cert();
+    let hint = match out {
+        Some(path) => format!(
+            "Proof written to {}\n\
+             Copy this file to the device. It is public, not a secret.",
+            path.display()
+        ),
+        None => {
+            "Copy the line that starts with `tnd_` to the device. It is public, not a secret.\n\
+                 The line is long. To get a file, use `--out <FILE>`."
+                .to_string()
+        }
+    };
+
+    format!(
+        "person : {}\n\
+         device : {}\n\
+         role   : {}\n\
+         name   : {}\n\
+         {hint}",
+        cert.person_id(),
+        cert.node().short(),
+        cert.role(),
+        cert.name()
+    )
+}
+
+pub fn file_exists(path: &Path) -> String {
+    format!("{} already exists. Nothing was changed.", path.display())
+}
+
+pub fn save_refusal(error: &Error) -> Option<String> {
+    match error {
+        Error::WriteFile { path, source } if source.kind() == io::ErrorKind::AlreadyExists => {
+            Some(file_exists(path))
+        }
+        _ => None,
+    }
+}
+
 pub fn status_text(status: &RootStatus, dir: &Path) -> String {
     let algorithm = status.current().algorithm();
     let fingerprint: String = status
@@ -217,15 +258,126 @@ mod tests {
         time::Duration,
     };
 
-    use net_core::{Error, NetEvent, NodeId, PersonId, RootSlot, Route};
+    use net_core::{
+        DeviceActions, DeviceProof, DeviceRole, Error, NetEvent, NodeId, PersonId, RootSlot,
+        RootStore, Route,
+    };
 
     use crate::{input::InputError, passphrase::PassphraseError};
 
     use super::{
-        current_route_text, dial_hint, event_line, export_warning, identity_exists, import_notice,
-        import_prompt, init_notice, input_refusal, ms, passphrase_refusal, ping_line, root_refusal,
-        route_text,
+        current_route_text, dial_hint, event_line, export_warning, file_exists, identity_exists,
+        import_notice, import_prompt, init_notice, input_refusal, issue_notice, ms,
+        passphrase_refusal, ping_line, root_refusal, route_text, save_refusal,
     };
+
+    const OLD_PERSON: &str = "tnp_iwsoe3nyr37ijlzp24m6ctayr4w76vnuvm47g7jxkeimpec6sagq";
+    const NODE: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
+
+    fn proof(name: &str, role: DeviceRole) -> DeviceProof {
+        let hex = |text: &str| -> Vec<u8> {
+            (0..text.len())
+                .step_by(2)
+                .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+                .collect()
+        };
+        let dir = std::env::temp_dir().join(format!(
+            "net-cli-output-{}-{name}-{role}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("current.key"),
+            hex(&format!("0101{}", "01".repeat(32))),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("inception.record"),
+            hex(
+                "010021018a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\
+                 01fc42064cb84c9d0e7cd27498ce700ab521c1e4156d5ab8381cfa60169e04e59f",
+            ),
+        )
+        .unwrap();
+
+        let proof = RootStore::new(&dir)
+            .issue_device(
+                NODE.parse().unwrap(),
+                role,
+                name.parse().unwrap(),
+                1_765_000_000,
+                None,
+            )
+            .unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        proof
+    }
+
+    #[test]
+    fn the_issue_notice_names_the_person_the_device_the_role_and_the_name() {
+        let text = issue_notice(&proof("laptop", DeviceRole::Full), None);
+
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            [
+                format!("person : {OLD_PERSON}").as_str(),
+                "device : bf585af6f8",
+                "role   : full",
+                "name   : laptop",
+                "Copy the line that starts with `tnd_` to the device. It is public, not a secret.",
+                "The line is long. To get a file, use `--out <FILE>`.",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_issue_notice_names_the_file_when_the_proof_is_written_to_one() {
+        let limited = DeviceRole::Limited(DeviceActions::none());
+
+        let text = issue_notice(
+            &proof("sensor", limited),
+            Some(&PathBuf::from("/tmp/sensor.proof")),
+        );
+
+        assert_eq!(
+            text.lines().skip(2).collect::<Vec<_>>(),
+            [
+                "role   : limited",
+                "name   : sensor",
+                "Proof written to /tmp/sensor.proof",
+                "Copy this file to the device. It is public, not a secret.",
+            ]
+        );
+        assert!(!text.contains("tnd_"), "{text}");
+    }
+
+    #[test]
+    fn a_file_that_exists_is_reported_as_unchanged() {
+        assert_eq!(
+            file_exists(&PathBuf::from("/tmp/laptop.proof")),
+            "/tmp/laptop.proof already exists. Nothing was changed."
+        );
+    }
+
+    #[test]
+    fn only_a_write_that_found_a_file_in_the_way_has_a_special_text() {
+        let write = |kind: std::io::ErrorKind| Error::WriteFile {
+            path: PathBuf::from("/tmp/laptop.proof"),
+            source: std::io::Error::new(kind, "an error with the words already exists"),
+        };
+
+        assert_eq!(
+            save_refusal(&write(std::io::ErrorKind::AlreadyExists)).unwrap(),
+            "/tmp/laptop.proof already exists. Nothing was changed."
+        );
+        assert_eq!(save_refusal(&write(std::io::ErrorKind::NotFound)), None);
+        assert_eq!(
+            save_refusal(&write(std::io::ErrorKind::PermissionDenied)),
+            None
+        );
+        assert_eq!(save_refusal(&Error::EchoMismatch), None);
+    }
 
     #[test]
     fn the_init_notice_names_the_directory_and_the_recovery_key() {

@@ -7,8 +7,11 @@ use zeroize::Zeroizing;
 
 use crate::{
     backup::RootSlot,
+    device_cert::{DeviceCert, DeviceName, DeviceRole},
+    device_proof::DeviceProof,
     error::{Error, Result},
     fs::{create_private_dir, read_secret, write_new},
+    id::NodeId,
     passphrase::Passphrase,
     person::{InceptionRecord, PersonId},
     root::{RootKey, RootPublicKey},
@@ -151,6 +154,31 @@ impl RootStore {
 
         let key = self.load_checked(slot, passphrase, &self.load_record()?)?;
         Ok(key.to_backup(slot))
+    }
+
+    /// Issues a certificate for the device `node` and returns the proof that the device shows.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. The current root key is then
+    /// decrypted with `passphrase`, checked against the inception record, and signs the
+    /// certificate. `issued_at` is the time in seconds since the Unix epoch. The proof is
+    /// verified before it is returned. Nothing is written.
+    pub fn issue_device(
+        &self,
+        node: NodeId,
+        role: DeviceRole,
+        name: DeviceName,
+        issued_at: u64,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<DeviceProof> {
+        self.status()?;
+
+        let record = self.load_record()?;
+        let root = self.load_checked(RootSlot::Current, passphrase, &record)?;
+        let cert = DeviceCert::issue(&root, &record, node, role, name, issued_at)?;
+
+        let proof = DeviceProof::new(record, cert);
+        proof.verify()?;
+        Ok(proof)
     }
 
     /// Stores the current root key, encrypted with `passphrase`. It never replaces a key that
@@ -388,8 +416,11 @@ mod tests {
     use super::RootStore;
     use crate::{
         backup::RootSlot,
+        device_cert::{DeviceActions, DeviceRole},
+        device_proof::DeviceProof,
         error::{Error, report},
         fs::testing::TempDir,
+        id::NodeId,
         passphrase::Passphrase,
         person::{InceptionRecord, PersonId},
         root::{RootAlgorithm, RootKey},
@@ -1892,6 +1923,125 @@ mod tests {
         assert_eq!(mode(""), 0o700);
         assert_eq!(mode("current.key"), 0o600);
         assert_eq!(mode("next.key"), 0o600);
+    }
+
+    fn node() -> NodeId {
+        NodeId::new(iroh::SecretKey::from_bytes(&[4; 32]).public())
+    }
+
+    fn issue(
+        store: &RootStore,
+        role: DeviceRole,
+        passphrase: Option<&Passphrase>,
+    ) -> crate::error::Result<DeviceProof> {
+        store.issue_device(
+            node(),
+            role,
+            "laptop".parse().unwrap(),
+            1_765_000_000,
+            passphrase,
+        )
+    }
+
+    #[test]
+    fn issue_device_from_an_encrypted_store_gives_a_proof_that_verifies() {
+        let dir = TempDir::new("issue");
+        let store = store(&dir);
+        let id = store.init(&pass()).unwrap();
+        let before = contents(&store);
+
+        let limited = DeviceRole::Limited(DeviceActions::none());
+        let proof = issue(&store, limited.clone(), Some(&pass())).unwrap();
+
+        proof.verify().unwrap();
+        assert_eq!(*proof.record(), store.load_record().unwrap());
+        assert_eq!(proof.cert().person_id(), id);
+        assert_eq!(
+            proof.cert().person_id(),
+            *store.status().unwrap().person_id()
+        );
+        assert_eq!(proof.cert().node(), node());
+        assert_eq!(*proof.cert().role(), limited);
+        assert_eq!(proof.cert().name().as_str(), "laptop");
+        assert_eq!(proof.cert().issued_at(), 1_765_000_000);
+        assert_eq!(proof.cert().root_seq(), 0);
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn issue_device_with_a_wrong_passphrase_fails_and_writes_nothing() {
+        let dir = TempDir::new("issue-wrong");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+        let before = contents(&store);
+        let wrong = Passphrase::new("correct horse batterz".to_string());
+
+        let error = issue(&store, DeviceRole::Full, Some(&wrong)).unwrap_err();
+
+        assert!(matches!(error, Error::WrongPassphrase), "{error}");
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn issue_device_from_an_encrypted_store_needs_a_passphrase() {
+        let dir = TempDir::new("issue-locked");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+
+        let error = issue(&store, DeviceRole::Full, None).unwrap_err();
+
+        assert!(matches!(error, Error::PassphraseRequired), "{error}");
+    }
+
+    #[test]
+    fn issue_device_from_a_plain_store_needs_no_passphrase() {
+        let dir = TempDir::new("issue-plain");
+        let store = store(&dir);
+        plain(&store, "current.key", &RootKey::from_seed([1; 32]));
+        plain(&store, "next.key", &RootKey::from_seed([2; 32]));
+        store.save_record(&record()).unwrap();
+
+        let proof = issue(&store, DeviceRole::Full, None).unwrap();
+
+        proof.verify().unwrap();
+        assert_eq!(*proof.record(), record());
+        assert_eq!(*proof.cert().role(), DeviceRole::Full);
+    }
+
+    #[test]
+    fn issue_device_runs_the_checks_of_status_first() {
+        let dir = TempDir::new("issue-status");
+        let empty = RootStore::cheap(&dir.file("empty"));
+        let mixed = store(&dir);
+        known(&mixed);
+        std::fs::remove_file(mixed.dir.join("next.key")).unwrap();
+        mixed
+            .save_next(&RootKey::from_seed([9; 32]), &pass())
+            .unwrap();
+
+        let error = issue(&empty, DeviceRole::Full, Some(&pass())).unwrap_err();
+        assert!(matches!(error, Error::NoRoot { .. }), "{error}");
+
+        let error = issue(&mixed, DeviceRole::Full, Some(&pass())).unwrap_err();
+        assert!(
+            matches!(&error, Error::RootMismatch { path } if path.ends_with("next.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn issue_device_refuses_a_current_key_of_another_person() {
+        let dir = TempDir::new("issue-foreign");
+        let store = store(&dir);
+        plain(&store, "current.key", &RootKey::from_seed([9; 32]));
+        store.save_record(&record()).unwrap();
+
+        let error = issue(&store, DeviceRole::Full, None).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RootMismatch { path } if path.ends_with("current.key")),
+            "{error}"
+        );
     }
 
     #[test]

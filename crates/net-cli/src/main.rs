@@ -1,4 +1,5 @@
 mod cli;
+mod clock;
 mod input;
 mod output;
 mod passphrase;
@@ -6,25 +7,28 @@ mod passphrase;
 use std::{
     io::{IsTerminal, stdin},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    Discovery, Error, Events, Identity, Node, NodeConfig, NodeId, PersonId, RelayAddr, RootSlot,
-    RootStore,
+    DeviceName, DeviceProof, DeviceRole, Discovery, Error, Events, Identity, Node, NodeConfig,
+    NodeId, PersonId, RelayAddr, RootSlot, RootStore,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
 
 use crate::{
-    cli::{Cli, Cmd, RootCmd, default_key_file, default_root_dir, export_slot},
+    cli::{
+        Cli, Cmd, DeviceCmd, RootCmd, default_key_file, default_root_dir, device_role, export_slot,
+    },
+    clock::seconds_since_epoch,
     input::read_backups,
     output::{
-        current_route_text, dial_hint, event_line, export_warning, identity_exists, import_notice,
-        import_prompt, init_notice, input_refusal, passphrase_refusal, ping_line, root_refusal,
-        status_text,
+        current_route_text, dial_hint, event_line, export_warning, file_exists, identity_exists,
+        import_notice, import_prompt, init_notice, input_refusal, issue_notice, passphrase_refusal,
+        ping_line, root_refusal, save_refusal, status_text,
     },
     passphrase::{PassphraseError, choose, unlock},
 };
@@ -62,6 +66,15 @@ async fn main() -> Result<()> {
         Cmd::Root {
             cmd: RootCmd::Import { expect },
         } => root_import(cli.root_dir, expect).await,
+        Cmd::Device {
+            cmd:
+                DeviceCmd::Issue {
+                    node,
+                    name,
+                    limited,
+                    out,
+                },
+        } => device_issue(cli.root_dir, node, device_role(limited), name, out).await,
     }
 }
 
@@ -153,6 +166,66 @@ fn import(store: &RootStore, dir: &Path, expect: Option<&PersonId>) -> Result<Pe
     store
         .import(backups.current(), backups.next(), expect, &passphrase)
         .map_err(refuse)
+}
+
+async fn device_issue(
+    root_dir: Option<PathBuf>,
+    node: NodeId,
+    role: DeviceRole,
+    name: DeviceName,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let store = RootStore::new(&dir);
+    let issued_at = seconds_since_epoch(SystemTime::now())
+        .ok_or_else(|| anyhow!("the system clock is before 1970. Nothing was issued."))?;
+    let target = out.clone();
+
+    let proof = tokio::task::spawn_blocking(move || {
+        issue(&store, node, role, name, issued_at, target.as_deref())
+    })
+    .await??;
+    eprintln!("{}", issue_notice(&proof, out.as_deref()));
+    if out.is_none() {
+        println!("{proof}");
+    }
+    Ok(())
+}
+
+fn issue(
+    store: &RootStore,
+    node: NodeId,
+    role: DeviceRole,
+    name: DeviceName,
+    issued_at: u64,
+    out: Option<&Path>,
+) -> Result<DeviceProof> {
+    if let Some(path) = out
+        && path.try_exists()?
+    {
+        bail!(file_exists(path));
+    }
+
+    let proof = match store.issue_device(node, role.clone(), name.clone(), issued_at, None) {
+        Err(Error::PassphraseRequired) => {
+            let passphrase = unlock().map_err(ask_failed)?;
+            store.issue_device(node, role, name, issued_at, Some(&passphrase))
+        }
+        other => other,
+    }
+    .map_err(refuse)?;
+
+    if let Some(path) = out {
+        proof.save(path).map_err(not_saved)?;
+    }
+    Ok(proof)
+}
+
+fn not_saved(error: Error) -> anyhow::Error {
+    match save_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => error.into(),
+    }
 }
 
 fn vacant(store: &RootStore, dir: &Path) -> Result<()> {

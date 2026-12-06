@@ -261,6 +261,10 @@ pub enum Error {
     #[error("the bytes are not a device certificate: {0}")]
     InvalidDeviceCert(&'static str),
 
+    /// The bytes or the text are not a device proof.
+    #[error("the bytes are not a device proof: {0}")]
+    InvalidDeviceProof(&'static str),
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,
