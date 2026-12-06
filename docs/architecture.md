@@ -77,6 +77,8 @@ The id of a person:
 - `InceptionRecord` holds the current root public key and the hash of the next one. Its canonical bytes have a fixed layout. The record of a hybrid key is 2021 bytes.
 - `PersonId` is the hash of the inception record. Its text form is `tnp_` followed by 52 lowercase base32 characters.
 
+Planned: a device certificate, signed by a root key, binds a node to a person. [ADR 0004](adr/0004-device-certificate.md) decides its format.
+
 ## Discovery
 
 A node is dialed by key only. No public API and no command-line flag takes the
