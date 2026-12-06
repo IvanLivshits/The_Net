@@ -273,6 +273,14 @@ pub enum Error {
     #[error("the bytes are not a device certificate: {0}")]
     InvalidDeviceCert(&'static str),
 
+    /// The text is not an invite.
+    #[error("the text is not an invite")]
+    InvalidInvite,
+
+    /// The checksum of an invite does not match. A character was mistyped.
+    #[error("the invite has a mistyped character: its checksum does not match")]
+    InviteChecksum,
+
     /// The bytes or the text are not a device proof.
     #[error("the bytes are not a device proof: {0}")]
     InvalidDeviceProof(&'static str),
