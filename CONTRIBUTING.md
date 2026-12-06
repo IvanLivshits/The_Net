@@ -44,7 +44,7 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 - Transport, NAT traversal, relays and address lookup come from iroh. The Net configures them and never reimplements them.
 - The core prints nothing: no `println!` or `eprintln!` in `net-core`. Path changes, connects and disconnects leave the core as `NetEvent` values, and the CLI decides how to show them.
 - Errors are typed in the library (`thiserror`) and use `anyhow` in the binary.
-- The public API stays small: `Node::bind(config)`, `node.id()`, `node.dial(id)`, `node.events()`, `node.close()`, and the `Connection` that `dial` returns. The identity of a person adds `RootKey`, `RootPublicKey`, `RootSignature`, `RootAlgorithm`, `InceptionRecord`, `PersonId`, `RootStore`, `RootStatus`, `RootSlot` and `Passphrase`. The certificate of a device adds `DeviceCert`, `DeviceRole`, `DeviceActions`, `DeviceName` and `DeviceProof`. Everything else is `pub(crate)`.
+- The public API stays small: `Node::bind(config)`, `node.id()`, `node.dial(id)`, `node.events()`, `node.proof()`, `node.close()`, and the `Connection` that `dial` returns. The identity of a person adds `RootKey`, `RootPublicKey`, `RootSignature`, `RootAlgorithm`, `InceptionRecord`, `PersonId`, `RootStore`, `RootStatus`, `RootSlot` and `Passphrase`. The certificate of a device adds `DeviceCert`, `DeviceRole`, `DeviceActions`, `DeviceName` and `DeviceProof`. Everything else is `pub(crate)`.
 - No traits "for any transport". Newtype wrappers are enough. An abstraction appears together with a second transport.
 
 ## Code style

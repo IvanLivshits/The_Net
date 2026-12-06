@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
-    fs::{DirBuilder, File, OpenOptions, create_dir_all, hard_link, remove_file},
+    fs::{DirBuilder, File, OpenOptions, hard_link, remove_file},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -12,7 +12,7 @@ const MAX_SECRET: u64 = 4096;
 
 pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
-        create_dir_all(dir)?;
+        create_private_dir(dir)?;
     }
     write_private(path, bytes)
 }
@@ -49,6 +49,21 @@ pub(crate) fn read_secret(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     }
 
     let mut bytes = Zeroizing::new(vec![0u8; length as usize]);
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    if length > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file is too large",
+        ));
+    }
+
+    let mut bytes = vec![0u8; length as usize];
     file.read_exact(&mut bytes)?;
     Ok(bytes)
 }
@@ -138,8 +153,8 @@ mod tests {
     };
 
     use super::{
-        create, create_private_dir, read_secret, testing::TempDir, tmp_path, write_new,
-        write_private,
+        create, create_private_dir, read_limited, read_secret, testing::TempDir, tmp_path,
+        write_new, write_private,
     };
 
     fn names(dir: &Path) -> Vec<String> {
@@ -195,6 +210,38 @@ mod tests {
         create(&path, &[3u8; 32]).unwrap();
 
         assert_eq!(read(&path).unwrap(), [3u8; 32]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_limits_the_directories_that_it_makes_to_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("create-mode");
+        let path = dir.file("a").join("b").join("node.key");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        create(&path, &[3u8; 32]).unwrap();
+
+        assert_eq!(mode(&dir.file("a")), 0o700);
+        assert_eq!(mode(&dir.file("a").join("b")), 0o700);
+        assert_eq!(mode(&path), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_leaves_the_mode_of_a_directory_that_exists() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("create-existing");
+        let shared = dir.file("shared");
+        std::fs::create_dir(&shared).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        create(&shared.join("node.key"), &[3u8; 32]).unwrap();
+
+        let mode = std::fs::metadata(&shared).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
     }
 
     #[test]
@@ -310,6 +357,25 @@ mod tests {
         write(&path, [6u8; 34]).unwrap();
 
         assert_eq!(*read_secret(&path).unwrap(), [6u8; 34]);
+    }
+
+    #[test]
+    fn read_limited_returns_the_bytes_of_a_file_up_to_the_limit() {
+        let dir = TempDir::new("read-limited");
+        let fits = dir.file("fits");
+        let large = dir.file("large");
+        write(&fits, vec![7u8; 100]).unwrap();
+        write(&large, vec![7u8; 101]).unwrap();
+
+        assert_eq!(read_limited(&fits, 100).unwrap(), vec![7u8; 100]);
+        assert_eq!(
+            read_limited(&large, 100).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            read_limited(&dir.file("absent"), 100).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]

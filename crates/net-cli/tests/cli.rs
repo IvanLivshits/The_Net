@@ -147,6 +147,22 @@ fn the_first_run_reports_the_new_key_file_and_later_runs_do_not() {
     assert!(!String::from_utf8_lossy(&second.stderr).contains("New node key"));
 }
 
+#[cfg(unix)]
+#[test]
+fn id_creates_the_directory_of_the_key_for_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("id-mode");
+    let home = dir.file("home").join(".thenet");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+    node_id(&home.join("node.key"));
+
+    assert_eq!(mode(&home), 0o700);
+    assert_eq!(mode(&dir.file("home")), 0o700);
+    assert_eq!(mode(&home.join("node.key")), 0o600);
+}
+
 #[test]
 fn help_describes_every_command_and_flag() {
     let dir = TempDir::new("help");
@@ -191,8 +207,25 @@ fn help_describes_every_command_and_flag() {
     ] {
         assert!(root.contains(about), "missing `{about}` in:\n{root}");
     }
-    let about = "Issue the proof that a device belongs to the person, signed by the root key";
-    assert!(device.contains(about), "missing `{about}` in:\n{device}");
+    for about in [
+        "Issue the proof that a device belongs to the person, signed by the root key",
+        "Store the proof on the device that it was issued for, next to the node key",
+        "Show the proof that is stored on this device",
+    ] {
+        assert!(device.contains(about), "missing `{about}` in:\n{device}");
+    }
+    let install = stdout(
+        &net(&key_file)
+            .args(["device", "install", "--help"])
+            .output()
+            .unwrap(),
+    );
+    for text in [
+        "The proof as text, or `-` to read it from standard input",
+        "Read the proof from a file that `net device issue --out` wrote",
+    ] {
+        assert!(install.contains(text), "missing `{text}` in:\n{install}");
+    }
     for text in [
         "Public key of the device, as printed by `net id` on that device",
         "Name of the device, for people to read: at most 64 bytes",
@@ -1344,4 +1377,268 @@ fn a_plain_store_of_an_older_version_issues_without_a_passphrase() {
     proof.verify().unwrap();
     assert_eq!(proof.cert().person_id().to_string(), OLD_PERSON);
     assert_eq!(stdout(&output).trim_end().len(), 4 + 303);
+}
+
+struct Issued {
+    dir: TempDir,
+    person: String,
+    node: String,
+    proof: String,
+}
+
+fn issued(name: &str) -> Issued {
+    let dir = TempDir::new(name);
+    let person = person(&dir);
+    let node = node_id(&dir.file("device.key"));
+    let output = device_issue(&dir, &["--node", &node, "--name", "laptop"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let proof = stdout(&output).trim().to_string();
+    Issued {
+        dir,
+        person,
+        node,
+        proof,
+    }
+}
+
+fn device(key_file: &Path, args: &[&str]) -> Output {
+    net(key_file).arg("device").args(args).output().unwrap()
+}
+
+#[test]
+fn an_issued_proof_is_installed_on_its_device_and_shown() {
+    let issued = issued("install");
+    let key_file = issued.dir.file("device.key");
+    let stored = issued.dir.file("device.proof");
+
+    let install = device(&key_file, &["install", &issued.proof]);
+
+    assert!(install.status.success(), "{}", stderr(&install));
+    assert!(stdout(&install).is_empty(), "{}", stdout(&install));
+    let err = stderr(&install);
+    for line in [
+        format!("person : {}", issued.person),
+        format!("device : {}", &issued.node[..10]),
+        "role   : full".to_string(),
+        "name   : laptop".to_string(),
+        format!("Proof stored in {}", stored.display()),
+    ] {
+        assert!(err.contains(&line), "missing `{line}` in:\n{err}");
+    }
+    let proof = net_core::DeviceProof::load(&stored).unwrap();
+    assert_eq!(proof.to_string(), issued.proof);
+
+    let show = device(&key_file, &["show"]);
+
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert_eq!(
+        stdout(&show).lines().collect::<Vec<_>>(),
+        [
+            format!("person : {}", issued.person),
+            format!("device : {}", &issued.node[..10]),
+            "role   : full".to_string(),
+            "name   : laptop".to_string(),
+            format!("stored : {}", stored.display()),
+        ]
+    );
+}
+
+#[test]
+fn a_proof_is_installed_from_standard_input_and_from_a_file() {
+    let issued = issued("install-sources");
+    let dir = &issued.dir;
+    let (piped, filed) = (dir.file("piped.key"), dir.file("filed.key"));
+    std::fs::copy(dir.file("device.key"), &piped).unwrap();
+    std::fs::copy(dir.file("device.key"), &filed).unwrap();
+    let out = dir.file("laptop.bin");
+    let written = device_issue(
+        dir,
+        &["--node", &issued.node, "--name", "laptop"]
+            .into_iter()
+            .chain(["--out", out.to_str().unwrap()])
+            .collect::<Vec<_>>(),
+    );
+    assert!(written.status.success(), "{}", stderr(&written));
+
+    let mut child = net(&piped)
+        .args(["device", "install", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "  {}  ", issued.proof).unwrap();
+    }
+    let from_stdin = child.wait_with_output().unwrap();
+    let from_file = device(&filed, &["install", "--from-file", out.to_str().unwrap()]);
+
+    assert!(from_stdin.status.success(), "{}", stderr(&from_stdin));
+    assert!(from_file.status.success(), "{}", stderr(&from_file));
+    let piped = net_core::DeviceProof::load(&dir.file("piped.proof")).unwrap();
+    let filed = net_core::DeviceProof::load(&dir.file("filed.proof")).unwrap();
+    assert_eq!(piped.to_string(), issued.proof);
+    assert_eq!(filed.cert().node().to_string(), issued.node);
+    assert_eq!(filed.cert().person_id().to_string(), issued.person);
+    assert!(!dir.file("device.proof").exists());
+}
+
+#[test]
+fn a_proof_is_not_installed_on_a_device_with_another_key() {
+    let issued = issued("install-foreign");
+    let key_file = issued.dir.file("other.key");
+    let other = node_id(&key_file);
+
+    let install = device(&key_file, &["install", &issued.proof]);
+
+    assert_eq!(install.status.code(), Some(1));
+    assert!(stdout(&install).is_empty());
+    let expected = format!(
+        "this proof is for device {}, this device is {}. Nothing was changed.",
+        &issued.node[..10],
+        &other[..10]
+    );
+    assert!(stderr(&install).contains(&expected), "{}", stderr(&install));
+    assert!(!issued.dir.file("other.proof").exists());
+
+    let show = device(&key_file, &["show"]);
+    assert_eq!(show.status.code(), Some(1));
+    assert!(
+        stderr(&show).contains("no device proof installed."),
+        "{}",
+        stderr(&show)
+    );
+}
+
+#[test]
+fn a_second_install_fails_and_leaves_the_proof_unchanged() {
+    let issued = issued("install-twice");
+    let key_file = issued.dir.file("device.key");
+    let stored = issued.dir.file("device.proof");
+    assert!(
+        device(&key_file, &["install", &issued.proof])
+            .status
+            .success()
+    );
+    let before = std::fs::read(&stored).unwrap();
+
+    let second = device(&key_file, &["install", &issued.proof]);
+
+    assert_eq!(second.status.code(), Some(1));
+    assert!(
+        stderr(&second).contains(&format!(
+            "{} already exists. Nothing was changed.",
+            stored.display()
+        )),
+        "{}",
+        stderr(&second)
+    );
+    assert_eq!(std::fs::read(&stored).unwrap(), before);
+}
+
+#[test]
+fn text_that_is_not_a_proof_is_not_installed() {
+    let dir = TempDir::new("install-invalid");
+    let key_file = dir.file("device.key");
+
+    for (text, reason) in [
+        ("hello", "the text does not start with `tnd_`"),
+        ("tnd_!!!", "the text is not base64url"),
+        ("tnd_AQ", "the bytes end too early"),
+    ] {
+        let install = device(&key_file, &["install", text]);
+
+        assert_eq!(install.status.code(), Some(1), "{text}");
+        assert!(
+            stderr(&install).contains(&format!("this is not a device proof: {reason}.")),
+            "{}",
+            stderr(&install)
+        );
+    }
+    let missing = device(
+        &key_file,
+        &[
+            "install",
+            "--from-file",
+            dir.file("absent").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("does not exist"),
+        "{}",
+        stderr(&missing)
+    );
+    assert!(!dir.file("device.proof").exists());
+    assert!(!key_file.exists());
+}
+
+#[test]
+fn device_install_takes_exactly_one_source() {
+    let dir = TempDir::new("install-args");
+    let key_file = dir.file("device.key");
+
+    let none = device(&key_file, &["install"]);
+    let both = device(&key_file, &["install", "tnd_AQ", "--from-file", "x"]);
+
+    assert_eq!(none.status.code(), Some(2));
+    assert_eq!(both.status.code(), Some(2));
+    assert!(!key_file.exists());
+}
+
+#[test]
+fn device_show_without_a_proof_points_to_device_issue_and_creates_nothing() {
+    let dir = TempDir::new("show-none");
+    let key_file = dir.file("device.key");
+
+    let show = device(&key_file, &["show"]);
+
+    assert_eq!(show.status.code(), Some(1));
+    assert!(stdout(&show).is_empty());
+    assert!(
+        stderr(&show).contains(
+            "no device proof installed. Get one with `net device issue` on the root machine."
+        ),
+        "{}",
+        stderr(&show)
+    );
+    assert!(!key_file.exists());
+}
+
+#[test]
+fn device_show_refuses_a_proof_file_that_was_changed() {
+    let issued = issued("show-tampered");
+    let key_file = issued.dir.file("device.key");
+    let stored = issued.dir.file("device.proof");
+    assert!(
+        device(&key_file, &["install", &issued.proof])
+            .status
+            .success()
+    );
+    let mut bytes = std::fs::read(&stored).unwrap();
+    let issued_at = 1 + 2 + 2021 + 2 + 85;
+    bytes[issued_at] ^= 0x01;
+    std::fs::write(&stored, bytes).unwrap();
+
+    let show = device(&key_file, &["show"]);
+
+    assert_eq!(show.status.code(), Some(1));
+    assert!(stdout(&show).is_empty());
+    assert!(
+        stderr(&show).contains("the device proof is not valid: the signature is not valid."),
+        "{}",
+        stderr(&show)
+    );
+}
+
+#[test]
+fn id_does_not_need_and_does_not_read_the_proof() {
+    let dir = TempDir::new("id-proof");
+    let key_file = dir.file("device.key");
+    let id = node_id(&key_file);
+    std::fs::write(dir.file("device.proof"), b"not a proof").unwrap();
+
+    assert_eq!(node_id(&key_file), id);
 }

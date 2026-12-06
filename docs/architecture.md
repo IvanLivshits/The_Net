@@ -35,6 +35,7 @@ A node:
 - `node.id()` returns the `NodeId` of the node.
 - `node.dial(NodeId)` connects to another node and returns a `Connection`.
 - `node.events()` returns the stream of events (`Events`).
+- `node.proof()` returns the device proof of the node, if it has one.
 - `node.close()` stops the node.
 
 A `Connection`:
@@ -46,7 +47,7 @@ A `Connection`:
 
 Configuration and identity:
 
-- `NodeConfig { identity, discovery, port }`.
+- `NodeConfig { identity, discovery, port, proof }`.
 - `Identity` is the secret key of a node. It is loaded from a key file or
   generated, and it is never printed.
 - `NodeId` is the public key. It can be parsed from text and printed.
@@ -90,7 +91,11 @@ The certificate of a device:
 - `DeviceProof::save` writes the canonical bytes to a new file and never replaces a file.
 - `RootStore::issue_device` issues a certificate for a node and returns the proof. It runs the checks of `status` first. Then it decrypts the current root key with the passphrase and checks the key against the inception record. It verifies the proof before it returns it, and it writes nothing. `net device issue` calls it and gives the time of the system clock.
 
-Planned: the command that stores a proof on the device (1.3.5) and the protocol that sends it (1.5.1).
+- `DeviceProof::load` reads a proof from a file of at most 16 KiB and verifies it.
+- `DeviceProof::install` stores a proof on its device. It verifies the proof first and refuses a proof for another node. `net device install` calls it and `net device show` prints the stored proof.
+- `NodeConfig` has an optional `proof`. `Node::bind` verifies it and does not start with a proof that is not valid or that names another node. `node.proof()` returns it. `net listen` and `net dial` pass the proof that lies next to the node key. [Storage](storage.md) lists the files.
+
+Planned: the protocol that sends a proof to a peer (1.5.1).
 
 ## Discovery
 

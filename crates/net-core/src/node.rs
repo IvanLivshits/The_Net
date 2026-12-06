@@ -10,6 +10,7 @@ use tokio::{sync::broadcast, task::JoinHandle};
 use crate::{
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
+    device_proof::DeviceProof,
     error::{Error, Result, report},
     event::{Events, NetEvent},
     id::NodeId,
@@ -30,11 +31,19 @@ pub struct Node {
     backlog: Mutex<Option<broadcast::Receiver<NetEvent>>>,
     accepting: JoinHandle<()>,
     announcing: Option<JoinHandle<()>>,
+    proof: Option<DeviceProof>,
 }
 
 impl Node {
     /// Starts a node with the given configuration.
+    ///
+    /// A proof in the configuration is verified first. The node does not start with a proof
+    /// that is not valid or that was issued for another node.
     pub async fn bind(config: NodeConfig) -> Result<Self> {
+        if let Some(proof) = &config.proof {
+            proof.belongs_to(&config.identity.id())?;
+        }
+
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
         let (endpoint, directory, announcing) = match config.discovery {
@@ -57,7 +66,13 @@ impl Node {
             directory,
             endpoint,
             events,
+            proof: config.proof,
         })
+    }
+
+    /// The proof that this node is a device of a person, if the node has one.
+    pub fn proof(&self) -> Option<&DeviceProof> {
+        self.proof.as_ref()
     }
 
     /// The key other nodes use to reach this one.
@@ -178,5 +193,83 @@ async fn accept(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Node;
+    use crate::{
+        config::{Discovery, LocalDirectory, NodeConfig},
+        device_proof::{DeviceProof, testing::proof_for},
+        error::Error,
+        identity::Identity,
+    };
+
+    fn config(identity: Identity, proof: Option<DeviceProof>) -> NodeConfig {
+        NodeConfig {
+            identity,
+            discovery: Discovery::Local(LocalDirectory::new()),
+            port: None,
+            proof,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_without_a_proof_has_none() {
+        let node = Node::bind(config(Identity::generate(), None))
+            .await
+            .unwrap();
+
+        assert_eq!(node.proof(), None);
+    }
+
+    #[tokio::test]
+    async fn a_node_keeps_the_proof_that_was_issued_for_it() {
+        let identity = Identity::generate();
+        let proof = proof_for(identity.id());
+
+        let node = Node::bind(config(identity, Some(proof.clone())))
+            .await
+            .unwrap();
+
+        assert_eq!(node.proof(), Some(&proof));
+        assert_eq!(node.proof().unwrap().cert().node(), node.id());
+    }
+
+    #[tokio::test]
+    async fn a_node_does_not_start_with_the_proof_of_another_node() {
+        let identity = Identity::generate();
+        let own = identity.id();
+        let stranger = Identity::generate().id();
+
+        let error = Node::bind(config(identity, Some(proof_for(stranger))))
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                Error::ProofForAnotherDevice { expected, found }
+                    if expected == own && found == stranger
+            ),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_does_not_start_with_a_proof_that_does_not_verify() {
+        let identity = Identity::generate();
+        let good = proof_for(identity.id());
+        let mut bytes = good.to_canonical_bytes();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x01;
+        let forged = DeviceProof::from_canonical_bytes(&bytes).unwrap();
+
+        let error = Node::bind(config(identity, Some(forged)))
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, Error::BadSignature), "{error}");
     }
 }
