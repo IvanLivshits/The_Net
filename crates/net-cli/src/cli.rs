@@ -1,7 +1,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use clap::{ArgGroup, Parser, Subcommand};
-use net_core::{NodeId, PersonId, RelayAddr, RootSlot};
+use net_core::{DeviceActions, DeviceName, DeviceRole, NodeId, PersonId, RelayAddr, RootSlot};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -63,6 +63,42 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: RootCmd,
     },
+    #[command(about = "Manage the devices of a person")]
+    Device {
+        #[command(subcommand)]
+        cmd: DeviceCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeviceCmd {
+    #[command(
+        about = "Issue the proof that a device belongs to the person, signed by the root key"
+    )]
+    Issue {
+        #[arg(
+            long,
+            value_name = "NODE_ID",
+            help = "Public key of the device, as printed by `net id` on that device"
+        )]
+        node: NodeId,
+        #[arg(
+            long,
+            help = "Name of the device, for people to read: at most 64 bytes"
+        )]
+        name: DeviceName,
+        #[arg(
+            long,
+            help = "Give the device the limited role instead of the full role"
+        )]
+        limited: bool,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Write the proof to a new file instead of printing it"
+        )]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -104,6 +140,14 @@ pub fn export_slot(next: bool) -> RootSlot {
     }
 }
 
+pub fn device_role(limited: bool) -> DeviceRole {
+    if limited {
+        DeviceRole::Limited(DeviceActions::none())
+    } else {
+        DeviceRole::Full
+    }
+}
+
 pub fn default_key_file() -> PathBuf {
     home().join(".thenet").join("node.key")
 }
@@ -127,10 +171,11 @@ mod tests {
     use std::path::Path;
 
     use clap::{Parser, error::ErrorKind};
-    use net_core::RootSlot;
+    use net_core::{DeviceActions, DeviceRole, RootSlot};
 
     use super::{
-        Cli, Cmd, RootCmd, default_key_file, default_root_dir, export_slot, home, home_from,
+        Cli, Cmd, DeviceCmd, RootCmd, default_key_file, default_root_dir, device_role, export_slot,
+        home, home_from,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -304,6 +349,83 @@ mod tests {
         let error = parse_import(&["tnk_aeaq"]).unwrap_err();
 
         assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+    }
+
+    fn parse_issue(args: &[&str]) -> Result<DeviceCmd, clap::Error> {
+        let args = ["net", "device", "issue"].iter().chain(args);
+        let Cmd::Device { cmd } = Cli::try_parse_from(args)?.cmd else {
+            panic!("expected device issue");
+        };
+        Ok(cmd)
+    }
+
+    #[test]
+    fn device_issue_reads_the_node_and_the_name() {
+        let DeviceCmd::Issue {
+            node,
+            name,
+            limited,
+            out,
+        } = parse_issue(&["--node", KEY, "--name", "laptop"]).unwrap();
+
+        assert_eq!(node.to_string(), KEY);
+        assert_eq!(name.as_str(), "laptop");
+        assert!(!limited);
+        assert_eq!(out, None);
+    }
+
+    #[test]
+    fn device_issue_reads_the_limited_role_and_the_file() {
+        let DeviceCmd::Issue { limited, out, .. } = parse_issue(&[
+            "--node",
+            KEY,
+            "--name",
+            "",
+            "--limited",
+            "--out",
+            "/tmp/laptop.proof",
+        ])
+        .unwrap();
+
+        assert!(limited);
+        assert_eq!(out.as_deref(), Some(Path::new("/tmp/laptop.proof")));
+    }
+
+    #[test]
+    fn device_issue_requires_the_node_and_the_name() {
+        for args in [&["--node", KEY][..], &["--name", "laptop"], &[]] {
+            let error = parse_issue(args).unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        }
+    }
+
+    #[test]
+    fn device_issue_rejects_a_node_that_is_not_a_key_and_a_name_that_is_not_valid() {
+        let long = "a".repeat(65);
+        for args in [
+            ["--node", "hello", "--name", "laptop"],
+            ["--node", KEY, "--name", "lap\x1btop"],
+            ["--node", KEY, "--name", long.as_str()],
+        ] {
+            let error = parse_issue(&args).unwrap_err();
+
+            assert_eq!(error.kind(), ErrorKind::ValueValidation, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_role_is_full_unless_limited_is_asked_for() {
+        assert_eq!(device_role(false), DeviceRole::Full);
+        assert_eq!(
+            device_role(true),
+            DeviceRole::Limited(DeviceActions::none())
+        );
+    }
+
+    #[test]
+    fn device_requires_a_subcommand() {
+        assert!(Cli::try_parse_from(["net", "device"]).is_err());
     }
 
     #[test]

@@ -50,6 +50,15 @@ impl DeviceRole {
     }
 }
 
+impl fmt::Display for DeviceRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Full => "full",
+            Self::Limited(_) => "limited",
+        })
+    }
+}
+
 /// The actions that a limited device can do. This version defines no actions, so the list
 /// is always empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -645,6 +654,12 @@ mod tests {
         assert_ne!(DeviceRole::Full, limited());
         assert_eq!(DeviceActions::none(), DeviceActions::none());
         assert_eq!(DeviceActions::none().count(), 0);
+    }
+
+    #[test]
+    fn a_role_is_shown_by_its_name() {
+        assert_eq!(DeviceRole::Full.to_string(), "full");
+        assert_eq!(limited().to_string(), "limited");
     }
 
     #[test]

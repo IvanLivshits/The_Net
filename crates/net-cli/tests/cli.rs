@@ -155,6 +155,13 @@ fn help_describes_every_command_and_flag() {
     let top = stdout(&net(&key_file).arg("--help").output().unwrap());
     let dial = stdout(&net(&key_file).args(["dial", "--help"]).output().unwrap());
     let root = stdout(&net(&key_file).args(["root", "--help"]).output().unwrap());
+    let device = stdout(&net(&key_file).args(["device", "--help"]).output().unwrap());
+    let issue = stdout(
+        &net(&key_file)
+            .args(["device", "issue", "--help"])
+            .output()
+            .unwrap(),
+    );
 
     for text in [
         "Connect devices by public key instead of IP address",
@@ -166,6 +173,7 @@ fn help_describes_every_command_and_flag() {
         "UDP port to bind",
         "Manage the identity of a person",
         "Directory with the root keys of the person",
+        "Manage the devices of a person",
     ] {
         assert!(top.contains(text), "missing `{text}` in:\n{top}");
     }
@@ -182,6 +190,16 @@ fn help_describes_every_command_and_flag() {
         "Restore an identity from its two backup strings, read from standard input",
     ] {
         assert!(root.contains(about), "missing `{about}` in:\n{root}");
+    }
+    let about = "Issue the proof that a device belongs to the person, signed by the root key";
+    assert!(device.contains(about), "missing `{about}` in:\n{device}");
+    for text in [
+        "Public key of the device, as printed by `net id` on that device",
+        "Name of the device, for people to read: at most 64 bytes",
+        "Give the device the limited role instead of the full role",
+        "Write the proof to a new file instead of printing it",
+    ] {
+        assert!(issue.contains(text), "missing `{text}` in:\n{issue}");
     }
     assert!(!key_file.exists());
 }
@@ -1063,4 +1081,267 @@ fn id_works_with_the_environment_and_does_not_create_the_root_directory() {
     assert_eq!(id.trim().len(), 64, "{id}");
     assert!(id.trim().chars().all(|c| c.is_ascii_hexdigit()), "{id}");
     assert!(!root_dir.exists());
+}
+
+fn device_issue(dir: &TempDir, args: &[&str]) -> Output {
+    net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["device", "issue"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn person(dir: &TempDir) -> String {
+    let init = root(dir, &["init"]);
+    assert!(init.status.success(), "{}", stderr(&init));
+    stdout(&init).trim().to_string()
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn device_issue_prints_only_the_proof_on_stdout() {
+    let dir = TempDir::new("issue");
+    let person = person(&dir);
+    let node = node_id(&dir.file("device.key"));
+    let before = files(&dir.file("root"));
+    let started = now();
+
+    let output = device_issue(&dir, &["--node", &node, "--name", "laptop"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.starts_with("tnd_"), "{out}");
+    assert_eq!(out.trim_end().len(), 7322);
+    let proof: net_core::DeviceProof = out.parse().unwrap();
+    proof.verify().unwrap();
+    let cert = proof.cert();
+    assert_eq!(cert.person_id().to_string(), person);
+    assert_eq!(cert.node().to_string(), node);
+    assert_eq!(*cert.role(), net_core::DeviceRole::Full);
+    assert_eq!(cert.name().as_str(), "laptop");
+    assert!((started..=now()).contains(&cert.issued_at()));
+    assert_eq!(files(&dir.file("root")), before);
+}
+
+#[test]
+fn device_issue_describes_the_certificate_on_stderr() {
+    let dir = TempDir::new("issue-notice");
+    let person = person(&dir);
+    let node = node_id(&dir.file("device.key"));
+
+    let output = device_issue(&dir, &["--node", &node, "--name", "laptop"]);
+
+    let err = stderr(&output);
+    for line in [
+        format!("person : {person}"),
+        format!("device : {}", &node[..10]),
+        "role   : full".to_string(),
+        "name   : laptop".to_string(),
+        "It is public, not a secret.".to_string(),
+        "`--out <FILE>`".to_string(),
+    ] {
+        assert!(err.contains(&line), "missing `{line}` in:\n{err}");
+    }
+    assert!(!err.contains(PASSPHRASE), "{err}");
+}
+
+#[test]
+fn device_issue_writes_the_proof_to_a_new_file_and_never_replaces_it() {
+    let dir = TempDir::new("issue-out");
+    person(&dir);
+    let node = node_id(&dir.file("device.key"));
+    let path = dir.file("laptop.proof");
+    let out = path.to_str().unwrap();
+
+    let first = device_issue(&dir, &["--node", &node, "--name", "laptop", "--out", out]);
+
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(stdout(&first).is_empty(), "{}", stdout(&first));
+    assert!(
+        stderr(&first).contains(&format!("Proof written to {out}")),
+        "{}",
+        stderr(&first)
+    );
+    let bytes = std::fs::read(&path).unwrap();
+    let proof = net_core::DeviceProof::from_canonical_bytes(&bytes).unwrap();
+    proof.verify().unwrap();
+    assert_eq!(proof.cert().name().as_str(), "laptop");
+
+    let second = net_env(&dir.file("node.key"), &dir.file("root"))
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .stdin(Stdio::null())
+        .args(["device", "issue", "--node", &node, "--name", "other"])
+        .args(["--out", out])
+        .output()
+        .unwrap();
+
+    assert_eq!(second.status.code(), Some(1));
+    assert!(stdout(&second).is_empty());
+    assert!(
+        stderr(&second).contains(&format!("{out} already exists. Nothing was changed.")),
+        "{}",
+        stderr(&second)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let proofs = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains("proof"))
+        .count();
+    assert_eq!(proofs, 1);
+}
+
+#[test]
+fn device_issue_gives_the_limited_role_when_asked() {
+    let dir = TempDir::new("issue-limited");
+    person(&dir);
+    let node = node_id(&dir.file("device.key"));
+
+    let output = device_issue(&dir, &["--node", &node, "--name", "sensor", "--limited"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let proof: net_core::DeviceProof = stdout(&output).parse().unwrap();
+    proof.verify().unwrap();
+    assert_eq!(proof.cert().role().to_string(), "limited");
+    assert_ne!(*proof.cert().role(), net_core::DeviceRole::Full);
+    assert!(
+        stderr(&output).contains("role   : limited"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn device_issue_refuses_a_bad_name_before_it_asks_for_the_passphrase() {
+    let dir = TempDir::new("issue-name");
+    person(&dir);
+    let node = node_id(&dir.file("device.key"));
+    let long = "a".repeat(65);
+
+    for name in ["lap\x1b[2Jtop", long.as_str(), "two\nlines"] {
+        let output = net_env(&dir.file("node.key"), &dir.file("root"))
+            .env_remove("NET_ROOT_PASSPHRASE")
+            .stdin(Stdio::null())
+            .args(["device", "issue", "--node", &node, "--name", name])
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(2), "{name:?}");
+        assert!(stdout(&output).is_empty(), "{name:?}");
+        let err = stderr(&output);
+        assert!(err.contains("the name of a device is not valid"), "{err}");
+        assert!(!err.contains("passphrase"), "{err}");
+    }
+
+    let longest = "a".repeat(64);
+    let output = device_issue(&dir, &["--node", &node, "--name", &longest]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn device_issue_does_not_create_the_node_key() {
+    let dir = TempDir::new("issue-no-key");
+    person(&dir);
+    let node = node_id(&dir.file("device.key"));
+
+    let output = device_issue(&dir, &["--node", &node, "--name", "laptop"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!dir.file("node.key").exists());
+    assert!(!stderr(&output).contains("New node key"));
+}
+
+#[test]
+fn device_issue_with_a_wrong_passphrase_prints_and_writes_nothing() {
+    let dir = TempDir::new("issue-wrong");
+    person(&dir);
+    let node = node_id(&dir.file("device.key"));
+    let path = dir.file("laptop.proof");
+
+    for out in [None, Some(path.to_str().unwrap())] {
+        let output = net_env(&dir.file("node.key"), &dir.file("root"))
+            .env("NET_ROOT_PASSPHRASE", "another horse battery")
+            .args(["device", "issue", "--node", &node, "--name", "laptop"])
+            .args(out.map(|file| ["--out", file]).into_iter().flatten())
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        let err = stderr(&output);
+        assert!(err.contains("wrong passphrase."), "{err}");
+        assert!(
+            !err.contains("another horse") && !err.contains("person"),
+            "{err}"
+        );
+    }
+    assert!(!path.exists());
+}
+
+#[test]
+fn device_issue_without_an_identity_points_to_root_init() {
+    let dir = TempDir::new("issue-no-root");
+    let node = node_id(&dir.file("device.key"));
+
+    let output = device_issue(&dir, &["--node", &node, "--name", "laptop"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output).contains("Create one with `net root init`."),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!dir.file("root").exists());
+}
+
+#[test]
+fn device_issue_refuses_a_store_with_a_key_of_another_identity() {
+    let dir = TempDir::new("issue-mismatch");
+    person(&dir);
+    let other = TempDir::new("issue-mismatch-other");
+    person(&other);
+    std::fs::copy(
+        other.file("root").join("current.key"),
+        dir.file("root").join("current.key"),
+    )
+    .unwrap();
+    let node = node_id(&dir.file("device.key"));
+
+    let output = device_issue(&dir, &["--node", &node, "--name", "laptop"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output).contains("current.key does not belong to the identity in"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn a_plain_store_of_an_older_version_issues_without_a_passphrase() {
+    let dir = TempDir::new("issue-plain");
+    old_store(&dir.file("root"));
+    let node = node_id(&dir.file("device.key"));
+
+    let output = net_env(&dir.file("node.key"), &dir.file("root"))
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .stdin(Stdio::null())
+        .args(["device", "issue", "--node", &node, "--name", "laptop"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let proof: net_core::DeviceProof = stdout(&output).parse().unwrap();
+    proof.verify().unwrap();
+    assert_eq!(proof.cert().person_id().to_string(), OLD_PERSON);
+    assert_eq!(stdout(&output).trim_end().len(), 4 + 303);
 }

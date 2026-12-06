@@ -89,6 +89,19 @@ rm -r ~/.thenet/root && mv ~/.thenet/root-new ~/.thenet/root
 
 Before the last command, check that `show` prints the same person and `encrypted: yes`.
 
+Issue the proof that a device belongs to you. Run the command on the machine that holds the root keys.
+
+```
+net device issue --node <NODE_ID> --name <NAME>
+net device issue --node <NODE_ID> --name <NAME> --limited --out <FILE>
+```
+
+`<NODE_ID>` is the key that `net id` prints on the device. The command does not read or create the node key of this machine. `<NAME>` is for people to read. It has at most 64 bytes and no control characters.
+
+The command asks for the passphrase. It prints the proof as one line that starts with `tnd_`. The line has about 7300 characters. With `--out`, the command writes the proof to a new file and prints nothing to standard output. It never replaces a file.
+
+The proof holds the inception record of the person and the certificate of the device. It is public, not a secret. Copy it to the device. With `--limited`, the device gets the limited role. This version defines no actions for that role.
+
 ### Global flags
 
 | Flag | Environment variable | Meaning |
