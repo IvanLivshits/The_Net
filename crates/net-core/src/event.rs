@@ -4,7 +4,21 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{config::RelayAddr, id::NodeId, person::PersonId};
 
+/// Which side opened a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Direction {
+    /// The peer dialed this node.
+    Incoming,
+    /// This node dialed the peer.
+    Outgoing,
+}
+
 /// Something that happened inside a node.
+///
+/// Every connection gives the same events on both sides, in this order: `Connected`, then
+/// one of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer`, then
+/// `Disconnected`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NetEvent {
@@ -15,24 +29,30 @@ pub enum NetEvent {
     },
     /// No relay answered in time. Other nodes cannot find this one by key.
     RelayUnreachable,
-    /// A peer connected to this node.
+    /// A connection with a peer opened. The hello comes next.
     Connected {
         /// The key of the peer.
         peer: NodeId,
+        /// Which side opened the connection.
+        direction: Direction,
     },
-    /// A peer that connected to this node sent a good hello.
+    /// The hello with a peer was good, and this node admits the peer.
     PeerIdentified {
         /// The key of the peer.
         peer: NodeId,
         /// The person that the peer belongs to, if the peer sent a proof.
         person: Option<PersonId>,
+        /// Which side opened the connection.
+        direction: Direction,
     },
-    /// The hello of a peer that connected to this node failed. The connection was closed.
+    /// The hello with a peer failed. The connection was closed.
     HelloFailed {
         /// The key of the peer.
         peer: NodeId,
         /// What went wrong. The text holds nothing that the peer sent.
         reason: &'static str,
+        /// Which side opened the connection.
+        direction: Direction,
     },
     /// This node turned a peer away after a good hello, because of its access policy.
     /// The connection was closed.
@@ -43,11 +63,22 @@ pub enum NetEvent {
         person: Option<PersonId>,
         /// Why the peer was turned away. The text holds nothing that the peer sent.
         reason: &'static str,
+        /// Which side opened the connection.
+        direction: Direction,
     },
-    /// A peer that had connected to this node went away.
+    /// The peer turned this node away, because of its access policy. The connection was closed.
+    RejectedByPeer {
+        /// The key of the peer.
+        peer: NodeId,
+        /// Which side opened the connection.
+        direction: Direction,
+    },
+    /// A connection with a peer closed. It comes one time for each `Connected`.
     Disconnected {
         /// The key of the peer.
         peer: NodeId,
+        /// Which side opened the connection.
+        direction: Direction,
     },
     /// An incoming connection failed before it was established.
     ConnectionFailed {

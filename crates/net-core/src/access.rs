@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::person::PersonId;
 
 pub(crate) const NO_PROOF: &str = "the peer has no device proof";
@@ -21,6 +23,15 @@ impl Access {
             Some(_) => Self::OwnDevices,
             None => Self::Open,
         }
+    }
+}
+
+impl fmt::Display for Access {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Open => "open",
+            Self::OwnDevices => "own devices only",
+        })
     }
 }
 
@@ -48,6 +59,12 @@ mod tests {
     fn the_access_follows_the_proof() {
         assert_eq!(Access::of(None), Access::Open);
         assert_eq!(Access::of(Some(person(1))), Access::OwnDevices);
+    }
+
+    #[test]
+    fn the_access_is_shown_in_plain_words() {
+        assert_eq!(Access::Open.to_string(), "open");
+        assert_eq!(Access::OwnDevices.to_string(), "own devices only");
     }
 
     #[test]

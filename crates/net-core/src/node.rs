@@ -13,8 +13,8 @@ use crate::{
     connection::Connection,
     device_proof::DeviceProof,
     error::{Error, Result, report},
-    event::{Events, NetEvent},
-    hello::{ALPN, CLOSED, Hello, Refusal, answer, greet},
+    event::{Direction, Events, NetEvent},
+    hello::{ALPN, Hello, Refusal, answer, greet},
     id::NodeId,
     paths::watch_paths,
     ping::serve,
@@ -97,17 +97,38 @@ impl Node {
     ///
     /// The node sends its proof, if it has one, and checks the proof that the peer sends.
     /// The connection is returned only after a good hello with a peer that the access
-    /// policy of both nodes admits.
+    /// policy of both nodes admits. The node also emits the events of the connection.
     pub async fn dial(&self, id: NodeId) -> Result<Connection> {
         let conn = self.connect(id).await?;
-        watch_paths(&conn, id, self.events.clone());
+        let direction = Direction::Outgoing;
+        let events = &self.events;
+        let _ = events.send(NetEvent::Connected {
+            peer: id,
+            direction,
+        });
+        watch_paths(&conn, id, events.clone());
+
         match greet(&conn, &self.hello).await {
-            Ok(peer) => Ok(Connection::new(conn, peer)),
-            Err(Refusal::Failed(reason)) => Err(Error::HelloFailed(reason)),
-            Err(Refusal::RejectedByPeer) => Err(Error::RejectedByPeer),
-            Err(refusal @ Refusal::Rejected { reason, .. }) => {
-                let _ = self.events.send(refused(id, &refusal));
-                Err(Error::PeerRejected(reason))
+            Ok(peer) => {
+                let _ = events.send(NetEvent::PeerIdentified {
+                    peer: id,
+                    person: peer.person(),
+                    direction,
+                });
+                tokio::spawn(watch_close(conn.clone(), id, events.clone()));
+                Ok(Connection::new(conn, peer))
+            }
+            Err(refusal) => {
+                let _ = events.send(refused(id, direction, &refusal));
+                let _ = events.send(NetEvent::Disconnected {
+                    peer: id,
+                    direction,
+                });
+                Err(match refusal {
+                    Refusal::Failed(reason) => Error::HelloFailed(reason),
+                    Refusal::Rejected { reason, .. } => Error::PeerRejected(reason),
+                    Refusal::RejectedByPeer => Error::RejectedByPeer,
+                })
             }
         }
     }
@@ -227,7 +248,8 @@ async fn welcome(
     events: broadcast::Sender<NetEvent>,
 ) {
     let peer = NodeId::new(conn.remote_id());
-    let _ = events.send(NetEvent::Connected { peer });
+    let direction = Direction::Incoming;
+    let _ = events.send(NetEvent::Connected { peer, direction });
     watch_paths(&conn, peer, events.clone());
 
     match answer(&conn, hello).await {
@@ -235,28 +257,43 @@ async fn welcome(
             let _ = events.send(NetEvent::PeerIdentified {
                 peer,
                 person: identified.person(),
+                direction,
             });
             serve(&conn, peer, &events).await;
         }
         Err(refusal) => {
-            let _ = events.send(refused(peer, &refusal));
+            let _ = events.send(refused(peer, direction, &refusal));
         }
     }
-    let _ = events.send(NetEvent::Disconnected { peer });
+    let _ = events.send(NetEvent::Disconnected { peer, direction });
 }
 
-fn refused(peer: NodeId, refusal: &Refusal) -> NetEvent {
+async fn watch_close(
+    conn: iroh::endpoint::Connection,
+    peer: NodeId,
+    events: broadcast::Sender<NetEvent>,
+) {
+    conn.closed().await;
+    let _ = events.send(NetEvent::Disconnected {
+        peer,
+        direction: Direction::Outgoing,
+    });
+}
+
+fn refused(peer: NodeId, direction: Direction, refusal: &Refusal) -> NetEvent {
     match *refusal {
-        Refusal::Failed(reason) => NetEvent::HelloFailed { peer, reason },
+        Refusal::Failed(reason) => NetEvent::HelloFailed {
+            peer,
+            reason,
+            direction,
+        },
         Refusal::Rejected { person, reason } => NetEvent::PeerRejected {
             peer,
             person,
             reason,
+            direction,
         },
-        Refusal::RejectedByPeer => NetEvent::HelloFailed {
-            peer,
-            reason: CLOSED,
-        },
+        Refusal::RejectedByPeer => NetEvent::RejectedByPeer { peer, direction },
     }
 }
 

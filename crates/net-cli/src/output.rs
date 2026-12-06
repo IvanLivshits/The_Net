@@ -1,7 +1,7 @@
 use std::{io, path::Path, time::Duration};
 
 use net_core::{
-    Access, DeviceProof, Error, NetEvent, NodeId, PersonId, RootSlot, RootStatus, Route,
+    Access, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId, RootSlot, RootStatus, Route,
 };
 
 use crate::{
@@ -229,11 +229,18 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
              try --relay with your own relay."
                 .to_string()
         }
-        NetEvent::Connected { peer } => format!("[+] {} connected", peer.short()),
-        NetEvent::Disconnected { peer } => format!("[-] {} disconnected", peer.short()),
-        NetEvent::PeerIdentified { peer, person } => peer_line(*peer, *person),
-        NetEvent::HelloFailed { peer, reason } => {
+        NetEvent::Connected { peer, direction } => {
+            format!("[+] {} connected ({})", peer.short(), side(*direction))
+        }
+        NetEvent::Disconnected { peer, direction } => {
+            format!("[-] {} disconnected ({})", peer.short(), side(*direction))
+        }
+        NetEvent::PeerIdentified { peer, person, .. } => peer_line(*peer, *person),
+        NetEvent::HelloFailed { peer, reason, .. } => {
             format!("  [{}] hello failed: {reason}", peer.short())
+        }
+        NetEvent::RejectedByPeer { peer, .. } => {
+            format!("[x] {} rejected this device", peer.short())
         }
         NetEvent::PeerRejected { peer, reason, .. } => {
             format!("[x] {} rejected: {reason}", peer.short())
@@ -274,18 +281,42 @@ pub fn route_text(route: &Route) -> String {
     }
 }
 
-pub fn access_line(access: Access) -> &'static str {
-    match access {
-        Access::OwnDevices => "access   : own devices only",
-        Access::Open => "access   : open (no device proof)",
-        _ => "access   : unknown",
+pub fn access_line(access: Access) -> String {
+    let note = if access == Access::Open {
+        " (no device proof)"
+    } else {
+        ""
+    };
+    format!("access   : {access}{note}")
+}
+
+fn side(direction: Direction) -> &'static str {
+    match direction {
+        Direction::Outgoing => "out",
+        _ => "in",
     }
 }
 
-pub fn dial_refusal(error: &Error, peer: NodeId) -> Option<String> {
+pub fn dial_event_line(event: &NetEvent) -> Option<String> {
+    match event {
+        NetEvent::Connected { .. }
+        | NetEvent::PeerIdentified { .. }
+        | NetEvent::HelloFailed { .. }
+        | NetEvent::PeerRejected { .. }
+        | NetEvent::RejectedByPeer { .. }
+        | NetEvent::Disconnected { .. } => None,
+        _ => event_line(event),
+    }
+}
+
+pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<String> {
     match error {
-        Error::RejectedByPeer => Some(format!(
+        Error::RejectedByPeer if has_proof => Some(format!(
             "this device does not belong to the person of {}",
+            peer.short()
+        )),
+        Error::RejectedByPeer => Some(format!(
+            "this device has no device proof; {} accepts only devices of its person",
             peer.short()
         )),
         Error::PeerRejected(reason) => Some(format!(
@@ -328,8 +359,8 @@ mod tests {
     };
 
     use net_core::{
-        Access, DeviceActions, DeviceProof, DeviceRole, Error, NetEvent, NodeId, PersonId,
-        RootSlot, Route,
+        Access, DeviceActions, DeviceProof, DeviceRole, Direction, Error, NetEvent, NodeId,
+        PersonId, RootSlot, Route,
     };
 
     use crate::{
@@ -339,11 +370,11 @@ mod tests {
     };
 
     use super::{
-        NO_PROOF, access_line, current_route_text, dial_hint, dial_refusal, event_line,
-        export_warning, file_exists, identity_exists, import_notice, import_prompt, init_notice,
-        input_refusal, install_notice, issue_notice, ms, passphrase_refusal, peer_line,
-        person_line, ping_line, proof_refusal, proof_text, root_refusal, route_text, save_refusal,
-        show_text,
+        NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
+        event_line, export_warning, file_exists, identity_exists, import_notice, import_prompt,
+        init_notice, input_refusal, install_notice, issue_notice, ms, passphrase_refusal,
+        peer_line, person_line, ping_line, proof_refusal, proof_text, root_refusal, route_text,
+        save_refusal, show_text,
     };
 
     #[test]
@@ -378,7 +409,8 @@ mod tests {
             event_line(&NetEvent::PeerRejected {
                 peer,
                 person: Some(OLD_PERSON.parse().unwrap()),
-                reason: "the peer is a device of another person"
+                reason: "the peer is a device of another person",
+                direction: Direction::Incoming
             })
             .unwrap(),
             "[x] bf585af6f8 rejected: the peer is a device of another person"
@@ -387,7 +419,8 @@ mod tests {
             event_line(&NetEvent::PeerRejected {
                 peer,
                 person: None,
-                reason: "the peer has no device proof"
+                reason: "the peer has no device proof",
+                direction: Direction::Incoming
             })
             .unwrap(),
             "[x] bf585af6f8 rejected: the peer has no device proof"
@@ -395,22 +428,71 @@ mod tests {
     }
 
     #[test]
+    fn a_dial_shows_the_routes_and_not_the_events_of_the_connection() {
+        let peer: NodeId = NODE.parse().unwrap();
+        let direction = Direction::Outgoing;
+
+        for event in [
+            NetEvent::Connected { peer, direction },
+            NetEvent::PeerIdentified {
+                peer,
+                person: None,
+                direction,
+            },
+            NetEvent::HelloFailed {
+                peer,
+                reason: "the proof is not valid",
+                direction,
+            },
+            NetEvent::PeerRejected {
+                peer,
+                person: None,
+                reason: "the peer has no device proof",
+                direction,
+            },
+            NetEvent::RejectedByPeer { peer, direction },
+            NetEvent::Disconnected { peer, direction },
+        ] {
+            assert_eq!(dial_event_line(&event), None, "{event:?}");
+            assert!(event_line(&event).is_some(), "{event:?}");
+        }
+        let route = NetEvent::RouteEventsMissed { peer, missed: 3 };
+        assert!(dial_event_line(&route).is_some());
+        assert_eq!(dial_event_line(&route), event_line(&route));
+    }
+
+    #[test]
     fn a_rejected_dial_is_explained() {
         let peer: NodeId = NODE.parse().unwrap();
 
         assert_eq!(
-            dial_refusal(&Error::RejectedByPeer, peer).unwrap(),
+            dial_refusal(&Error::RejectedByPeer, peer, true).unwrap(),
             "this device does not belong to the person of bf585af6f8"
         );
         assert_eq!(
-            dial_refusal(&Error::PeerRejected("the peer has no device proof"), peer).unwrap(),
-            "bf585af6f8 is not one of your devices: the peer has no device proof"
+            dial_refusal(&Error::RejectedByPeer, peer, false).unwrap(),
+            "this device has no device proof; bf585af6f8 accepts only devices of its person"
         );
-        assert_eq!(dial_refusal(&Error::ConnectTimeout, peer), None);
-        assert_eq!(
-            dial_refusal(&Error::HelloFailed("the proof is not valid"), peer),
-            None
-        );
+        for has_proof in [true, false] {
+            assert_eq!(
+                dial_refusal(
+                    &Error::PeerRejected("the peer has no device proof"),
+                    peer,
+                    has_proof
+                )
+                .unwrap(),
+                "bf585af6f8 is not one of your devices: the peer has no device proof"
+            );
+            assert_eq!(dial_refusal(&Error::ConnectTimeout, peer, has_proof), None);
+            assert_eq!(
+                dial_refusal(
+                    &Error::HelloFailed("the proof is not valid"),
+                    peer,
+                    has_proof
+                ),
+                None
+            );
+        }
     }
 
     #[test]
@@ -421,19 +503,26 @@ mod tests {
         assert_eq!(
             event_line(&NetEvent::PeerIdentified {
                 peer,
-                person: Some(person)
+                person: Some(person),
+                direction: Direction::Incoming
             })
             .unwrap(),
             format!("peer bf585af6f8 person {OLD_PERSON}")
         );
         assert_eq!(
-            event_line(&NetEvent::PeerIdentified { peer, person: None }).unwrap(),
+            event_line(&NetEvent::PeerIdentified {
+                peer,
+                person: None,
+                direction: Direction::Incoming
+            })
+            .unwrap(),
             "peer bf585af6f8 person none"
         );
         assert_eq!(
             event_line(&NetEvent::HelloFailed {
                 peer,
-                reason: "the proof is for another node"
+                reason: "the proof is for another node",
+                direction: Direction::Incoming
             })
             .unwrap(),
             "  [bf585af6f8] hello failed: the proof is for another node"
@@ -864,12 +953,39 @@ mod tests {
     #[test]
     fn connects_and_disconnects_name_the_peer_by_its_short_key() {
         assert_eq!(
-            line(NetEvent::Connected { peer: peer() }),
-            "[+] bf585af6f8 connected"
+            line(NetEvent::Connected {
+                peer: peer(),
+                direction: Direction::Incoming
+            }),
+            "[+] bf585af6f8 connected (in)"
         );
         assert_eq!(
-            line(NetEvent::Disconnected { peer: peer() }),
-            "[-] bf585af6f8 disconnected"
+            line(NetEvent::Connected {
+                peer: peer(),
+                direction: Direction::Outgoing
+            }),
+            "[+] bf585af6f8 connected (out)"
+        );
+        assert_eq!(
+            line(NetEvent::Disconnected {
+                peer: peer(),
+                direction: Direction::Outgoing
+            }),
+            "[-] bf585af6f8 disconnected (out)"
+        );
+        assert_eq!(
+            line(NetEvent::RejectedByPeer {
+                peer: peer(),
+                direction: Direction::Outgoing
+            }),
+            "[x] bf585af6f8 rejected this device"
+        );
+        assert_eq!(
+            line(NetEvent::Disconnected {
+                peer: peer(),
+                direction: Direction::Incoming
+            }),
+            "[-] bf585af6f8 disconnected (in)"
         );
     }
 

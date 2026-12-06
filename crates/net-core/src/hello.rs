@@ -220,7 +220,7 @@ mod tests {
         config::{Discovery, LocalDirectory, NodeConfig},
         device_proof::testing::{proof_for, proof_of},
         error::Error,
-        event::{Events, NetEvent},
+        event::{Direction, Events, NetEvent},
         id::NodeId,
         identity::Identity,
         node::{Node, bind_local},
@@ -265,7 +265,8 @@ mod tests {
                     Some(
                         event @ (NetEvent::PeerIdentified { .. }
                         | NetEvent::HelloFailed { .. }
-                        | NetEvent::PeerRejected { .. }),
+                        | NetEvent::PeerRejected { .. }
+                        | NetEvent::RejectedByPeer { .. }),
                     ) => return event,
                     Some(_) => continue,
                     None => panic!("the node closed"),
@@ -291,6 +292,7 @@ mod tests {
             NetEvent::PeerIdentified {
                 peer: dialing.id(),
                 person: dialer.map(person),
+                direction: Direction::Incoming
             }
         );
         conn.ping().await.unwrap();
@@ -361,6 +363,211 @@ mod tests {
         assert_eq!(without.access(), Access::Open);
     }
 
+    async fn lifecycle(events: &mut Events, count: usize) -> Vec<NetEvent> {
+        let mut seen = Vec::new();
+        while seen.len() < count {
+            let event = tokio::time::timeout(Duration::from_secs(8), events.next())
+                .await
+                .expect("no event within 8 s")
+                .expect("the node closed");
+            if is_lifecycle(&event) {
+                seen.push(event);
+            }
+        }
+        seen
+    }
+
+    fn is_lifecycle(event: &NetEvent) -> bool {
+        matches!(
+            event,
+            NetEvent::Connected { .. }
+                | NetEvent::PeerIdentified { .. }
+                | NetEvent::HelloFailed { .. }
+                | NetEvent::PeerRejected { .. }
+                | NetEvent::RejectedByPeer { .. }
+                | NetEvent::Disconnected { .. }
+        )
+    }
+
+    async fn nothing_more(node: Node, mut events: Events) {
+        node.close().await;
+        while let Some(event) = events.next().await {
+            assert!(!is_lifecycle(&event), "{event:?}");
+        }
+    }
+
+    const OUT: Direction = Direction::Outgoing;
+
+    #[tokio::test]
+    async fn a_dialer_gets_the_events_of_its_connection_and_one_disconnect_after_close() {
+        let (dialer, listener) = pair(Some(ALICE), Some(ALICE)).await;
+        let mut events = dialer.events();
+        let peer = listener.id();
+
+        let conn = dialer.dial(peer).await.unwrap();
+        let before = lifecycle(&mut events, 2).await;
+        conn.close();
+
+        assert_eq!(
+            before,
+            [
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::PeerIdentified {
+                    peer,
+                    person: Some(person(ALICE)),
+                    direction: OUT
+                },
+            ]
+        );
+        assert_eq!(
+            lifecycle(&mut events, 1).await,
+            [NetEvent::Disconnected {
+                peer,
+                direction: OUT
+            }]
+        );
+        nothing_more(dialer, events).await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_gives_one_disconnect_to_both_sides() {
+        let (dialer, listener) = pair(None, None).await;
+        let mut events = dialer.events();
+        let mut heard = listener.events();
+        let peer = listener.id();
+
+        let conn = dialer.dial(peer).await.unwrap();
+        drop(conn);
+
+        assert_eq!(
+            lifecycle(&mut events, 3).await[2],
+            NetEvent::Disconnected {
+                peer,
+                direction: OUT
+            }
+        );
+        assert_eq!(
+            lifecycle(&mut heard, 3).await[2],
+            NetEvent::Disconnected {
+                peer: dialer.id(),
+                direction: Direction::Incoming
+            }
+        );
+        nothing_more(dialer, events).await;
+        nothing_more(listener, heard).await;
+    }
+
+    #[tokio::test]
+    async fn a_dialer_gets_one_disconnect_when_the_peer_goes_away() {
+        let (dialer, listener) = pair(None, None).await;
+        let mut events = dialer.events();
+        let peer = listener.id();
+
+        let conn = dialer.dial(peer).await.unwrap();
+        listener.close().await;
+
+        assert_eq!(
+            lifecycle(&mut events, 3).await[2],
+            NetEvent::Disconnected {
+                peer,
+                direction: OUT
+            }
+        );
+        drop(conn);
+        nothing_more(dialer, events).await;
+    }
+
+    #[tokio::test]
+    async fn a_dialer_that_rejects_the_peer_gets_each_event_one_time() {
+        let (dialer, listener) = pair(Some(ALICE), None).await;
+        let mut events = dialer.events();
+        let peer = listener.id();
+
+        dialer.dial(peer).await.unwrap_err();
+
+        assert_eq!(
+            lifecycle(&mut events, 3).await,
+            [
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::PeerRejected {
+                    peer,
+                    person: None,
+                    reason: NO_PROOF,
+                    direction: OUT
+                },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: OUT
+                },
+            ]
+        );
+        nothing_more(dialer, events).await;
+    }
+
+    #[tokio::test]
+    async fn a_dialer_that_the_peer_rejects_gets_each_event_one_time() {
+        let (dialer, listener) = pair(None, Some(ALICE)).await;
+        let mut events = dialer.events();
+        let peer = listener.id();
+
+        dialer.dial(peer).await.unwrap_err();
+
+        assert_eq!(
+            lifecycle(&mut events, 3).await,
+            [
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::RejectedByPeer {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: OUT
+                },
+            ]
+        );
+        nothing_more(dialer, events).await;
+    }
+
+    #[tokio::test]
+    async fn a_dialer_whose_hello_fails_gets_each_event_one_time() {
+        let directory = LocalDirectory::new();
+        let dialer = node(&directory, None).await;
+        let mut events = dialer.events();
+        let (peer, _closed) = acceptor(&directory, |_| vec![0x02, 0x00]).await;
+
+        dialer.dial(peer).await.unwrap_err();
+
+        assert_eq!(
+            lifecycle(&mut events, 3).await,
+            [
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::HelloFailed {
+                    peer,
+                    reason: UNKNOWN_VERSION,
+                    direction: OUT
+                },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: OUT
+                },
+            ]
+        );
+        nothing_more(dialer, events).await;
+    }
+
     async fn turned_away(dialer: Option<u8>, listener: u8, reason: &'static str) {
         let (dialing, listening) = pair(dialer, Some(listener)).await;
         let mut events = listening.events();
@@ -369,6 +576,7 @@ mod tests {
             peer: dialing.id(),
             person: dialer.map(person),
             reason,
+            direction: Direction::Incoming,
         };
 
         let error = dialing.dial(listening.id()).await.unwrap_err();
@@ -441,6 +649,7 @@ mod tests {
                 peer: listener.id(),
                 person: None,
                 reason: NO_PROOF,
+                direction: Direction::Outgoing
             }
         );
         assert_eq!(
@@ -448,6 +657,7 @@ mod tests {
             NetEvent::PeerIdentified {
                 peer: dialer.id(),
                 person: Some(person(ALICE)),
+                direction: Direction::Incoming
             }
         );
         listener.close().await;
@@ -475,6 +685,7 @@ mod tests {
                 peer: id,
                 person: Some(person(BOB)),
                 reason: ANOTHER_PERSON,
+                direction: Direction::Outgoing
             }
         );
         let reason = closed.await.unwrap();
@@ -529,7 +740,12 @@ mod tests {
 
         let (_send, mut recv) = send(&conn, &bytes_for(dialer.id()), finish).await;
 
-        let NetEvent::HelloFailed { peer, reason } = hello_event(&mut events).await else {
+        let NetEvent::HelloFailed {
+            peer,
+            reason,
+            direction: Direction::Incoming,
+        } = hello_event(&mut events).await
+        else {
             panic!("the hello was accepted");
         };
         assert_eq!(peer, dialer.id());
@@ -638,6 +854,7 @@ mod tests {
             NetEvent::HelloFailed {
                 peer: dialer.id(),
                 reason: UNKNOWN_VERSION,
+                direction: Direction::Incoming
             }
         );
     }
@@ -656,6 +873,7 @@ mod tests {
             NetEvent::HelloFailed {
                 peer: dialer.id(),
                 reason: NO_HELLO,
+                direction: Direction::Incoming
             }
         );
         assert!(started.elapsed() >= Duration::from_millis(4500));
@@ -694,25 +912,46 @@ mod tests {
         assert_eq!(
             seen,
             [
-                NetEvent::Connected { peer },
+                NetEvent::Connected {
+                    peer,
+                    direction: Direction::Incoming
+                },
                 NetEvent::PeerIdentified {
                     peer,
                     person: Some(person(ALICE)),
+                    direction: Direction::Incoming
                 },
-                NetEvent::Disconnected { peer },
-                NetEvent::Connected { peer },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: Direction::Incoming
+                },
+                NetEvent::Connected {
+                    peer,
+                    direction: Direction::Incoming
+                },
                 NetEvent::HelloFailed {
                     peer,
                     reason: UNKNOWN_VERSION,
+                    direction: Direction::Incoming
                 },
-                NetEvent::Disconnected { peer },
-                NetEvent::Connected { peer },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: Direction::Incoming
+                },
+                NetEvent::Connected {
+                    peer,
+                    direction: Direction::Incoming
+                },
                 NetEvent::PeerRejected {
                     peer,
                     person: None,
                     reason: NO_PROOF,
+                    direction: Direction::Incoming
                 },
-                NetEvent::Disconnected { peer },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: Direction::Incoming
+                },
             ]
         );
     }

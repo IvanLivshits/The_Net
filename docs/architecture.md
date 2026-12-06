@@ -44,7 +44,7 @@ A `Connection`:
 - `peer()` is the `Peer` on the other end: its `NodeId`, and its device proof and `PersonId` if it sent a proof.
 - `route()` is the `Route` traffic takes now: `Direct`, `Relay` or `Other`.
 - `ping()` sends one ping and returns how long the reply took.
-- `close()` closes the connection.
+- `close()` closes the connection. Dropping the `Connection` does the same.
 
 Configuration and identity:
 
@@ -120,14 +120,18 @@ The core prints nothing. It emits `NetEvent` values, and the CLI turns them
 into lines of text:
 
 - `Online`, `RelayUnreachable`: if the node reached its relays.
-- `Connected`, `Disconnected`: a peer connected to this node or went away.
-- `PeerIdentified`, `HelloFailed`: the hello of a peer that connected was good, or it failed and the node closed the connection.
-- `PeerRejected`: the hello of a peer was good, but the access policy of this node does not admit the peer. The node closed the connection.
+- `Connected`, `Disconnected`: a connection with a peer opened or closed.
+- `PeerIdentified`: the hello was good and this node admits the peer.
+- `HelloFailed`: the hello failed and the connection closed.
+- `PeerRejected`: the hello was good, but the access policy of this node does not admit the peer. The node closed the connection.
+- `RejectedByPeer`: the access policy of the peer does not admit this node. The peer closed the connection.
 - `ConnectionFailed`: an incoming connection failed before it was established.
 - `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
   the route to a peer.
 - `EventsMissed`: the reader was too slow and events were dropped.
+
+Both sides of a connection get the same events in the same order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer` comes next. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
 
 ## Boundary with iroh
 
@@ -152,7 +156,7 @@ A node checks a proof that it receives in three steps. The bytes parse. The proo
 - Each side has 5 seconds for the whole hello.
 - If the hello fails, the node closes the connection with the error code 1. A hello fails if it is late, if it is not well formed or if its proof is not valid. The code 0 is a normal close.
 - The acceptor answers pings only after it admits the dialer. `Node::dial` returns only after both nodes admit each other.
-- A failed hello is `Error::HelloFailed` for the dialer and `NetEvent::HelloFailed` for the acceptor. The reason is a fixed text that holds nothing that the peer sent.
+- A failed hello is `NetEvent::HelloFailed` on the side that sees it. The dialer also gets `Error::HelloFailed` from `dial`. The reason is a fixed text that holds nothing that the peer sent.
 
 The access policy follows the proof of the node:
 
@@ -161,7 +165,7 @@ The access policy follows the proof of the node:
 - A node checks the proof first and applies the policy second. A proof that is not valid is always a failed hello with the code 1, also when it names another person.
 - A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof" or "the peer is a device of another person".
 - The acceptor sends its proof only after it admits the dialer, so it never shows its `PersonId` or its device name to a peer that it rejects.
-- The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer`.
+- The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer` from `dial` and emits `NetEvent::RejectedByPeer`.
 
 ## Ping
 

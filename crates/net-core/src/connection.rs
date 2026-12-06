@@ -37,8 +37,12 @@ impl Connection {
         Ok(started.elapsed())
     }
 
-    /// Closes the connection.
-    pub fn close(self) {
+    /// Closes the connection. Dropping the connection does the same.
+    pub fn close(self) {}
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
         self.conn.close(CLOSED_NORMALLY.into(), b"bye");
     }
 }
