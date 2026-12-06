@@ -1,6 +1,6 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -13,9 +13,10 @@ use crate::{
     device_proof::DeviceProof,
     error::{Error, Result, report},
     event::{Events, NetEvent},
+    hello::{ALPN, answer, frame, greet},
     id::NodeId,
     paths::watch_paths,
-    ping::{ALPN, serve},
+    ping::serve,
 };
 
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,6 +33,7 @@ pub struct Node {
     accepting: JoinHandle<()>,
     announcing: Option<JoinHandle<()>>,
     proof: Option<DeviceProof>,
+    hello: Arc<[u8]>,
 }
 
 impl Node {
@@ -43,6 +45,7 @@ impl Node {
         if let Some(proof) = &config.proof {
             proof.belongs_to(&config.identity.id())?;
         }
+        let hello: Arc<[u8]> = frame(config.proof.as_ref()).into();
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
@@ -60,13 +63,14 @@ impl Node {
         };
 
         Ok(Self {
-            accepting: tokio::spawn(accept(endpoint.clone(), events.clone())),
+            accepting: tokio::spawn(accept(endpoint.clone(), hello.clone(), events.clone())),
             announcing,
             backlog: Mutex::new(Some(backlog)),
             directory,
             endpoint,
             events,
             proof: config.proof,
+            hello,
         })
     }
 
@@ -80,11 +84,17 @@ impl Node {
         NodeId::new(self.endpoint.id())
     }
 
-    /// Connects to the node with the given key.
+    /// Connects to the node with the given key and exchanges the hello with it.
+    ///
+    /// The node sends its proof, if it has one, and checks the proof that the peer sends.
+    /// The connection is returned only after a good hello.
     pub async fn dial(&self, id: NodeId) -> Result<Connection> {
         let conn = self.connect(id).await?;
         watch_paths(&conn, id, self.events.clone());
-        Ok(Connection::new(conn, id))
+        let peer = greet(&conn, &self.hello)
+            .await
+            .map_err(Error::HelloFailed)?;
+        Ok(Connection::new(conn, peer))
     }
 
     /// The events of this node. The first caller also gets everything that happened since `bind`.
@@ -138,7 +148,7 @@ async fn bind_public(
     builder.bind().await.map_err(Error::bind)
 }
 
-async fn bind_local(
+pub(crate) async fn bind_local(
     secret: SecretKey,
     directory: &LocalDirectory,
     port: Option<u16>,
@@ -180,12 +190,12 @@ async fn announce(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
     let _ = events.send(event);
 }
 
-async fn accept(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
+async fn accept(endpoint: Endpoint, hello: Arc<[u8]>, events: broadcast::Sender<NetEvent>) {
     while let Some(incoming) = endpoint.accept().await {
-        let events = events.clone();
+        let (hello, events) = (hello.clone(), events.clone());
         tokio::spawn(async move {
             match incoming.await {
-                Ok(conn) => serve(conn, events).await,
+                Ok(conn) => welcome(conn, &hello, events).await,
                 Err(error) => {
                     let _ = events.send(NetEvent::ConnectionFailed {
                         reason: report(&error),
@@ -194,6 +204,30 @@ async fn accept(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
             }
         });
     }
+}
+
+async fn welcome(
+    conn: iroh::endpoint::Connection,
+    hello: &[u8],
+    events: broadcast::Sender<NetEvent>,
+) {
+    let peer = NodeId::new(conn.remote_id());
+    let _ = events.send(NetEvent::Connected { peer });
+    watch_paths(&conn, peer, events.clone());
+
+    match answer(&conn, hello).await {
+        Ok(identified) => {
+            let _ = events.send(NetEvent::PeerIdentified {
+                peer,
+                person: identified.person(),
+            });
+            serve(&conn, peer, &events).await;
+        }
+        Err(reason) => {
+            let _ = events.send(NetEvent::HelloFailed { peer, reason });
+        }
+    }
+    let _ = events.send(NetEvent::Disconnected { peer });
 }
 
 #[cfg(test)]

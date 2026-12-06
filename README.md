@@ -118,7 +118,7 @@ Show the proof that is stored on this device.
 net device show
 ```
 
-`net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Nodes do not send the proof to each other yet.
+`net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Two nodes exchange their proofs when they connect, and each prints a line for the other: `peer <key> person <id>`. The person is `none` for a node without a proof. A node does not refuse a peer of another person yet.
 
 ### Global flags
 

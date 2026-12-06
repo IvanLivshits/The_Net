@@ -59,6 +59,10 @@ pub enum Error {
     #[error("stream failed")]
     Stream(#[source] Source),
 
+    /// The hello of a connection failed, so the connection was closed.
+    #[error("the hello failed: {0}")]
+    HelloFailed(&'static str),
+
     /// The peer went silent in the middle of an exchange.
     #[error("no answer from the peer within {0:?}")]
     PeerTimeout(Duration),

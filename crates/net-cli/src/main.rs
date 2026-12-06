@@ -31,8 +31,8 @@ use crate::{
     output::{
         NO_PROOF, current_route_text, dial_hint, event_line, export_warning, file_exists,
         identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
-        issue_notice, passphrase_refusal, person_line, ping_line, root_refusal, save_refusal,
-        show_text, status_text,
+        issue_notice, passphrase_refusal, peer_line, person_line, ping_line, root_refusal,
+        save_refusal, show_text, status_text,
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{installed, node_config, proof_path, read_text, refuse_proof},
@@ -359,10 +359,11 @@ async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
         }
     };
     println!(
-        "connected in {:?} via {}\n",
+        "connected in {:?} via {}",
         started.elapsed(),
         current_route_text(conn.route().as_ref())
     );
+    println!("{}\n", peer_line(conn.peer().node(), conn.peer().person()));
 
     let mut answered = 0u32;
     for seq in 0..count {

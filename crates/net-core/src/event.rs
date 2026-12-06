@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{config::RelayAddr, id::NodeId};
+use crate::{config::RelayAddr, id::NodeId, person::PersonId};
 
 /// Something that happened inside a node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +19,20 @@ pub enum NetEvent {
     Connected {
         /// The key of the peer.
         peer: NodeId,
+    },
+    /// A peer that connected to this node sent a good hello.
+    PeerIdentified {
+        /// The key of the peer.
+        peer: NodeId,
+        /// The person that the peer belongs to, if the peer sent a proof.
+        person: Option<PersonId>,
+    },
+    /// The hello of a peer that connected to this node failed. The connection was closed.
+    HelloFailed {
+        /// The key of the peer.
+        peer: NodeId,
+        /// What went wrong. The text holds nothing that the peer sent.
+        reason: &'static str,
     },
     /// A peer that had connected to this node went away.
     Disconnected {

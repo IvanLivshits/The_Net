@@ -1,6 +1,6 @@
 use std::{io, path::Path, time::Duration};
 
-use net_core::{DeviceProof, Error, NetEvent, RootSlot, RootStatus, Route};
+use net_core::{DeviceProof, Error, NetEvent, NodeId, PersonId, RootSlot, RootStatus, Route};
 
 use crate::{
     input::{InputError, LIMIT},
@@ -229,6 +229,10 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         }
         NetEvent::Connected { peer } => format!("[+] {} connected", peer.short()),
         NetEvent::Disconnected { peer } => format!("[-] {} disconnected", peer.short()),
+        NetEvent::PeerIdentified { peer, person } => peer_line(*peer, *person),
+        NetEvent::HelloFailed { peer, reason } => {
+            format!("  [{}] hello failed: {reason}", peer.short())
+        }
         NetEvent::ConnectionFailed { reason } => format!("connection error: {reason}"),
         NetEvent::StreamFailed { peer, reason } => {
             format!("  [{}] request failed: {reason}", peer.short())
@@ -249,6 +253,11 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         _ => return None,
     };
     Some(line)
+}
+
+pub fn peer_line(node: NodeId, person: Option<PersonId>) -> String {
+    let person = person.map_or_else(|| "none".to_string(), |person| person.to_string());
+    format!("peer {} person {person}", node.short())
 }
 
 pub fn route_text(route: &Route) -> String {
@@ -304,9 +313,48 @@ mod tests {
     use super::{
         NO_PROOF, current_route_text, dial_hint, event_line, export_warning, file_exists,
         identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
-        issue_notice, ms, passphrase_refusal, person_line, ping_line, proof_refusal, proof_text,
-        root_refusal, route_text, save_refusal, show_text,
+        issue_notice, ms, passphrase_refusal, peer_line, person_line, ping_line, proof_refusal,
+        proof_text, root_refusal, route_text, save_refusal, show_text,
     };
+
+    #[test]
+    fn a_peer_is_shown_with_its_person_or_with_none() {
+        let node: NodeId = NODE.parse().unwrap();
+        let person: PersonId = OLD_PERSON.parse().unwrap();
+
+        assert_eq!(
+            peer_line(node, Some(person)),
+            format!("peer bf585af6f8 person {OLD_PERSON}")
+        );
+        assert_eq!(peer_line(node, None), "peer bf585af6f8 person none");
+    }
+
+    #[test]
+    fn the_hello_events_are_shown() {
+        let peer: NodeId = NODE.parse().unwrap();
+        let person: PersonId = OLD_PERSON.parse().unwrap();
+
+        assert_eq!(
+            event_line(&NetEvent::PeerIdentified {
+                peer,
+                person: Some(person)
+            })
+            .unwrap(),
+            format!("peer bf585af6f8 person {OLD_PERSON}")
+        );
+        assert_eq!(
+            event_line(&NetEvent::PeerIdentified { peer, person: None }).unwrap(),
+            "peer bf585af6f8 person none"
+        );
+        assert_eq!(
+            event_line(&NetEvent::HelloFailed {
+                peer,
+                reason: "the proof is for another node"
+            })
+            .unwrap(),
+            "  [bf585af6f8] hello failed: the proof is for another node"
+        );
+    }
 
     const NODE: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
 

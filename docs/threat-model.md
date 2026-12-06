@@ -38,7 +38,8 @@ Backup commands:
 
 Network:
 
-- A `PersonId` is not bound to nodes. A root key proves nothing on the network yet. Planned: device certificates (1.3.x).
+- Two nodes exchange their device proofs and verify them, but a node decides nothing with the result yet. Planned: 1.5.2.
+- Until 1.5.2, a node shows its proof (`PersonId` and device name) to any dialer whose hello is valid. A dialer shows its proof to the node it dials.
 - Any node that knows your `NodeId` can connect to you. Planned: a node accepts only the devices of its person (1.5.2).
 - The relays and the n0 lookup servers see which `NodeId` connects to which, when, and from which IP address. They do not see the content. A node that has a direct connection to you sees your IP address.
 
