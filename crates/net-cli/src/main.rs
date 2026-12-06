@@ -16,7 +16,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Node, NodeId, PersonId,
+    DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, NetEvent, Node, NodeId, PersonId,
     RelayAddr, RootSlot, RootStore,
 };
 use tracing_subscriber::{EnvFilter, fmt};
@@ -29,10 +29,10 @@ use crate::{
     clock::seconds_since_epoch,
     input::read_backups,
     output::{
-        NO_PROOF, access_line, current_route_text, dial_hint, dial_refusal, event_line,
-        export_warning, file_exists, identity_exists, import_notice, import_prompt, init_notice,
-        input_refusal, install_notice, issue_notice, passphrase_refusal, peer_line, person_line,
-        ping_line, root_refusal, save_refusal, show_text, status_text,
+        NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
+        event_line, export_warning, file_exists, identity_exists, import_notice, import_prompt,
+        init_notice, input_refusal, install_notice, issue_notice, passphrase_refusal, peer_line,
+        person_line, ping_line, root_refusal, save_refusal, show_text, status_text,
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{installed, node_config, proof_path, read_text, refuse_proof},
@@ -337,7 +337,7 @@ async fn listen(node: &Node) -> Result<()> {
     println!(" net dial {}\n", node.id());
 
     tokio::select! {
-        _ = print_events(node.events()) => {}
+        _ = print_events(node.events(), event_line) => {}
         _ = tokio::signal::ctrl_c() => {}
     }
     Ok(())
@@ -346,14 +346,14 @@ async fn listen(node: &Node) -> Result<()> {
 async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
     println!("me       : {}", node.id().short());
     println!("dialing  : {key}");
-    let printing = tokio::spawn(print_events(node.events()));
+    let printing = tokio::spawn(print_events(node.events(), dial_event_line));
 
     let started = Instant::now();
     let mut conn = match node.dial(key).await {
         Ok(conn) => conn,
         Err(error) => {
             printing.abort();
-            if let Some(refusal) = dial_refusal(&error, key) {
+            if let Some(refusal) = dial_refusal(&error, key, node.proof().is_some()) {
                 bail!(refusal);
             }
             if let Some(hint) = dial_hint(&error) {
@@ -390,9 +390,9 @@ async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
     Ok(())
 }
 
-async fn print_events(mut events: Events) {
+async fn print_events(mut events: Events, line_of: fn(&NetEvent) -> Option<String>) {
     while let Some(event) = events.next().await {
-        if let Some(line) = event_line(&event) {
+        if let Some(line) = line_of(&event) {
             println!("{line}");
         }
     }

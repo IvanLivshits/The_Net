@@ -1,7 +1,8 @@
 use std::time::Duration;
 
 use net_core::{
-    Discovery, Error, Events, Identity, LocalDirectory, NetEvent, Node, NodeConfig, Route,
+    Direction, Discovery, Error, Events, Identity, LocalDirectory, NetEvent, Node, NodeConfig,
+    Route,
 };
 
 async fn node(directory: &LocalDirectory) -> Node {
@@ -74,12 +75,20 @@ async fn a_node_dials_another_by_key_and_gets_its_ping_answered() {
         "{:?}",
         conn.route()
     );
-    wait_for(&mut events, NetEvent::Connected { peer: dialer.id() }).await;
+    wait_for(
+        &mut events,
+        NetEvent::Connected {
+            peer: dialer.id(),
+            direction: Direction::Incoming,
+        },
+    )
+    .await;
     wait_for(
         &mut events,
         NetEvent::PeerIdentified {
             peer: dialer.id(),
             person: None,
+            direction: Direction::Incoming,
         },
     )
     .await;
@@ -95,7 +104,14 @@ async fn closing_a_connection_is_reported_to_the_other_node() {
 
     conn.close();
 
-    wait_for(&mut events, NetEvent::Disconnected { peer: dialer.id() }).await;
+    wait_for(
+        &mut events,
+        NetEvent::Disconnected {
+            peer: dialer.id(),
+            direction: Direction::Incoming,
+        },
+    )
+    .await;
 }
 
 #[tokio::test]
