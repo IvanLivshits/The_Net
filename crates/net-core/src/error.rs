@@ -1,6 +1,6 @@
 use std::{error::Error as StdError, io, path::PathBuf, time::Duration};
 
-use crate::{backup::RootSlot, person::PersonId};
+use crate::{backup::RootSlot, id::NodeId, person::PersonId};
 
 type Source = Box<dyn StdError + Send + Sync>;
 
@@ -264,6 +264,22 @@ pub enum Error {
     /// The bytes or the text are not a device proof.
     #[error("the bytes are not a device proof: {0}")]
     InvalidDeviceProof(&'static str),
+
+    /// No device proof is stored in this file.
+    #[error("{} does not exist", .path.display())]
+    ProofMissing {
+        /// The proof file.
+        path: PathBuf,
+    },
+
+    /// The proof was issued for another device than this one.
+    #[error("the proof is for device {found}, this device is {expected}")]
+    ProofForAnotherDevice {
+        /// The key of this device.
+        expected: NodeId,
+        /// The key of the device that the proof names.
+        found: NodeId,
+    },
 
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]

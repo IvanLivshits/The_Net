@@ -114,8 +114,51 @@ pub fn export_warning(slot: RootSlot) -> String {
     )
 }
 
-pub fn issue_notice(proof: &DeviceProof, out: Option<&Path>) -> String {
+pub const NO_PROOF: &str =
+    "no device proof installed. Get one with `net device issue` on the root machine.";
+
+pub fn proof_refusal(error: &Error) -> Option<String> {
+    match error {
+        Error::ProofForAnotherDevice { expected, found } => Some(format!(
+            "this proof is for device {}, this device is {}. Nothing was changed.",
+            found.short(),
+            expected.short()
+        )),
+        Error::InvalidDeviceProof(reason) => Some(format!("this is not a device proof: {reason}.")),
+        Error::BadSignature | Error::CertPersonMismatch { .. } | Error::UnknownRootSeq(_) => {
+            Some(format!("the device proof is not valid: {error}."))
+        }
+        _ => save_refusal(error),
+    }
+}
+
+pub fn proof_text(proof: &DeviceProof) -> String {
     let cert = proof.cert();
+    format!(
+        "person : {}\n\
+         device : {}\n\
+         role   : {}\n\
+         name   : {}",
+        cert.person_id(),
+        cert.node().short(),
+        cert.role(),
+        cert.name()
+    )
+}
+
+pub fn install_notice(proof: &DeviceProof, path: &Path) -> String {
+    format!("{}\nProof stored in {}", proof_text(proof), path.display())
+}
+
+pub fn show_text(proof: &DeviceProof, path: &Path) -> String {
+    format!("{}\nstored : {}", proof_text(proof), path.display())
+}
+
+pub fn person_line(proof: &DeviceProof) -> String {
+    format!("person   : {}", proof.cert().person_id())
+}
+
+pub fn issue_notice(proof: &DeviceProof, out: Option<&Path>) -> String {
     let hint = match out {
         Some(path) => format!(
             "Proof written to {}\n\
@@ -129,17 +172,7 @@ pub fn issue_notice(proof: &DeviceProof, out: Option<&Path>) -> String {
         }
     };
 
-    format!(
-        "person : {}\n\
-         device : {}\n\
-         role   : {}\n\
-         name   : {}\n\
-         {hint}",
-        cert.person_id(),
-        cert.node().short(),
-        cert.role(),
-        cert.name()
-    )
+    format!("{}\n{hint}", proof_text(proof))
 }
 
 pub fn file_exists(path: &Path) -> String {
@@ -259,59 +292,112 @@ mod tests {
     };
 
     use net_core::{
-        DeviceActions, DeviceProof, DeviceRole, Error, NetEvent, NodeId, PersonId, RootSlot,
-        RootStore, Route,
+        DeviceActions, DeviceProof, DeviceRole, Error, NetEvent, NodeId, PersonId, RootSlot, Route,
     };
 
-    use crate::{input::InputError, passphrase::PassphraseError};
+    use crate::{
+        input::InputError,
+        passphrase::PassphraseError,
+        testing::{OLD_PERSON, proof_for},
+    };
 
     use super::{
-        current_route_text, dial_hint, event_line, export_warning, file_exists, identity_exists,
-        import_notice, import_prompt, init_notice, input_refusal, issue_notice, ms,
-        passphrase_refusal, ping_line, root_refusal, route_text, save_refusal,
+        NO_PROOF, current_route_text, dial_hint, event_line, export_warning, file_exists,
+        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
+        issue_notice, ms, passphrase_refusal, person_line, ping_line, proof_refusal, proof_text,
+        root_refusal, route_text, save_refusal, show_text,
     };
 
-    const OLD_PERSON: &str = "tnp_iwsoe3nyr37ijlzp24m6ctayr4w76vnuvm47g7jxkeimpec6sagq";
     const NODE: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
 
     fn proof(name: &str, role: DeviceRole) -> DeviceProof {
-        let hex = |text: &str| -> Vec<u8> {
-            (0..text.len())
-                .step_by(2)
-                .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
-                .collect()
-        };
-        let dir = std::env::temp_dir().join(format!(
-            "net-cli-output-{}-{name}-{role}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("current.key"),
-            hex(&format!("0101{}", "01".repeat(32))),
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("inception.record"),
-            hex(
-                "010021018a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\
-                 01fc42064cb84c9d0e7cd27498ce700ab521c1e4156d5ab8381cfa60169e04e59f",
-            ),
-        )
-        .unwrap();
+        proof_for(NODE.parse().unwrap(), name, role)
+    }
 
-        let proof = RootStore::new(&dir)
-            .issue_device(
-                NODE.parse().unwrap(),
-                role,
-                name.parse().unwrap(),
-                1_765_000_000,
-                None,
+    #[test]
+    fn the_proof_text_is_shown_with_the_file_that_holds_it() {
+        let proof = proof("laptop", DeviceRole::Full);
+        let path = PathBuf::from("/h/.thenet/node.proof");
+        let fields = [
+            format!("person : {OLD_PERSON}"),
+            "device : bf585af6f8".to_string(),
+            "role   : full".to_string(),
+            "name   : laptop".to_string(),
+        ];
+
+        assert_eq!(proof_text(&proof).lines().collect::<Vec<_>>(), fields);
+        assert_eq!(
+            install_notice(&proof, &path),
+            format!(
+                "{}\nProof stored in /h/.thenet/node.proof",
+                fields.join("\n")
             )
-            .unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-        proof
+        );
+        assert_eq!(
+            show_text(&proof, &path),
+            format!("{}\nstored : /h/.thenet/node.proof", fields.join("\n"))
+        );
+        assert_eq!(person_line(&proof), format!("person   : {OLD_PERSON}"));
+    }
+
+    #[test]
+    fn a_proof_for_another_device_names_both_devices() {
+        let error = Error::ProofForAnotherDevice {
+            expected: NODE.parse().unwrap(),
+            found: "28bec47c723437afd16cd95cc1df332b1a01e95a7f43df458a5824145622fca0"
+                .parse()
+                .unwrap(),
+        };
+
+        assert_eq!(
+            proof_refusal(&error).unwrap(),
+            "this proof is for device 28bec47c72, this device is bf585af6f8. Nothing was changed."
+        );
+    }
+
+    #[test]
+    fn a_proof_that_is_not_valid_says_why() {
+        assert_eq!(
+            proof_refusal(&Error::InvalidDeviceProof("the bytes end too early")).unwrap(),
+            "this is not a device proof: the bytes end too early."
+        );
+        assert_eq!(
+            proof_refusal(&Error::BadSignature).unwrap(),
+            "the device proof is not valid: the signature is not valid."
+        );
+        assert_eq!(
+            proof_refusal(&Error::UnknownRootSeq(1)).unwrap(),
+            "the device proof is not valid: unknown root key number 1."
+        );
+        let person: PersonId = OLD_PERSON.parse().unwrap();
+        assert_eq!(
+            proof_refusal(&Error::CertPersonMismatch {
+                expected: person,
+                found: person
+            })
+            .unwrap(),
+            format!(
+                "the device proof is not valid: the certificate belongs to {OLD_PERSON}, not to {OLD_PERSON}."
+            )
+        );
+    }
+
+    #[test]
+    fn a_proof_file_in_the_way_and_other_errors_keep_their_texts() {
+        let exists = Error::WriteFile {
+            path: PathBuf::from("/h/node.proof"),
+            source: std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+        };
+
+        assert_eq!(
+            proof_refusal(&exists).unwrap(),
+            "/h/node.proof already exists. Nothing was changed."
+        );
+        assert_eq!(proof_refusal(&Error::EchoMismatch), None);
+        assert_eq!(
+            NO_PROOF,
+            "no device proof installed. Get one with `net device issue` on the root machine."
+        );
     }
 
     #[test]

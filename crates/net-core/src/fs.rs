@@ -53,6 +53,21 @@ pub(crate) fn read_secret(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 
+pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    if length > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file is too large",
+        ));
+    }
+
+    let mut bytes = vec![0u8; length as usize];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn private_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -138,8 +153,8 @@ mod tests {
     };
 
     use super::{
-        create, create_private_dir, read_secret, testing::TempDir, tmp_path, write_new,
-        write_private,
+        create, create_private_dir, read_limited, read_secret, testing::TempDir, tmp_path,
+        write_new, write_private,
     };
 
     fn names(dir: &Path) -> Vec<String> {
@@ -310,6 +325,25 @@ mod tests {
         write(&path, [6u8; 34]).unwrap();
 
         assert_eq!(*read_secret(&path).unwrap(), [6u8; 34]);
+    }
+
+    #[test]
+    fn read_limited_returns_the_bytes_of_a_file_up_to_the_limit() {
+        let dir = TempDir::new("read-limited");
+        let fits = dir.file("fits");
+        let large = dir.file("large");
+        write(&fits, vec![7u8; 100]).unwrap();
+        write(&large, vec![7u8; 101]).unwrap();
+
+        assert_eq!(read_limited(&fits, 100).unwrap(), vec![7u8; 100]);
+        assert_eq!(
+            read_limited(&large, 100).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            read_limited(&dir.file("absent"), 100).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]

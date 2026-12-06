@@ -2,7 +2,7 @@ use std::{fmt, str::FromStr};
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, address_lookup::MemoryLookup};
 
-use crate::{error::Error, identity::Identity};
+use crate::{device_proof::DeviceProof, error::Error, identity::Identity};
 
 /// What a node needs to start.
 #[derive(Debug)]
@@ -13,6 +13,8 @@ pub struct NodeConfig {
     pub discovery: Discovery,
     /// The UDP port to bind. A free one is picked when not set.
     pub port: Option<u16>,
+    /// The proof that this node is a device of a person. It must be a proof for this node.
+    pub proof: Option<DeviceProof>,
 }
 
 /// The service that turns a node key into a way to reach that node.

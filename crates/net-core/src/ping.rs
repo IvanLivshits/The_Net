@@ -76,6 +76,7 @@ mod tests {
             identity: Identity::generate(),
             discovery: Discovery::Local(directory.clone()),
             port: None,
+            proof: None,
         };
         Node::bind(config).await.unwrap()
     }

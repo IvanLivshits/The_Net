@@ -102,6 +102,24 @@ The command asks for the passphrase. It prints the proof as one line that starts
 
 The proof holds the inception record of the person and the certificate of the device. It is public, not a secret. Copy it to the device. With `--limited`, the device gets the limited role. This version defines no actions for that role.
 
+Store the proof on the device. Run the command on the device that the proof was issued for.
+
+```
+net device install <TND_STRING>
+net device install -
+net device install --from-file <FILE>
+```
+
+The proof is public, so it can be an argument. With `-`, the command reads the proof from standard input. With `--from-file`, it reads a file that `net device issue --out` wrote. The command creates the node key if there is none, as `net id` does. It refuses a proof that was issued for another node. It stores the proof next to the node key, as `~/.thenet/node.proof`, and never replaces a file.
+
+Show the proof that is stored on this device.
+
+```
+net device show
+```
+
+`net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Nodes do not send the proof to each other yet.
+
 ### Global flags
 
 | Flag | Environment variable | Meaning |
@@ -133,6 +151,7 @@ direct path when one can be opened.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): rules for changing this repository.
 - [docs/architecture.md](docs/architecture.md): how the code is organised.
+- [docs/storage.md](docs/storage.md): the files that The Net keeps on a device.
 - [docs/threat-model.md](docs/threat-model.md): what The Net protects today and what it does not.
 - [docs/phase0-findings.md](docs/phase0-findings.md): results of the first network tests.
 - [docs/adr](docs/adr): records of the main design decisions.

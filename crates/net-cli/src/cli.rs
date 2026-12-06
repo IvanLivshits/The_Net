@@ -99,6 +99,27 @@ pub enum DeviceCmd {
         )]
         out: Option<PathBuf>,
     },
+    #[command(
+        about = "Store the proof on the device that it was issued for, next to the node key",
+        group(ArgGroup::new("source").required(true).multiple(false))
+    )]
+    Install {
+        #[arg(
+            group = "source",
+            value_name = "TND_STRING",
+            help = "The proof as text, or `-` to read it from standard input"
+        )]
+        proof: Option<String>,
+        #[arg(
+            long,
+            group = "source",
+            value_name = "FILE",
+            help = "Read the proof from a file that `net device issue --out` wrote"
+        )]
+        from_file: Option<PathBuf>,
+    },
+    #[command(about = "Show the proof that is stored on this device")]
+    Show,
 }
 
 #[derive(Subcommand, Debug)]
@@ -168,7 +189,7 @@ fn home_from(home: Option<OsString>, profile: Option<OsString>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use clap::{Parser, error::ErrorKind};
     use net_core::{DeviceActions, DeviceRole, RootSlot};
@@ -366,7 +387,10 @@ mod tests {
             name,
             limited,
             out,
-        } = parse_issue(&["--node", KEY, "--name", "laptop"]).unwrap();
+        } = parse_issue(&["--node", KEY, "--name", "laptop"]).unwrap()
+        else {
+            panic!("expected device issue");
+        };
 
         assert_eq!(node.to_string(), KEY);
         assert_eq!(name.as_str(), "laptop");
@@ -385,7 +409,9 @@ mod tests {
             "--out",
             "/tmp/laptop.proof",
         ])
-        .unwrap();
+        .unwrap() else {
+            panic!("expected device issue");
+        };
 
         assert!(limited);
         assert_eq!(out.as_deref(), Some(Path::new("/tmp/laptop.proof")));
@@ -421,6 +447,59 @@ mod tests {
             device_role(true),
             DeviceRole::Limited(DeviceActions::none())
         );
+    }
+
+    fn parse_install(args: &[&str]) -> Result<(Option<String>, Option<PathBuf>), clap::Error> {
+        let args = ["net", "device", "install"].iter().chain(args);
+        let Cmd::Device {
+            cmd: DeviceCmd::Install { proof, from_file },
+        } = Cli::try_parse_from(args)?.cmd
+        else {
+            panic!("expected device install");
+        };
+        Ok((proof, from_file))
+    }
+
+    #[test]
+    fn device_install_reads_the_proof_from_an_argument_from_a_dash_or_from_a_file() {
+        assert_eq!(
+            parse_install(&["tnd_abc"]).unwrap(),
+            (Some("tnd_abc".to_string()), None)
+        );
+        assert_eq!(
+            parse_install(&["-"]).unwrap(),
+            (Some("-".to_string()), None)
+        );
+        assert_eq!(
+            parse_install(&["--from-file", "/tmp/laptop.proof"]).unwrap(),
+            (None, Some(PathBuf::from("/tmp/laptop.proof")))
+        );
+    }
+
+    #[test]
+    fn device_install_takes_exactly_one_source() {
+        assert_eq!(
+            parse_install(&[]).unwrap_err().kind(),
+            ErrorKind::MissingRequiredArgument
+        );
+        assert_eq!(
+            parse_install(&["tnd_abc", "--from-file", "/tmp/laptop.proof"])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
+    fn parses_device_show() {
+        let cli = Cli::try_parse_from(["net", "device", "show"]).unwrap();
+
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Device {
+                cmd: DeviceCmd::Show
+            }
+        ));
     }
 
     #[test]

@@ -9,6 +9,7 @@ async fn node(directory: &LocalDirectory) -> Node {
         identity: Identity::generate(),
         discovery: Discovery::Local(directory.clone()),
         port: None,
+        proof: None,
     };
     Node::bind(config).await.unwrap()
 }
@@ -36,6 +37,7 @@ async fn a_node_has_the_id_of_its_identity() {
         identity,
         discovery: Discovery::Local(LocalDirectory::new()),
         port: None,
+        proof: None,
     })
     .await
     .unwrap();

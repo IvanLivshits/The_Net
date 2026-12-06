@@ -1,14 +1,16 @@
-use std::{fmt, path::Path, str::FromStr};
+use std::{fmt, io, path::Path, str::FromStr};
 
 use data_encoding::BASE64URL_NOPAD;
 
 use crate::{
     device_cert::DeviceCert,
     error::{Error, Result},
-    fs::write_new,
+    fs::{read_limited, write_new},
+    id::NodeId,
     person::InceptionRecord,
 };
 
+const MAX_FILE: u64 = 16 * 1024;
 const VERSION: u8 = 0x01;
 const PREFIX: &str = "tnd_";
 
@@ -79,6 +81,48 @@ impl DeviceProof {
         })
     }
 
+    /// Reads a proof from a file that [`DeviceProof::save`] wrote, and verifies it.
+    ///
+    /// A file of more than 16 KiB is refused.
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = read_limited(path, MAX_FILE).map_err(|source| match source.kind() {
+            io::ErrorKind::NotFound => Error::ProofMissing {
+                path: path.to_path_buf(),
+            },
+            io::ErrorKind::InvalidData => invalid("the file is too large"),
+            _ => Error::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            },
+        })?;
+
+        let proof = Self::from_canonical_bytes(&bytes)?;
+        proof.verify()?;
+        Ok(proof)
+    }
+
+    /// Stores the proof on the device that it was issued for. `own` is the key of this device.
+    ///
+    /// The proof is verified first. A proof for another device is never stored. Then the
+    /// proof is written as in [`DeviceProof::save`], which never replaces a file.
+    pub fn install(&self, path: &Path, own: &NodeId) -> Result<()> {
+        self.belongs_to(own)?;
+        self.save(path)
+    }
+
+    pub(crate) fn belongs_to(&self, own: &NodeId) -> Result<()> {
+        self.verify()?;
+
+        let found = self.cert.node();
+        if found != *own {
+            return Err(Error::ProofForAnotherDevice {
+                expected: *own,
+                found,
+            });
+        }
+        Ok(())
+    }
+
     /// Writes the canonical bytes to a new file. It never replaces a file, and the
     /// directory of the file must exist.
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -129,8 +173,37 @@ fn invalid(reason: &'static str) -> Error {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::DeviceProof;
+    use crate::{
+        device_cert::{DeviceCert, DeviceRole},
+        id::NodeId,
+        person::InceptionRecord,
+        root::RootKey,
+    };
+
+    pub(crate) fn proof_for(node: NodeId) -> DeviceProof {
+        let root = RootKey::from_seed([1; 32]);
+        let record = InceptionRecord::new(&root.public(), &RootKey::from_seed([3; 32]).public());
+        let cert = DeviceCert::issue(
+            &root,
+            &record,
+            node,
+            DeviceRole::Full,
+            "laptop".parse().unwrap(),
+            1_765_000_000,
+        )
+        .unwrap();
+        DeviceProof::new(record, cert)
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use std::{fs::read, io};
+    use std::{
+        fs::{read, write},
+        io,
+    };
 
     use iroh::SecretKey;
 
@@ -429,6 +502,149 @@ mod tests {
         );
         assert!(part(&[0, 2, 7]).is_err());
         assert!(part(&[0]).is_err());
+    }
+
+    fn own() -> NodeId {
+        NodeId::new(SecretKey::from_bytes(&[4; 32]).public())
+    }
+
+    fn stranger() -> NodeId {
+        NodeId::new(SecretKey::from_bytes(&[8; 32]).public())
+    }
+
+    #[test]
+    fn an_installed_proof_loads_as_the_same_proof() {
+        let dir = TempDir::new("proof-install");
+        let path = dir.file("node.proof");
+
+        for proof in [hybrid(), classical()] {
+            let _ = std::fs::remove_file(&path);
+
+            proof.install(&path, &own()).unwrap();
+
+            assert_eq!(DeviceProof::load(&path).unwrap(), proof);
+            assert_eq!(read(&path).unwrap(), proof.to_canonical_bytes());
+        }
+    }
+
+    #[test]
+    fn a_proof_for_another_device_is_not_installed() {
+        let dir = TempDir::new("proof-install-foreign");
+        let path = dir.file("node.proof");
+
+        let error = classical().install(&path, &stranger()).unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                Error::ProofForAnotherDevice { expected, found }
+                    if *expected == stranger() && *found == own()
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the proof is for device {}, this device is {}",
+                own(),
+                stranger()
+            )
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_proof_that_does_not_verify_is_not_installed() {
+        let dir = TempDir::new("proof-install-invalid");
+        let path = dir.file("node.proof");
+        let mixed = DeviceProof::new(classical().record().clone(), other().cert().clone());
+
+        let error = mixed.install(&path, &own()).unwrap_err();
+
+        assert!(matches!(error, Error::CertPersonMismatch { .. }), "{error}");
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn install_never_replaces_a_file() {
+        let dir = TempDir::new("proof-install-twice");
+        let path = dir.file("node.proof");
+        classical().install(&path, &own()).unwrap();
+
+        let error = other().install(&path, &own()).unwrap_err();
+
+        assert!(
+            matches!(
+                &error,
+                Error::WriteFile { source, .. } if source.kind() == io::ErrorKind::AlreadyExists
+            ),
+            "{error}"
+        );
+        assert_eq!(DeviceProof::load(&path).unwrap(), classical());
+    }
+
+    #[test]
+    fn load_verifies_the_proof() {
+        let dir = TempDir::new("proof-load-tampered");
+        let path = dir.file("node.proof");
+        let mut bytes = classical().to_canonical_bytes();
+        bytes[RECORD_AT + CLASSICAL_RECORD + 2 + 78] ^= 0x01;
+        write(&path, &bytes).unwrap();
+
+        let error = DeviceProof::load(&path).unwrap_err();
+
+        assert!(DeviceProof::from_canonical_bytes(&bytes).is_ok());
+        assert!(matches!(error, Error::BadSignature), "{error}");
+    }
+
+    #[test]
+    fn load_reports_a_missing_file_a_broken_file_and_a_directory() {
+        let dir = TempDir::new("proof-load-errors");
+        let missing = dir.file("absent.proof");
+        let broken = dir.file("broken.proof");
+        write(&broken, b"not a proof").unwrap();
+
+        let error = DeviceProof::load(&missing).unwrap_err();
+        assert!(
+            matches!(&error, Error::ProofMissing { path } if *path == missing),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("{} does not exist", missing.display())
+        );
+
+        let error = DeviceProof::load(&broken).unwrap_err();
+        assert!(matches!(error, Error::InvalidDeviceProof(_)), "{error}");
+
+        let error = DeviceProof::load(&dir.file("")).unwrap_err();
+        assert!(matches!(error, Error::ReadFile { .. }), "{error}");
+    }
+
+    #[test]
+    fn load_accepts_16_kib_and_refuses_a_larger_file() {
+        let dir = TempDir::new("proof-load-large");
+        let fits = dir.file("fits.proof");
+        let large = dir.file("large.proof");
+        write(&fits, vec![1u8; 16 * 1024]).unwrap();
+        write(&large, vec![1u8; 16 * 1024 + 1]).unwrap();
+
+        assert_eq!(
+            reason(DeviceProof::load(&fits).unwrap_err()),
+            "bytes follow the certificate"
+        );
+        assert_eq!(
+            reason(DeviceProof::load(&large).unwrap_err()),
+            "the file is too large"
+        );
+    }
+
+    #[test]
+    fn the_test_proof_is_for_the_node_that_it_is_asked_for() {
+        let proof = super::testing::proof_for(stranger());
+
+        proof.belongs_to(&stranger()).unwrap();
+        assert!(proof.belongs_to(&own()).is_err());
     }
 
     #[test]

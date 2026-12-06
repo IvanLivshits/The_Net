@@ -3,6 +3,9 @@ mod clock;
 mod input;
 mod output;
 mod passphrase;
+mod proof;
+#[cfg(test)]
+mod testing;
 
 use std::{
     io::{IsTerminal, stdin},
@@ -13,8 +16,8 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    DeviceName, DeviceProof, DeviceRole, Discovery, Error, Events, Identity, Node, NodeConfig,
-    NodeId, PersonId, RelayAddr, RootSlot, RootStore,
+    DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Node, NodeId, PersonId,
+    RelayAddr, RootSlot, RootStore,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
@@ -26,11 +29,13 @@ use crate::{
     clock::seconds_since_epoch,
     input::read_backups,
     output::{
-        current_route_text, dial_hint, event_line, export_warning, file_exists, identity_exists,
-        import_notice, import_prompt, init_notice, input_refusal, issue_notice, passphrase_refusal,
-        ping_line, root_refusal, save_refusal, status_text,
+        NO_PROOF, current_route_text, dial_hint, event_line, export_warning, file_exists,
+        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
+        issue_notice, passphrase_refusal, person_line, ping_line, root_refusal, save_refusal,
+        show_text, status_text,
     },
     passphrase::{PassphraseError, choose, unlock},
+    proof::{installed, node_config, proof_path, read_text, refuse_proof},
 };
 
 #[tokio::main]
@@ -43,17 +48,17 @@ async fn main() -> Result<()> {
 
     match cli.cmd {
         Cmd::Id => {
-            println!("{}", load_identity(cli.key_file)?.id());
+            println!("{}", load_identity(&key_file(cli.key_file))?.id());
             Ok(())
         }
         Cmd::Listen => {
-            let node = bind(load_identity(cli.key_file)?, cli.relay, cli.port).await?;
+            let node = bind(key_file(cli.key_file), cli.relay, cli.port).await?;
             let result = listen(&node).await;
             node.close().await;
             result
         }
         Cmd::Dial { key, count } => {
-            let node = bind(load_identity(cli.key_file)?, cli.relay, cli.port).await?;
+            let node = bind(key_file(cli.key_file), cli.relay, cli.port).await?;
             let result = dial(&node, key, count).await;
             node.close().await;
             result
@@ -75,13 +80,22 @@ async fn main() -> Result<()> {
                     out,
                 },
         } => device_issue(cli.root_dir, node, device_role(limited), name, out).await,
+        Cmd::Device {
+            cmd: DeviceCmd::Install { proof, from_file },
+        } => device_install(key_file(cli.key_file), proof, from_file).await,
+        Cmd::Device {
+            cmd: DeviceCmd::Show,
+        } => device_show(key_file(cli.key_file)).await,
     }
 }
 
-fn load_identity(key_file: Option<PathBuf>) -> Result<Identity> {
-    let key_file = key_file.unwrap_or_else(default_key_file);
+fn key_file(key_file: Option<PathBuf>) -> PathBuf {
+    key_file.unwrap_or_else(default_key_file)
+}
+
+fn load_identity(key_file: &Path) -> Result<Identity> {
     let is_new = !key_file.exists();
-    let identity = Identity::load_or_create(&key_file)?;
+    let identity = Identity::load_or_create(key_file)?;
     if is_new {
         eprintln!("New node key created at {}", key_file.display());
     }
@@ -221,6 +235,65 @@ fn issue(
     Ok(proof)
 }
 
+async fn device_install(
+    key_file: PathBuf,
+    text: Option<String>,
+    from_file: Option<PathBuf>,
+) -> Result<()> {
+    let path = std::path::absolute(proof_path(&key_file))?;
+    let target = path.clone();
+
+    let proof =
+        tokio::task::spawn_blocking(move || install(&key_file, &target, text, from_file)).await??;
+    eprintln!("{}", install_notice(&proof, &path));
+    Ok(())
+}
+
+fn install(
+    key_file: &Path,
+    path: &Path,
+    text: Option<String>,
+    from_file: Option<PathBuf>,
+) -> Result<DeviceProof> {
+    if path.try_exists()? {
+        bail!(file_exists(path));
+    }
+
+    let proof = match (from_file, text.as_deref()) {
+        (Some(file), _) => DeviceProof::load(&file),
+        (None, Some("-")) => read_text(stdin().lock())?.parse(),
+        (None, Some(text)) => text.parse(),
+        (None, None) => bail!("no proof was given."),
+    }
+    .map_err(refuse_proof)?;
+
+    let identity = load_identity(key_file)?;
+    proof.install(path, &identity.id()).map_err(refuse_proof)?;
+    Ok(proof)
+}
+
+async fn device_show(key_file: PathBuf) -> Result<()> {
+    let path = std::path::absolute(proof_path(&key_file))?;
+    let target = path.clone();
+
+    let proof = tokio::task::spawn_blocking(move || {
+        let own = if key_file.try_exists()? {
+            Some(Identity::load_or_create(&key_file)?.id())
+        } else {
+            None
+        };
+        installed(&target, own)
+    })
+    .await??;
+    match proof {
+        Some(proof) => {
+            println!("{}", show_text(&proof, &path));
+            Ok(())
+        }
+        None => bail!(NO_PROOF),
+    }
+}
+
 fn not_saved(error: Error) -> anyhow::Error {
     match save_refusal(&error) {
         Some(text) => anyhow!(text),
@@ -247,17 +320,18 @@ fn refuse(error: Error) -> anyhow::Error {
     }
 }
 
-async fn bind(identity: Identity, relay: Option<RelayAddr>, port: Option<u16>) -> Result<Node> {
-    let config = NodeConfig {
-        identity,
-        discovery: Discovery::Public { relay },
-        port,
-    };
+async fn bind(key_file: PathBuf, relay: Option<RelayAddr>, port: Option<u16>) -> Result<Node> {
+    let identity = load_identity(&key_file)?;
+    let config = tokio::task::spawn_blocking(move || node_config(identity, &key_file, relay, port))
+        .await??;
     Ok(Node::bind(config).await?)
 }
 
 async fn listen(node: &Node) -> Result<()> {
     println!("node key : {}", node.id());
+    if let Some(proof) = node.proof() {
+        println!("{}", person_line(proof));
+    }
     println!("\n waiting for connections. on the other machine run:");
     println!(" net dial {}\n", node.id());
 
