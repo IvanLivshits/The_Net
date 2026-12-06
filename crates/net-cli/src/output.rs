@@ -1,6 +1,8 @@
 use std::{io, path::Path, time::Duration};
 
-use net_core::{DeviceProof, Error, NetEvent, NodeId, PersonId, RootSlot, RootStatus, Route};
+use net_core::{
+    Access, DeviceProof, Error, NetEvent, NodeId, PersonId, RootSlot, RootStatus, Route,
+};
 
 use crate::{
     input::{InputError, LIMIT},
@@ -233,6 +235,9 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         NetEvent::HelloFailed { peer, reason } => {
             format!("  [{}] hello failed: {reason}", peer.short())
         }
+        NetEvent::PeerRejected { peer, reason, .. } => {
+            format!("[x] {} rejected: {reason}", peer.short())
+        }
         NetEvent::ConnectionFailed { reason } => format!("connection error: {reason}"),
         NetEvent::StreamFailed { peer, reason } => {
             format!("  [{}] request failed: {reason}", peer.short())
@@ -269,6 +274,28 @@ pub fn route_text(route: &Route) -> String {
     }
 }
 
+pub fn access_line(access: Access) -> &'static str {
+    match access {
+        Access::OwnDevices => "access   : own devices only",
+        Access::Open => "access   : open (no device proof)",
+        _ => "access   : unknown",
+    }
+}
+
+pub fn dial_refusal(error: &Error, peer: NodeId) -> Option<String> {
+    match error {
+        Error::RejectedByPeer => Some(format!(
+            "this device does not belong to the person of {}",
+            peer.short()
+        )),
+        Error::PeerRejected(reason) => Some(format!(
+            "{} is not one of your devices: {reason}",
+            peer.short()
+        )),
+        _ => None,
+    }
+}
+
 pub fn dial_hint(error: &Error) -> Option<&'static str> {
     match error {
         Error::ConnectTimeout => Some("hint: is the other node running `net listen`?"),
@@ -301,7 +328,8 @@ mod tests {
     };
 
     use net_core::{
-        DeviceActions, DeviceProof, DeviceRole, Error, NetEvent, NodeId, PersonId, RootSlot, Route,
+        Access, DeviceActions, DeviceProof, DeviceRole, Error, NetEvent, NodeId, PersonId,
+        RootSlot, Route,
     };
 
     use crate::{
@@ -311,10 +339,11 @@ mod tests {
     };
 
     use super::{
-        NO_PROOF, current_route_text, dial_hint, event_line, export_warning, file_exists,
-        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
-        issue_notice, ms, passphrase_refusal, peer_line, person_line, ping_line, proof_refusal,
-        proof_text, root_refusal, route_text, save_refusal, show_text,
+        NO_PROOF, access_line, current_route_text, dial_hint, dial_refusal, event_line,
+        export_warning, file_exists, identity_exists, import_notice, import_prompt, init_notice,
+        input_refusal, install_notice, issue_notice, ms, passphrase_refusal, peer_line,
+        person_line, ping_line, proof_refusal, proof_text, root_refusal, route_text, save_refusal,
+        show_text,
     };
 
     #[test]
@@ -327,6 +356,61 @@ mod tests {
             format!("peer bf585af6f8 person {OLD_PERSON}")
         );
         assert_eq!(peer_line(node, None), "peer bf585af6f8 person none");
+    }
+
+    #[test]
+    fn the_access_of_a_node_is_shown() {
+        assert_eq!(
+            access_line(Access::OwnDevices),
+            "access   : own devices only"
+        );
+        assert_eq!(
+            access_line(Access::Open),
+            "access   : open (no device proof)"
+        );
+    }
+
+    #[test]
+    fn a_rejected_peer_is_shown_with_the_reason() {
+        let peer: NodeId = NODE.parse().unwrap();
+
+        assert_eq!(
+            event_line(&NetEvent::PeerRejected {
+                peer,
+                person: Some(OLD_PERSON.parse().unwrap()),
+                reason: "the peer is a device of another person"
+            })
+            .unwrap(),
+            "[x] bf585af6f8 rejected: the peer is a device of another person"
+        );
+        assert_eq!(
+            event_line(&NetEvent::PeerRejected {
+                peer,
+                person: None,
+                reason: "the peer has no device proof"
+            })
+            .unwrap(),
+            "[x] bf585af6f8 rejected: the peer has no device proof"
+        );
+    }
+
+    #[test]
+    fn a_rejected_dial_is_explained() {
+        let peer: NodeId = NODE.parse().unwrap();
+
+        assert_eq!(
+            dial_refusal(&Error::RejectedByPeer, peer).unwrap(),
+            "this device does not belong to the person of bf585af6f8"
+        );
+        assert_eq!(
+            dial_refusal(&Error::PeerRejected("the peer has no device proof"), peer).unwrap(),
+            "bf585af6f8 is not one of your devices: the peer has no device proof"
+        );
+        assert_eq!(dial_refusal(&Error::ConnectTimeout, peer), None);
+        assert_eq!(
+            dial_refusal(&Error::HelloFailed("the proof is not valid"), peer),
+            None
+        );
     }
 
     #[test]

@@ -34,6 +34,16 @@ pub enum NetEvent {
         /// What went wrong. The text holds nothing that the peer sent.
         reason: &'static str,
     },
+    /// This node turned a peer away after a good hello, because of its access policy.
+    /// The connection was closed.
+    PeerRejected {
+        /// The key of the peer.
+        peer: NodeId,
+        /// The person that the peer belongs to, if the peer sent a proof.
+        person: Option<PersonId>,
+        /// Why the peer was turned away. The text holds nothing that the peer sent.
+        reason: &'static str,
+    },
     /// A peer that had connected to this node went away.
     Disconnected {
         /// The key of the peer.

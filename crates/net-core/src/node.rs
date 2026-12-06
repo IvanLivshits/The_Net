@@ -8,12 +8,13 @@ use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr, endpoint
 use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
+    access::Access,
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
     device_proof::DeviceProof,
     error::{Error, Result, report},
     event::{Events, NetEvent},
-    hello::{ALPN, answer, frame, greet},
+    hello::{ALPN, CLOSED, Hello, Refusal, answer, greet},
     id::NodeId,
     paths::watch_paths,
     ping::serve,
@@ -33,7 +34,7 @@ pub struct Node {
     accepting: JoinHandle<()>,
     announcing: Option<JoinHandle<()>>,
     proof: Option<DeviceProof>,
-    hello: Arc<[u8]>,
+    hello: Arc<Hello>,
 }
 
 impl Node {
@@ -45,7 +46,7 @@ impl Node {
         if let Some(proof) = &config.proof {
             proof.belongs_to(&config.identity.id())?;
         }
-        let hello: Arc<[u8]> = frame(config.proof.as_ref()).into();
+        let hello = Arc::new(Hello::new(config.proof.as_ref()));
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
@@ -74,6 +75,14 @@ impl Node {
         })
     }
 
+    /// Which peers this node talks to.
+    ///
+    /// A node with a proof talks only to the devices of its person. A node without a proof
+    /// talks to every peer.
+    pub fn access(&self) -> Access {
+        Access::of(self.proof.as_ref().map(|proof| proof.cert().person_id()))
+    }
+
     /// The proof that this node is a device of a person, if the node has one.
     pub fn proof(&self) -> Option<&DeviceProof> {
         self.proof.as_ref()
@@ -87,14 +96,20 @@ impl Node {
     /// Connects to the node with the given key and exchanges the hello with it.
     ///
     /// The node sends its proof, if it has one, and checks the proof that the peer sends.
-    /// The connection is returned only after a good hello.
+    /// The connection is returned only after a good hello with a peer that the access
+    /// policy of both nodes admits.
     pub async fn dial(&self, id: NodeId) -> Result<Connection> {
         let conn = self.connect(id).await?;
         watch_paths(&conn, id, self.events.clone());
-        let peer = greet(&conn, &self.hello)
-            .await
-            .map_err(Error::HelloFailed)?;
-        Ok(Connection::new(conn, peer))
+        match greet(&conn, &self.hello).await {
+            Ok(peer) => Ok(Connection::new(conn, peer)),
+            Err(Refusal::Failed(reason)) => Err(Error::HelloFailed(reason)),
+            Err(Refusal::RejectedByPeer) => Err(Error::RejectedByPeer),
+            Err(refusal @ Refusal::Rejected { reason, .. }) => {
+                let _ = self.events.send(refused(id, &refusal));
+                Err(Error::PeerRejected(reason))
+            }
+        }
     }
 
     /// The events of this node. The first caller also gets everything that happened since `bind`.
@@ -190,7 +205,7 @@ async fn announce(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
     let _ = events.send(event);
 }
 
-async fn accept(endpoint: Endpoint, hello: Arc<[u8]>, events: broadcast::Sender<NetEvent>) {
+async fn accept(endpoint: Endpoint, hello: Arc<Hello>, events: broadcast::Sender<NetEvent>) {
     while let Some(incoming) = endpoint.accept().await {
         let (hello, events) = (hello.clone(), events.clone());
         tokio::spawn(async move {
@@ -208,7 +223,7 @@ async fn accept(endpoint: Endpoint, hello: Arc<[u8]>, events: broadcast::Sender<
 
 async fn welcome(
     conn: iroh::endpoint::Connection,
-    hello: &[u8],
+    hello: &Hello,
     events: broadcast::Sender<NetEvent>,
 ) {
     let peer = NodeId::new(conn.remote_id());
@@ -223,11 +238,26 @@ async fn welcome(
             });
             serve(&conn, peer, &events).await;
         }
-        Err(reason) => {
-            let _ = events.send(NetEvent::HelloFailed { peer, reason });
+        Err(refusal) => {
+            let _ = events.send(refused(peer, &refusal));
         }
     }
     let _ = events.send(NetEvent::Disconnected { peer });
+}
+
+fn refused(peer: NodeId, refusal: &Refusal) -> NetEvent {
+    match *refusal {
+        Refusal::Failed(reason) => NetEvent::HelloFailed { peer, reason },
+        Refusal::Rejected { person, reason } => NetEvent::PeerRejected {
+            peer,
+            person,
+            reason,
+        },
+        Refusal::RejectedByPeer => NetEvent::HelloFailed {
+            peer,
+            reason: CLOSED,
+        },
+    }
 }
 
 #[cfg(test)]

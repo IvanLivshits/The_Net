@@ -3,6 +3,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![warn(missing_docs)]
 
+mod access;
 mod backup;
 mod config;
 mod connection;
@@ -25,6 +26,7 @@ mod root;
 mod root_store;
 mod sealed;
 
+pub use access::Access;
 pub use backup::RootSlot;
 pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
 pub use connection::Connection;

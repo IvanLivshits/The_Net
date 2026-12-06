@@ -36,6 +36,7 @@ A node:
 - `node.dial(NodeId)` connects to another node and returns a `Connection`.
 - `node.events()` returns the stream of events (`Events`).
 - `node.proof()` returns the device proof of the node, if it has one.
+- `node.access()` returns the `Access` of the node: `OwnDevices` with a proof, `Open` without one.
 - `node.close()` stops the node.
 
 A `Connection`:
@@ -95,7 +96,7 @@ The certificate of a device:
 - `DeviceProof::install` stores a proof on its device. It verifies the proof first and refuses a proof for another node. `net device install` calls it and `net device show` prints the stored proof.
 - `NodeConfig` has an optional `proof`. `Node::bind` verifies it and does not start with a proof that is not valid or that names another node. `node.proof()` returns it. `net listen` and `net dial` pass the proof that lies next to the node key. [Storage](storage.md) lists the files.
 
-Two nodes exchange their proofs in the hello of a connection. Planned: a node accepts only the devices of its person (1.5.2).
+Two nodes exchange their proofs in the hello of a connection. A node with a proof accepts only the devices of its person.
 
 ## Discovery
 
@@ -121,6 +122,7 @@ into lines of text:
 - `Online`, `RelayUnreachable`: if the node reached its relays.
 - `Connected`, `Disconnected`: a peer connected to this node or went away.
 - `PeerIdentified`, `HelloFailed`: the hello of a peer that connected was good, or it failed and the node closed the connection.
+- `PeerRejected`: the hello of a peer was good, but the access policy of this node does not admit the peer. The node closed the connection.
 - `ConnectionFailed`: an incoming connection failed before it was established.
 - `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
@@ -140,18 +142,26 @@ There is one ALPN, `thenet/0`. A connection starts with the hello. All other str
 The hello uses the first bidirectional stream of the connection:
 
 - The dialer opens the stream, sends its hello and closes its side.
-- The acceptor reads the hello of the dialer and checks it. Only if it accepts that hello, it sends its own hello on the same stream and closes its side.
-- The dialer reads the hello of the acceptor and checks it.
+- The acceptor reads the hello of the dialer and checks it. Then it applies its access policy to the dialer. Only if it admits the dialer, it sends its own hello on the same stream and closes its side.
+- The dialer reads the hello of the acceptor and checks it. Then it applies its access policy to the acceptor.
 
 A hello frame is the version `0x01`, then one byte: `0x00` for no proof or `0x01` for a proof. After `0x01` come the length of the proof as a u32 in big-endian and the canonical bytes of a `DeviceProof`. A proof has at most 16 KiB. A node checks the length before it reads the proof. Nothing follows the frame.
 
 A node checks a proof that it receives in three steps. The bytes parse. The proof verifies. The `NodeId` of the certificate is the key of the TLS peer. A peer that sends no proof is known only by its `NodeId`.
 
 - Each side has 5 seconds for the whole hello.
-- If the hello fails, the node closes the connection with the error code 1. The code 0 is a normal close. The other side sees only that the connection closed.
-- The acceptor answers pings only after a good hello. `Node::dial` returns only after a good hello.
-- Today the acceptor accepts a hello with a valid proof or with no proof. Planned (1.5.2): it also needs the same person. The acceptor sends its proof only after it accepts the dialer, so it never shows its `PersonId` or its device name to a peer that it refuses.
+- If the hello fails, the node closes the connection with the error code 1. A hello fails if it is late, if it is not well formed or if its proof is not valid. The code 0 is a normal close.
+- The acceptor answers pings only after it admits the dialer. `Node::dial` returns only after both nodes admit each other.
 - A failed hello is `Error::HelloFailed` for the dialer and `NetEvent::HelloFailed` for the acceptor. The reason is a fixed text that holds nothing that the peer sent.
+
+The access policy follows the proof of the node:
+
+- A node with a proof admits only the devices of its person. The peer must send a valid proof, and the `PersonId` of that proof must be the `PersonId` of the node.
+- A node without a proof is open and admits every peer.
+- A node checks the proof first and applies the policy second. A proof that is not valid is always a failed hello with the code 1, also when it names another person.
+- A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof" or "the peer is a device of another person".
+- The acceptor sends its proof only after it admits the dialer, so it never shows its `PersonId` or its device name to a peer that it rejects.
+- The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer`.
 
 ## Ping
 

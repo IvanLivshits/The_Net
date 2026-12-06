@@ -59,14 +59,14 @@ mod tests {
         config::{Discovery, LocalDirectory, NodeConfig},
         error::Error,
         event::{Events, NetEvent},
-        hello::{frame, greet},
+        hello::{Hello, greet},
         identity::Identity,
         node::Node,
     };
 
     async fn connect(dialer: &Node, listener: &Node) -> iroh::endpoint::Connection {
         let conn = dialer.connect(listener.id()).await.unwrap();
-        greet(&conn, &frame(None)).await.unwrap();
+        greet(&conn, &Hello::new(None)).await.unwrap();
         conn
     }
 
