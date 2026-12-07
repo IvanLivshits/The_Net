@@ -86,6 +86,18 @@ pub enum PairCmd {
             help = "Give the new device the limited role instead of the full role"
         )]
         limited: bool,
+        #[arg(
+            long,
+            help = "Also draw the invite as a QR code. \
+                    If your phone cannot read the code, try `--qr-invert`"
+        )]
+        qr: bool,
+        #[arg(
+            long,
+            requires = "qr",
+            help = "Draw the QR code for a terminal with a light background"
+        )]
+        qr_invert: bool,
     },
     #[command(about = "On the new device: join the person with an invite")]
     Join {
@@ -594,20 +606,47 @@ mod tests {
     }
 
     #[test]
-    fn parses_pair_invite_with_and_without_limited() {
+    fn parses_pair_invite_with_its_flags() {
         for (args, expected) in [
-            (&["net", "pair", "invite"][..], false),
-            (&["net", "pair", "invite", "--limited"], true),
+            (&["net", "pair", "invite"][..], (false, false, false)),
+            (
+                &["net", "pair", "invite", "--limited"],
+                (true, false, false),
+            ),
+            (&["net", "pair", "invite", "--qr"], (false, true, false)),
+            (
+                &["net", "pair", "invite", "--qr", "--qr-invert"],
+                (false, true, true),
+            ),
         ] {
             let Cmd::Pair {
-                cmd: PairCmd::Invite { limited },
+                cmd:
+                    PairCmd::Invite {
+                        limited,
+                        qr,
+                        qr_invert,
+                    },
             } = Cli::try_parse_from(args).unwrap().cmd
             else {
                 panic!("expected pair invite");
             };
 
-            assert_eq!(limited, expected);
+            assert_eq!((limited, qr, qr_invert), expected);
         }
+    }
+
+    #[test]
+    fn the_inverted_code_needs_the_code_and_the_help_names_it() {
+        let error = Cli::try_parse_from(["net", "pair", "invite", "--qr-invert"]).unwrap_err();
+        let help = Cli::try_parse_from(["net", "pair", "invite", "--help"])
+            .unwrap_err()
+            .to_string();
+
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(
+            help.contains("If your phone cannot read the code, try `--qr-invert`"),
+            "{help}"
+        );
     }
 
     #[test]

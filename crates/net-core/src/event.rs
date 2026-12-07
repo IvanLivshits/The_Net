@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use iroh::endpoint::{ConnectionError, TransportErrorCode};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{
@@ -9,6 +10,34 @@ use crate::{
     pair::{PairCode, PairFailure},
     person::PersonId,
 };
+
+const NO_APPLICATION_PROTOCOL: u8 = 120;
+
+/// Why an incoming connection failed before it was established.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConnectionFailure {
+    /// The peer asked for a protocol that this node does not accept now.
+    NoProtocol,
+    /// The peer did not answer in time.
+    TimedOut,
+    /// The handshake failed for another reason.
+    Other,
+}
+
+impl ConnectionFailure {
+    pub(crate) fn of(error: &ConnectionError) -> Self {
+        let no_protocol = TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL);
+        match error {
+            ConnectionError::TransportError(error) if error.code == no_protocol => Self::NoProtocol,
+            ConnectionError::ConnectionClosed(close) if close.error_code == no_protocol => {
+                Self::NoProtocol
+            }
+            ConnectionError::TimedOut => Self::TimedOut,
+            _ => Self::Other,
+        }
+    }
+}
 
 /// Which side opened a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,9 +138,11 @@ pub enum NetEvent {
         /// What went wrong.
         reason: PairFailure,
     },
-    /// An incoming connection failed before it was established.
+    /// An incoming connection failed before it was established. The peer is not known.
     ConnectionFailed {
-        /// What went wrong, as text.
+        /// The kind of the failure.
+        failure: ConnectionFailure,
+        /// What went wrong, as the full text of the error.
         reason: String,
     },
     /// One exchange with a connected peer failed. The connection stays open.
@@ -191,7 +222,39 @@ impl Events {
 mod tests {
     use tokio::sync::broadcast;
 
-    use super::{Events, NetEvent};
+    use iroh::endpoint::{ConnectionError, TransportError, TransportErrorCode};
+
+    use super::{ConnectionFailure, Events, NetEvent};
+
+    #[test]
+    fn a_timeout_and_other_failures_of_a_handshake_have_their_own_kinds() {
+        assert_eq!(
+            ConnectionFailure::of(&ConnectionError::TimedOut),
+            ConnectionFailure::TimedOut
+        );
+        assert_eq!(
+            ConnectionFailure::of(&ConnectionError::LocallyClosed),
+            ConnectionFailure::Other
+        );
+        assert_eq!(
+            ConnectionFailure::of(&ConnectionError::Reset),
+            ConnectionFailure::Other
+        );
+        let transport =
+            |code| ConnectionError::TransportError(TransportError::new(code, String::new()));
+        assert_eq!(
+            ConnectionFailure::of(&transport(TransportErrorCode::crypto(120))),
+            ConnectionFailure::NoProtocol
+        );
+        assert_eq!(
+            ConnectionFailure::of(&transport(TransportErrorCode::crypto(40))),
+            ConnectionFailure::Other
+        );
+        assert_eq!(
+            ConnectionFailure::of(&transport(TransportErrorCode::PROTOCOL_VIOLATION)),
+            ConnectionFailure::Other
+        );
+    }
 
     #[tokio::test]
     async fn next_returns_events_in_the_order_they_were_sent() {
