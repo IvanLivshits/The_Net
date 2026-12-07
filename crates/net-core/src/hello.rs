@@ -23,13 +23,13 @@ pub(crate) const CLOSED_AFTER_REJECTION: u32 = 2;
 const VERSION: u8 = 0x01;
 const NO_PROOF: u8 = 0x00;
 const HAS_PROOF: u8 = 0x01;
-const MAX_PROOF: usize = 16 * 1024;
+const MAX_PROOF: usize = crate::device_proof::MAX_BYTES;
 
 pub(crate) const NO_HELLO: &str = "the peer sent no hello in time";
 pub(crate) const CLOSED: &str = "the peer closed the connection during the hello";
 pub(crate) const UNKNOWN_VERSION: &str = "the version of the hello is not known";
 pub(crate) const MALFORMED: &str = "the hello is not well formed";
-pub(crate) const TOO_LARGE: &str = "the proof is larger than 16 KiB";
+pub(crate) const TOO_LARGE: &str = "the proof is larger than 128 KiB";
 pub(crate) const NOT_A_PROOF: &str = "the proof is not a device proof";
 pub(crate) const NOT_VALID: &str = "the proof is not valid";
 pub(crate) const FOREIGN: &str = "the proof is for another node";
@@ -256,9 +256,7 @@ mod tests {
     const BOB: u8 = 5;
 
     fn person(seed: u8) -> PersonId {
-        proof_of(seed, Identity::generate().id())
-            .record()
-            .person_id()
+        proof_of(seed, Identity::generate().id()).log().person_id()
     }
 
     async fn node(directory: &LocalDirectory, person: Option<u8>) -> Node {
@@ -819,24 +817,60 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_proof_longer_than_16_kib_closes_the_connection_before_it_is_read() {
-        let announced = |_| [&[0x01, 0x01][..], &(16 * 1024 + 1u32).to_be_bytes()].concat();
+    async fn a_proof_longer_than_128_kib_closes_the_connection_before_it_is_read() {
+        let announced = |_| [&[0x01, 0x01][..], &(128 * 1024 + 1u32).to_be_bytes()].concat();
 
         assert_eq!(refused(announced, false).await, TOO_LARGE);
     }
 
     #[tokio::test]
-    async fn a_proof_of_16_kib_is_read_and_then_checked() {
+    async fn a_proof_of_128_kib_is_read_and_then_checked() {
         let largest = |_| {
             [
                 &[0x01, 0x01][..],
-                &(16 * 1024u32).to_be_bytes(),
-                &vec![0u8; 16 * 1024],
+                &(128 * 1024u32).to_be_bytes(),
+                &vec![0u8; 128 * 1024],
             ]
             .concat()
         };
 
         assert_eq!(refused(largest, true).await, NOT_A_PROOF);
+    }
+
+    #[tokio::test]
+    async fn a_proof_of_version_1_from_an_older_node_is_accepted() {
+        let (dialer, listener) = pair(None, Some(ALICE)).await;
+        let mut events = listener.events();
+        let proof = proof_for(dialer.id());
+        let record = proof.log().inception().to_canonical_bytes();
+        let cert = proof.cert().to_canonical_bytes();
+        let older = [
+            &[0x01][..],
+            &(record.len() as u16).to_be_bytes(),
+            &record,
+            &(cert.len() as u16).to_be_bytes(),
+            &cert,
+        ]
+        .concat();
+        let hello = [
+            &[0x01, 0x01][..],
+            &(older.len() as u32).to_be_bytes(),
+            &older,
+        ]
+        .concat();
+        let conn = dialer.connect(listener.id()).await.unwrap();
+
+        let _streams = send(&conn, &hello, true).await;
+
+        assert_ne!(hello, frame(Some(&proof)));
+        assert_eq!(
+            hello_event(&mut events).await,
+            NetEvent::PeerIdentified {
+                peer: dialer.id(),
+                person: Some(person(ALICE)),
+                direction: Direction::Incoming
+            }
+        );
     }
 
     #[tokio::test]

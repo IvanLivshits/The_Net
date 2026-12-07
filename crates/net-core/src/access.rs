@@ -50,9 +50,7 @@ mod tests {
     use crate::{device_proof::testing::proof_of, identity::Identity, person::PersonId};
 
     fn person(seed: u8) -> PersonId {
-        proof_of(seed, Identity::generate().id())
-            .record()
-            .person_id()
+        proof_of(seed, Identity::generate().id()).log().person_id()
     }
 
     #[test]

@@ -49,7 +49,7 @@ async fn dispatch(
 
     match service {
         [PING] => echo(send, recv).await,
-        [SYNC] if syncer.record.is_some() => {
+        [SYNC] if syncer.log.is_some() => {
             syncer.answer(send, recv, peer).await;
             Ok(())
         }

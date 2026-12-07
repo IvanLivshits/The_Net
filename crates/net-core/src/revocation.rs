@@ -4,13 +4,13 @@ use crate::{
     error::{Error, Result},
     fs::{Replacing, begin_replace, read_limited},
     id::NodeId,
-    person::{InceptionRecord, PersonId},
+    person::PersonId,
     root::{RootKey, RootSignature},
+    rotation::KeyLog,
 };
 
 const VERSION: u8 = 0x01;
 const CONTEXT: &str = "thenet/revocation/v1";
-const INCEPTION_ROOT: u32 = 0;
 const NODE_LENGTH: usize = 32;
 const HEAD_LENGTH: usize = 1 + 32 + 4 + 8 + 2;
 const MAX_SIGNATURE: usize = 8 * 1024;
@@ -55,11 +55,11 @@ impl Body {
 impl RevocationList {
     pub(crate) fn sign(
         root: &RootKey,
-        record: &InceptionRecord,
+        log: &KeyLog,
         version: u64,
         mut nodes: Vec<NodeId>,
     ) -> Result<Self> {
-        if root.public() != *record.current() {
+        if root.public() != *log.current() {
             return Err(Error::NotCurrentRoot);
         }
         if version == 0 {
@@ -72,8 +72,8 @@ impl RevocationList {
         }
 
         let body = Body {
-            person_id: record.person_id(),
-            root_seq: INCEPTION_ROOT,
+            person_id: log.person_id(),
+            root_seq: log.root_seq(),
             version,
             nodes,
         };
@@ -81,23 +81,28 @@ impl RevocationList {
         Ok(Self { body, signature })
     }
 
-    /// Checks that the person of `record` signed this list.
+    /// Checks that the person of `log` signed this list with the current root key.
     ///
-    /// The list must name the person of the record and the root key of the record, and that
-    /// key must have signed it.
-    pub fn verify(&self, record: &InceptionRecord) -> Result<()> {
-        let expected = record.person_id();
+    /// The list must name the person of the log and the number of its current root key. A
+    /// higher number is [`Error::UnknownRootSeq`], and a lower one is
+    /// [`Error::OutdatedRootSeq`]: the person rotated away from that key. The current root
+    /// key of the log must have signed the list.
+    pub fn verify(&self, log: &KeyLog) -> Result<()> {
+        let expected = log.person_id();
         if self.body.person_id != expected {
             return Err(Error::RevocationPersonMismatch {
                 expected,
                 found: self.body.person_id,
             });
         }
-        if self.body.root_seq != INCEPTION_ROOT {
-            return Err(Error::UnknownRootSeq(self.body.root_seq));
+        let (found, current) = (self.body.root_seq, log.root_seq());
+        if found > current {
+            return Err(Error::UnknownRootSeq(found));
         }
-        record
-            .current()
+        if found < current {
+            return Err(Error::OutdatedRootSeq { found, current });
+        }
+        log.current()
             .verify(CONTEXT, &self.body.to_bytes(), &self.signature)
     }
 
@@ -291,6 +296,7 @@ mod tests {
     use super::{HEAD_LENGTH, MAX_BYTES, MAX_NODES, RevocationList, testing::node};
     use crate::{
         error::Error, fs::testing::TempDir, id::NodeId, person::InceptionRecord, root::RootKey,
+        rotation::KeyLog,
     };
 
     const GOLDEN_SHA256: &str = "3bf05722007fb51545aac30a060bbb4bad5097df7301d39afb5fa9746154b594";
@@ -399,13 +405,13 @@ mod tests {
 
     struct Person {
         root: RootKey,
-        record: InceptionRecord,
+        record: KeyLog,
     }
 
     fn person(seed: u8) -> Person {
         let root = RootKey::from_seed([seed; 32]);
         let next = RootKey::from_seed([seed.wrapping_add(2); 32]);
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
         Person { root, record }
     }
 
@@ -429,7 +435,7 @@ mod tests {
     fn the_golden_list_of_a_hybrid_root_is_fixed() {
         let root = RootKey::from_seeds([1; 32], [2; 32]);
         let next = RootKey::from_seeds([3; 32], [3; 32]);
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
 
         let list = RevocationList::sign(&root, &record, 1, vec![node(4)]).unwrap();
         let bytes = list.to_canonical_bytes();
@@ -726,5 +732,63 @@ mod tests {
         assert!(!second.is_newer_than(&list(&alice, 3, &[4, 5, 6])));
         assert!(!second.is_newer_than(&list(&bob, 1, &[4])));
         assert!(!list(&bob, 9, &[4]).is_newer_than(&second));
+    }
+
+    fn after_rotation(seed: u8) -> (Person, KeyLog) {
+        let old = person(seed);
+        let next = RootKey::from_seed([seed.wrapping_add(2); 32]);
+        let (log, _) = old.record.rotate(&next).unwrap();
+        (old, log)
+    }
+
+    #[test]
+    fn a_list_of_the_current_root_key_verifies_after_a_rotation() {
+        let (_, log) = after_rotation(1);
+        let next = RootKey::from_seed([3; 32]);
+
+        let signed = RevocationList::sign(&next, &log, 2, vec![node(4)]).unwrap();
+
+        assert_eq!(signed.root_seq(), 1);
+        signed.verify(&log).unwrap();
+    }
+
+    #[test]
+    fn a_list_of_an_earlier_root_key_is_outdated() {
+        let (old, log) = after_rotation(1);
+        let signed = list(&old, 9, &[4]);
+        signed.verify(&old.record).unwrap();
+
+        let error = signed.verify(&log).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                Error::OutdatedRootSeq {
+                    found: 0,
+                    current: 1
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_list_of_a_later_root_key_than_the_log_is_unknown() {
+        let (old, log) = after_rotation(1);
+        let next = RootKey::from_seed([3; 32]);
+        let signed = RevocationList::sign(&next, &log, 2, vec![node(4)]).unwrap();
+
+        let error = signed.verify(&old.record).unwrap_err();
+
+        assert!(matches!(error, Error::UnknownRootSeq(1)), "{error}");
+    }
+
+    #[test]
+    fn the_old_root_key_signs_no_list_after_a_rotation() {
+        let (old, log) = after_rotation(1);
+
+        let error = RevocationList::sign(&old.root, &log, 2, vec![node(4)]).unwrap_err();
+
+        assert!(matches!(error, Error::NotCurrentRoot), "{error}");
     }
 }

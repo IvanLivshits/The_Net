@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 use crate::{
     backup::RootSlot,
     device_cert::{DeviceCert, DeviceName, DeviceRole},
-    device_proof::DeviceProof,
+    device_proof::{self, DeviceProof},
     error::{Error, Result},
     fs::{Replacing, begin_replace, create_private_dir, read_limited, read_secret, write_new},
     id::NodeId,
@@ -17,12 +17,14 @@ use crate::{
     person::{InceptionRecord, PersonId},
     revocation::{MAX_BYTES, MAX_NODES, RevocationList},
     root::{RootKey, RootPublicKey},
+    rotation::KeyLog,
     sealed::{self, Policy},
 };
 
 const CURRENT: &str = "current.key";
 const NEXT: &str = "next.key";
 const RECORD: &str = "inception.record";
+const KEY_LOG: &str = "key.log";
 const REVOKED: &str = "revoked.list";
 const DEVICES: &str = "devices.list";
 
@@ -51,7 +53,8 @@ impl RootStore {
         }
     }
 
-    /// Creates a new person: two new root keys and the inception record. Returns the id of the person.
+    /// Creates a new person: two new root keys, the key log and the inception record. Returns
+    /// the id of the person.
     ///
     /// The keys are encrypted with `passphrase`, which must have at least 10 characters.
     /// The record is written last, so a directory with a record is complete. If the directory
@@ -97,7 +100,7 @@ impl RootStore {
         self.create(&current, &next, passphrase)
     }
 
-    /// Reads the stored identity and checks that the keys on disk belong to its inception record.
+    /// Reads the stored identity and checks that the keys on disk belong to its key log.
     ///
     /// No passphrase is needed: an encrypted key file names its public key. That name is not
     /// protected until the key is decrypted, so this check finds files that were mixed up,
@@ -113,9 +116,9 @@ impl RootStore {
             Stage::Complete => {}
         }
 
-        let record = self.load_record()?;
+        let log = self.load_log()?;
         let (current, mut encrypted) = self.load_public(CURRENT)?;
-        if current != *record.current() {
+        if current != *log.current() {
             return Err(Error::RootMismatch {
                 path: self.dir.join(CURRENT),
             });
@@ -125,14 +128,14 @@ impl RootStore {
         let next_on_device = exists(&next)?;
         if next_on_device {
             let (public, next_encrypted) = self.load_public(NEXT)?;
-            if !record.commits_to(&public) {
+            if !log.commits_to(&public) {
                 return Err(Error::RootMismatch { path: next });
             }
             encrypted &= next_encrypted;
         }
 
         Ok(RootStatus {
-            person_id: record.person_id(),
+            person_id: log.person_id(),
             current,
             next_on_device,
             encrypted,
@@ -142,7 +145,7 @@ impl RootStore {
     /// Writes one root key of the stored identity as a backup string. The string is a plain secret.
     ///
     /// The store is checked first, as in [`RootStore::status`]. The key is then decrypted
-    /// with `passphrase` and checked against the inception record, so a key that does not
+    /// with `passphrase` and checked against the key log, so a key that does not
     /// belong to the identity is never exported. A store with plain keys needs no passphrase.
     pub fn export(
         &self,
@@ -156,14 +159,14 @@ impl RootStore {
             });
         }
 
-        let key = self.load_checked(slot, passphrase, &self.load_record()?)?;
+        let key = self.load_checked(slot, passphrase, &self.load_log()?)?;
         Ok(key.to_backup(slot))
     }
 
     /// Issues a certificate for the device `node` and returns the proof that the device shows.
     ///
     /// The store is checked first, as in [`RootStore::status`]. The current root key is then
-    /// decrypted with `passphrase`, checked against the inception record, and signs the
+    /// decrypted with `passphrase`, checked against the key log, and signs the
     /// certificate. `issued_at` is the time in seconds since the Unix epoch. The proof is
     /// verified before it is returned.
     ///
@@ -180,8 +183,8 @@ impl RootStore {
         passphrase: Option<&Passphrase>,
     ) -> Result<DeviceProof> {
         self.status()?;
-        let record = self.load_record()?;
-        self.refuse_revoked(&record, node)?;
+        let log = self.load_log()?;
+        self.refuse_revoked(&log, node)?;
 
         let path = self.dir.join(DEVICES);
         let mut replacing = begin_replace(&path).map_err(|source| match source.kind() {
@@ -198,13 +201,13 @@ impl RootStore {
             return Err(Error::DevicesFull);
         }
 
-        let root = self.load_checked(RootSlot::Current, passphrase, &record)?;
+        let root = self.load_checked(RootSlot::Current, passphrase, &log)?;
         let entry = IssuedDevice::new(node, role.clone(), issued_at, name.clone());
-        let cert = DeviceCert::issue(&root, &record, node, role, name, issued_at)?;
-        let proof = DeviceProof::new(record, cert);
+        let cert = DeviceCert::issue(&root, &log, node, role, name, issued_at)?;
+        let proof = DeviceProof::new(log, cert);
         proof.verify()?;
 
-        self.refuse_revoked(proof.record(), node)?;
+        self.refuse_revoked(proof.log(), node)?;
         devices.push(entry);
         let written = replacing
             .write(&issued::encode(&devices))
@@ -241,8 +244,8 @@ impl RootStore {
         issued::decode(&bytes).map_err(|reason| Error::InvalidDevicesFile { path, reason })
     }
 
-    fn refuse_revoked(&self, record: &InceptionRecord, node: NodeId) -> Result<()> {
-        match self.read_list(record)? {
+    fn refuse_revoked(&self, log: &KeyLog, node: NodeId) -> Result<()> {
+        match self.read_list(log)? {
             Some(list) if list.contains(&node) => Err(Error::DeviceIsRevoked { node }),
             _ => Ok(()),
         }
@@ -251,10 +254,10 @@ impl RootStore {
     /// The list of the devices that the person revoked, or `None` if no device is revoked.
     ///
     /// The store is checked first, as in [`RootStore::status`]. The list is verified with
-    /// the inception record. A file that is damaged or does not verify is an error.
+    /// the key log. A file that is damaged or does not verify is an error.
     pub fn revocation_list(&self) -> Result<Option<RevocationList>> {
         self.status()?;
-        self.read_list(&self.load_record()?)
+        self.read_list(&self.load_log()?)
     }
 
     /// Revokes the device `node` and returns the new list.
@@ -274,7 +277,7 @@ impl RootStore {
             return Err(Error::CannotRevokeSelf);
         }
         self.status()?;
-        let record = self.load_record()?;
+        let log = self.load_log()?;
 
         let path = self.dir.join(REVOKED);
         let mut replacing = begin_replace(&path).map_err(|source| match source.kind() {
@@ -287,7 +290,7 @@ impl RootStore {
             },
         })?;
 
-        let stored = self.read_list(&record)?;
+        let stored = self.read_list(&log)?;
         let (version, mut nodes) = match &stored {
             Some(list) => (list.version(), list.nodes().to_vec()),
             None => (0, Vec::new()),
@@ -301,8 +304,8 @@ impl RootStore {
         nodes.push(node);
         let version = version.checked_add(1).ok_or(Error::RevocationListFull)?;
 
-        let root = self.load_checked(RootSlot::Current, passphrase, &record)?;
-        let list = RevocationList::sign(&root, &record, version, nodes)?;
+        let root = self.load_checked(RootSlot::Current, passphrase, &log)?;
+        let list = RevocationList::sign(&root, &log, version, nodes)?;
         if !replaces(&list, stored.as_ref()) {
             return Err(Error::InvalidRevocationList(
                 "the new list does not replace the stored one",
@@ -355,7 +358,49 @@ impl RootStore {
         )
     }
 
-    fn read_list(&self, record: &InceptionRecord) -> Result<Option<RevocationList>> {
+    /// The key log of the stored identity: the inception record and the rotations after it.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. A store that an older
+    /// version made has no file of the log. Its log is the inception record without
+    /// rotations, and no file is created.
+    pub fn key_log(&self) -> Result<KeyLog> {
+        self.status()?;
+        self.load_log()
+    }
+
+    fn load_log(&self) -> Result<KeyLog> {
+        let record = self.load_record()?;
+        let path = self.dir.join(KEY_LOG);
+        let refused = |path: PathBuf, source: Error| Error::InvalidKeyLogFile {
+            path,
+            source: Box::new(source),
+        };
+        let bytes = match read_limited(&path, device_proof::MAX_BYTES as u64) {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                return match source.kind() {
+                    io::ErrorKind::NotFound => Ok(KeyLog::from(record)),
+                    io::ErrorKind::InvalidData => {
+                        Err(refused(path, Error::InvalidKeyLog("the file is too large")))
+                    }
+                    _ => Err(Error::ReadFile { path, source }),
+                };
+            }
+        };
+        let log = match KeyLog::from_canonical_bytes(&bytes) {
+            Ok(log) => log,
+            Err(source) => return Err(refused(path, source)),
+        };
+        if *log.inception() != record {
+            return Err(refused(
+                path,
+                Error::InvalidKeyLog("the log starts with another inception record"),
+            ));
+        }
+        Ok(log)
+    }
+
+    fn read_list(&self, log: &KeyLog) -> Result<Option<RevocationList>> {
         let path = self.dir.join(REVOKED);
         let bytes = match read_limited(&path, MAX_BYTES) {
             Ok(bytes) => bytes,
@@ -372,7 +417,7 @@ impl RootStore {
         };
 
         RevocationList::from_canonical_bytes(&bytes)
-            .and_then(|list| list.verify(record).map(|()| list))
+            .and_then(|list| list.verify(log).map(|()| list))
             .map(Some)
             .map_err(|source| Error::InvalidRevocationFile {
                 path,
@@ -400,15 +445,19 @@ impl RootStore {
 
         self.save_next(next, passphrase)?;
         self.save_current(current, passphrase)?;
-        self.save_record(&record)?;
-        Ok(record.person_id())
+        let log = KeyLog::from(record);
+        self.save(KEY_LOG, &log.to_canonical_bytes(), |present| {
+            self.incomplete(present)
+        })?;
+        self.save_record(log.inception())?;
+        Ok(log.person_id())
     }
 
     fn load_checked(
         &self,
         slot: RootSlot,
         passphrase: Option<&Passphrase>,
-        record: &InceptionRecord,
+        log: &KeyLog,
     ) -> Result<RootKey> {
         let (name, key) = match slot {
             RootSlot::Current => (CURRENT, self.load_current(passphrase)?),
@@ -416,8 +465,8 @@ impl RootStore {
         };
         let public = key.public();
         let belongs = match slot {
-            RootSlot::Current => public == *record.current(),
-            RootSlot::Next => record.commits_to(&public),
+            RootSlot::Current => public == *log.current(),
+            RootSlot::Next => log.commits_to(&public),
         };
         if !belongs {
             return Err(Error::RootMismatch {
@@ -431,7 +480,7 @@ impl RootStore {
         if exists(&self.dir.join(RECORD))? {
             return Ok(Stage::Complete);
         }
-        for name in [CURRENT, NEXT] {
+        for name in [CURRENT, NEXT, KEY_LOG] {
             let present = self.dir.join(name);
             if exists(&present)? {
                 return Ok(Stage::Unfinished(present));
@@ -578,6 +627,7 @@ mod tests {
     use std::fs::{read, read_dir, write};
 
     use super::{IssuedDevice, MAX_DEVICES, RootStore, replaces};
+    use crate::rotation::KeyLog;
     use crate::{
         backup::RootSlot,
         device_cert::{DeviceActions, DeviceRole},
@@ -636,7 +686,7 @@ mod tests {
 
         assert_eq!(
             names(&store),
-            ["current.key", "inception.record", "next.key"]
+            ["current.key", "inception.record", "key.log", "next.key"]
         );
         let record = store.load_record().unwrap();
         assert_eq!(record.person_id(), id);
@@ -1540,9 +1590,15 @@ mod tests {
             (RootSlot::Current, "current.key"),
             (RootSlot::Next, "next.key"),
         ] {
-            assert!(store.load_checked(slot, Some(&pass()), &own).is_ok());
+            assert!(
+                store
+                    .load_checked(slot, Some(&pass()), &own.clone().into())
+                    .is_ok()
+            );
 
-            let error = store.load_checked(slot, Some(&pass()), &other).unwrap_err();
+            let error = store
+                .load_checked(slot, Some(&pass()), &other.clone().into())
+                .unwrap_err();
 
             assert!(
                 matches!(&error, Error::RootMismatch { path } if *path == store.dir.join(name)),
@@ -2119,7 +2175,7 @@ mod tests {
         let proof = issue(&store, limited.clone(), Some(&pass())).unwrap();
 
         proof.verify().unwrap();
-        assert_eq!(*proof.record(), store.load_record().unwrap());
+        assert_eq!(*proof.log(), store.load_record().unwrap().into());
         assert_eq!(proof.cert().person_id(), id);
         assert_eq!(
             proof.cert().person_id(),
@@ -2406,7 +2462,7 @@ mod tests {
         let proof = issue(&store, DeviceRole::Full, None).unwrap();
 
         proof.verify().unwrap();
-        assert_eq!(*proof.record(), record());
+        assert_eq!(*proof.log(), record().into());
         assert_eq!(*proof.cert().role(), DeviceRole::Full);
     }
 
@@ -2485,7 +2541,7 @@ mod tests {
         assert!(second.contains(&device(4)) && second.contains(&device(5)));
         assert_eq!(second.nodes().len(), 2);
         assert!(second.is_newer_than(&first));
-        second.verify(&record()).unwrap();
+        second.verify(&record().into()).unwrap();
         assert_eq!(store.revocation_list().unwrap(), Some(second.clone()));
         assert_eq!(
             read(revoked_file(&store)).unwrap(),
@@ -2496,6 +2552,7 @@ mod tests {
             [
                 "current.key",
                 "inception.record",
+                "key.log",
                 "next.key",
                 "revoked.list"
             ]
@@ -2516,7 +2573,7 @@ mod tests {
         assert!(matches!(missing, Error::PassphraseRequired), "{missing}");
         assert_eq!(
             names(&store),
-            ["current.key", "inception.record", "next.key"]
+            ["current.key", "inception.record", "key.log", "next.key"]
         );
 
         let first = store.revoke(device(4), own(), Some(&pass())).unwrap();
@@ -2531,6 +2588,7 @@ mod tests {
             [
                 "current.key",
                 "inception.record",
+                "key.log",
                 "next.key",
                 "revoked.list"
             ]
@@ -2563,6 +2621,7 @@ mod tests {
             [
                 "current.key",
                 "inception.record",
+                "key.log",
                 "next.key",
                 "revoked.list"
             ]
@@ -2580,7 +2639,7 @@ mod tests {
         assert!(matches!(error, Error::CannotRevokeSelf), "{error}");
         assert_eq!(
             names(&store),
-            ["current.key", "inception.record", "next.key"]
+            ["current.key", "inception.record", "key.log", "next.key"]
         );
         assert_eq!(store.revocation_list().unwrap(), None);
     }
@@ -2634,7 +2693,7 @@ mod tests {
         let foreign = {
             let root = RootKey::from_seed([7; 32]);
             let next = RootKey::from_seed([8; 32]);
-            let record = InceptionRecord::new(&root.public(), &next.public());
+            let record = InceptionRecord::new(&root.public(), &next.public()).into();
             RevocationList::sign(&root, &record, 5, vec![device(4)])
                 .unwrap()
                 .to_canonical_bytes()
@@ -2660,6 +2719,7 @@ mod tests {
                 [
                     "current.key",
                     "inception.record",
+                    "key.log",
                     "next.key",
                     "revoked.list"
                 ]
@@ -2670,8 +2730,9 @@ mod tests {
     #[test]
     fn a_new_list_replaces_only_an_older_list_of_the_same_person() {
         let root = RootKey::from_seed([1; 32]);
-        let sign =
-            |version| RevocationList::sign(&root, &record(), version, vec![device(4)]).unwrap();
+        let sign = |version| {
+            RevocationList::sign(&root, &record().into(), version, vec![device(4)]).unwrap()
+        };
 
         assert!(replaces(&sign(1), None));
         assert!(replaces(&sign(2), Some(&sign(1))));
@@ -2684,7 +2745,7 @@ mod tests {
         let root = RootKey::from_seed([1; 32]);
         let sign = |version, nodes: &[u8]| {
             let nodes = nodes.iter().map(|seed| device(*seed)).collect();
-            RevocationList::sign(&root, &record(), version, nodes).unwrap()
+            RevocationList::sign(&root, &record().into(), version, nodes).unwrap()
         };
         let stored = sign(1, &[4, 5]);
 
@@ -2726,6 +2787,196 @@ mod tests {
         let list = store.revoke(device(4), own(), None).unwrap();
 
         assert_eq!(list.version(), 1);
-        list.verify(&record()).unwrap();
+        list.verify(&record().into()).unwrap();
+    }
+
+    fn older(store: &RootStore) {
+        plain(store, "current.key", &RootKey::from_seed([1; 32]));
+        plain(store, "next.key", &RootKey::from_seed([2; 32]));
+        store.save_record(&record()).unwrap();
+    }
+
+    #[test]
+    fn init_writes_a_key_log_without_rotations() {
+        let dir = TempDir::new("init-log");
+        let store = store(&dir);
+
+        let id = store.init(&pass()).unwrap();
+
+        let log = store.key_log().unwrap();
+        assert_eq!(log.person_id(), id);
+        assert_eq!(log.root_seq(), 0);
+        assert_eq!(*log.inception(), store.load_record().unwrap());
+        assert_eq!(
+            read(store.dir.join("key.log")).unwrap(),
+            log.to_canonical_bytes()
+        );
+    }
+
+    #[test]
+    fn a_store_of_an_older_version_works_without_a_key_log_and_creates_none() {
+        let dir = TempDir::new("no-log");
+        let store = store(&dir);
+        older(&store);
+
+        let status = store.status().unwrap();
+        let log = store.key_log().unwrap();
+        let proof = store
+            .issue_device(
+                device(4),
+                DeviceRole::Full,
+                "laptop".parse().unwrap(),
+                7,
+                None,
+            )
+            .unwrap();
+        let list = store.revoke(device(5), own(), None).unwrap();
+
+        assert_eq!(*status.person_id(), record().person_id());
+        assert_eq!(log, KeyLog::from(record()));
+        proof.verify().unwrap();
+        assert_eq!(proof.cert().root_seq(), 0);
+        list.verify(&log).unwrap();
+        assert_eq!(store.devices().unwrap().len(), 1);
+        assert_eq!(
+            names(&store),
+            [
+                "current.key",
+                "devices.list",
+                "inception.record",
+                "next.key",
+                "revoked.list"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_store_with_a_rotation_in_its_log_signs_with_the_revealed_key() {
+        let dir = TempDir::new("rotated-log");
+        let store = store(&dir);
+        let revealed = RootKey::from_seed([2; 32]);
+        let (log, next) = KeyLog::from(record()).rotate(&revealed).unwrap();
+        plain(&store, "current.key", &revealed);
+        plain(&store, "next.key", &next);
+        write(store.dir.join("key.log"), log.to_canonical_bytes()).unwrap();
+        store.save_record(&record()).unwrap();
+
+        let status = store.status().unwrap();
+        let proof = store
+            .issue_device(
+                device(4),
+                DeviceRole::Full,
+                "laptop".parse().unwrap(),
+                7,
+                None,
+            )
+            .unwrap();
+        let list = store.revoke(device(5), own(), None).unwrap();
+
+        assert_eq!(*status.person_id(), record().person_id());
+        assert_eq!(*status.current(), revealed.public());
+        assert!(status.next_on_device());
+        assert_eq!(store.key_log().unwrap(), log);
+        assert_eq!(*proof.log(), log);
+        assert_eq!(proof.cert().root_seq(), 1);
+        proof.verify().unwrap();
+        assert_eq!(list.root_seq(), 1);
+        list.verify(&log).unwrap();
+        assert_eq!(store.revocation_list().unwrap(), Some(list));
+    }
+
+    #[test]
+    fn the_keys_of_the_inception_record_do_not_fit_a_log_with_a_rotation() {
+        let dir = TempDir::new("rotated-old-keys");
+        let store = store(&dir);
+        let (log, _) = KeyLog::from(record())
+            .rotate(&RootKey::from_seed([2; 32]))
+            .unwrap();
+        older(&store);
+        write(store.dir.join("key.log"), log.to_canonical_bytes()).unwrap();
+
+        let error = store.status().unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RootMismatch { path } if path.ends_with("current.key")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_key_log_that_is_damaged_or_of_another_person_is_an_error() {
+        let dir = TempDir::new("bad-log");
+        let store = store(&dir);
+        known(&store);
+        let path = store.dir.join("key.log");
+        let good = read(&path).unwrap();
+        let foreign = KeyLog::from(InceptionRecord::new(
+            &RootKey::from_seed([7; 32]).public(),
+            &RootKey::from_seed([8; 32]).public(),
+        ))
+        .to_canonical_bytes();
+        let mut longer = good.clone();
+        longer.push(0);
+
+        for (bytes, reason) in [
+            (foreign, "the log starts with another inception record"),
+            (longer, "bytes follow the last record"),
+            (good[..good.len() - 1].to_vec(), "the log ends too early"),
+            (vec![1u8; 128 * 1024 + 1], "the file is too large"),
+        ] {
+            write(&path, &bytes).unwrap();
+
+            let error = store.status().unwrap_err();
+
+            assert!(
+                matches!(
+                    &error,
+                    Error::InvalidKeyLogFile { path: found, source }
+                        if *found == path
+                            && matches!(**source, Error::InvalidKeyLog(found) if found == reason)
+                ),
+                "{reason}: {error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("{} is not a valid key log", path.display())
+            );
+            assert!(store.key_log().is_err());
+            assert!(
+                store
+                    .issue_device(
+                        device(4),
+                        DeviceRole::Full,
+                        "laptop".parse().unwrap(),
+                        7,
+                        Some(&pass())
+                    )
+                    .is_err()
+            );
+            assert!(store.revoke(device(5), own(), Some(&pass())).is_err());
+            assert_eq!(read(&path).unwrap(), bytes);
+        }
+        write(&path, &good).unwrap();
+        store.status().unwrap();
+    }
+
+    #[test]
+    fn a_lone_key_log_is_an_unfinished_identity() {
+        let dir = TempDir::new("lone-log");
+        let store = store(&dir);
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let path = store.dir.join("key.log");
+        write(&path, KeyLog::from(record()).to_canonical_bytes()).unwrap();
+
+        for error in [
+            store.init(&pass()).unwrap_err(),
+            store.status().unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, Error::IncompleteRoot { present, .. } if *present == path),
+                "{error}"
+            );
+        }
+        assert_eq!(names(&store), ["key.log"]);
     }
 }

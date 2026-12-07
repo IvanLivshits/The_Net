@@ -12,11 +12,11 @@ A device certificate has no expiry ([ADR 0004](0004-device-certificate.md)), so 
 - A node refuses a newer list that leaves out a node of its current list, and the root machine never writes such a list. The reason is the rotation ([ADR 0007](0007-rotation.md)): a thief of an old root key could sign a list with a higher version and without a revoked device, for the devices that did not see the rotation yet. With this rule the thief can only add nodes. The person repairs that with a new pairing.
 - The signed fields, in this order: format version (`0x01`), `PersonId` (32 bytes), `root_seq` (u32), list version (u64), a u16 count, then that many `NodeId` values of 32 bytes each. The signature comes after them, behind a u16 length.
 - The `NodeId` values are sorted by their bytes, and no value comes twice. So one set of nodes has one encoding.
-- `root_seq` tells which root key of the person signed the list, as in a certificate. Version 1 accepts only 0.
+- `root_seq` tells which root key of the person signed the list, as in a certificate.
 - The root key signs `frame("thenet/revocation/v1", bytes)`. The bytes are the canonical bytes of the list without the signature.
 - The encoding has a fixed layout: big-endian integers, no serde format. Parsing is strict: a parser rejects an unknown format version, the list version 0, a count above the limit, nodes that are not sorted and unique, a wrong length and trailing bytes.
 - A list holds at most 1024 nodes. A full list is about 36 KB, and a node never has to read more than that from a peer. A later format version can raise the limit.
-- The verifier checks three things: the `PersonId` of the list is the `PersonId` of the inception record, `root_seq` is 0, and the signature verifies with `record.current()`.
+- The verifier checks three things against the key log of the person: the `PersonId` of the list is the `PersonId` of the log, `root_seq` is `log.root_seq()`, and the signature verifies with `log.current()`. A higher `root_seq` is an unknown key, and a lower one is an outdated key.
 - The list has no time. The core never reads the clock, and the version alone gives the order.
 - The root machine keeps the list in `root/revoked.list`. It is the first file that changes after it was created.
 - The root machine replaces the file in one step: it writes the new list to `revoked.list.tmp`, syncs it, and renames it over the old file. A crash leaves the old list or the new one.
@@ -35,5 +35,5 @@ A device certificate has no expiry ([ADR 0004](0004-device-certificate.md)), so 
 - A person can revoke at most 1024 devices with this format version.
 - To revoke a device by its name, the root machine must remember what it issued. Task 1.7.3 adds that record: the file `root/devices.list`. It is local and not signed, because only the root machine reads it.
 - A revoked `NodeId` gets no certificate again. The root machine refuses it when it issues a certificate and when the device uses an invite.
-- After rotation, `root_seq` names the new root key, and the new key signs the list again (1.9.3). A node then accepts only a list with the current `root_seq` of its own log ([ADR 0007](0007-rotation.md)).
+- After rotation, `root_seq` names the new root key, and the new key signs the list again (1.9.3). A node accepts only a list with the current `root_seq` of its own log ([ADR 0007](0007-rotation.md)).
 - A quantum attacker cannot forge a list or remove a node from it, because the root key is hybrid.

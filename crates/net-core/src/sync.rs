@@ -19,10 +19,10 @@ use crate::{
     event::NetEvent,
     id::NodeId,
     pair::Pairing,
-    person::InceptionRecord,
     ping::PEER_TIMEOUT,
     registry::{REVOKED, Registry, Replaced},
     revocation::{MAX_BYTES, RevocationList},
+    rotation::KeyLog,
     service::{CLOSED_STREAM, SYNC},
 };
 
@@ -67,7 +67,7 @@ impl Source {
 #[derive(Debug)]
 pub(crate) struct Syncer {
     pub(crate) registry: Arc<Registry>,
-    pub(crate) record: Option<Arc<InceptionRecord>>,
+    pub(crate) log: Option<Arc<KeyLog>>,
     pub(crate) file: Option<PathBuf>,
     pub(crate) endpoint: Endpoint,
     pub(crate) directory: Option<LocalDirectory>,
@@ -93,8 +93,8 @@ impl Syncer {
         list: RevocationList,
         source: Source,
     ) -> Result<bool> {
-        let record = self.record.clone().ok_or(Error::RevocationNeedsProof)?;
-        let list = tokio::task::spawn_blocking(move || list.verify(&record).map(|()| list))
+        let log = self.log.clone().ok_or(Error::RevocationNeedsProof)?;
+        let list = tokio::task::spawn_blocking(move || list.verify(&log).map(|()| list))
             .await
             .map_err(|_| Error::RevocationNotChecked)??;
 
@@ -155,7 +155,7 @@ impl Syncer {
         peer: NodeId,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async move {
-            if self.record.is_none() {
+            if self.log.is_none() {
                 return;
             }
             let opened = tokio::time::timeout(PEER_TIMEOUT, conn.open_bi()).await;
@@ -215,7 +215,7 @@ impl Syncer {
         let Some(path) = self.file.clone() else {
             return;
         };
-        if self.record.is_none() {
+        if self.log.is_none() {
             return;
         }
         let mut seen = None;
@@ -269,7 +269,7 @@ fn failed_reason<T>(
 fn refusal(error: &Error) -> &'static str {
     match error {
         Error::RevocationPersonMismatch { .. } => ANOTHER_PERSON,
-        Error::BadSignature | Error::UnknownRootSeq(_) => NOT_VALID,
+        Error::BadSignature | Error::UnknownRootSeq(_) | Error::OutdatedRootSeq { .. } => NOT_VALID,
         Error::RevocationDropsDevice => DROPS,
         _ => NOT_CHECKED,
     }
@@ -359,6 +359,7 @@ mod tests {
         registry::REVOKED,
         revocation::{MAX_BYTES, RevocationList},
         root::RootKey,
+        rotation::KeyLog,
         service::{PING, SYNC, UNKNOWN_SERVICE},
     };
 
@@ -368,7 +369,7 @@ mod tests {
     fn list(person: u8, version: u64, nodes: &[NodeId]) -> RevocationList {
         let root = RootKey::from_seed([person; 32]);
         let next = RootKey::from_seed([person.wrapping_add(2); 32]);
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
         RevocationList::sign(&root, &record, version, nodes.to_vec()).unwrap()
     }
 
@@ -1032,5 +1033,19 @@ mod tests {
         assert_eq!(open.revocation_list(), None);
         let error = open.update_revocation_list(listed).await.unwrap_err();
         assert!(matches!(error, Error::RevocationNeedsProof), "{error}");
+    }
+
+    #[test]
+    fn a_list_of_another_root_key_number_is_not_valid() {
+        for error in [
+            Error::BadSignature,
+            Error::UnknownRootSeq(2),
+            Error::OutdatedRootSeq {
+                found: 0,
+                current: 1,
+            },
+        ] {
+            assert_eq!(super::refusal(&error), NOT_VALID, "{error}");
+        }
     }
 }

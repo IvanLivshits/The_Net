@@ -8,6 +8,12 @@ use crate::{
 const RECORD_VERSION: u8 = 0x01;
 const SHA256_ID: u8 = 0x01;
 const CONTEXT: &str = "thenet/rotation/v1";
+const LOG_VERSION: u8 = 0x01;
+pub(crate) const LOG_CUT_SHORT: &str = "the log ends too early";
+pub(crate) const LOG_TOO_LONG: &str = "the log has more than 16 rotations";
+
+/// The largest number of rotations that the encoded form of a key log can hold.
+pub(crate) const MAX_ROTATIONS: usize = 16;
 
 /// One rotation of the root key of a person.
 ///
@@ -166,6 +172,21 @@ impl RotationRecord {
     }
 }
 
+impl From<InceptionRecord> for KeyLog {
+    /// The log of a person who never rotated: the inception record alone.
+    fn from(inception: InceptionRecord) -> Self {
+        Self {
+            inception,
+            rotations: Vec::new(),
+        }
+    }
+}
+
+fn put(bytes: &mut Vec<u8>, part: &[u8]) {
+    bytes.extend_from_slice(&(part.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(part);
+}
+
 fn field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let (length, rest) = bytes.split_first_chunk::<2>()?;
     rest.split_at_checked(usize::from(u16::from_be_bytes(*length)))
@@ -223,6 +244,58 @@ impl KeyLog {
             inception,
             rotations,
         })
+    }
+
+    /// The log in its fixed layout: the version, the inception record behind its length, the
+    /// number of rotations, then each rotation record behind its length. The bytes are the
+    /// same on every machine.
+    pub fn to_canonical_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![LOG_VERSION];
+        self.encode_into(&mut bytes);
+        bytes
+    }
+
+    /// Reads a log from the bytes that `to_canonical_bytes` returns, and verifies it.
+    ///
+    /// A log with more than 16 rotations is refused.
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self> {
+        let (version, rest) = bytes
+            .split_first()
+            .ok_or(Error::InvalidKeyLog("the log is empty"))?;
+        if *version != LOG_VERSION {
+            return Err(Error::InvalidKeyLog("the version is not known"));
+        }
+        let (log, rest) = Self::decode(rest)?;
+        if !rest.is_empty() {
+            return Err(Error::InvalidKeyLog("bytes follow the last record"));
+        }
+        Ok(log)
+    }
+
+    pub(crate) fn encode_into(&self, bytes: &mut Vec<u8>) {
+        put(bytes, &self.inception.to_canonical_bytes());
+        bytes.extend_from_slice(&(self.rotations.len() as u16).to_be_bytes());
+        for record in &self.rotations {
+            put(bytes, &record.to_canonical_bytes());
+        }
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<(Self, &[u8])> {
+        let short = || Error::InvalidKeyLog(LOG_CUT_SHORT);
+        let (inception, rest) = field(bytes).ok_or_else(short)?;
+        let inception = InceptionRecord::from_canonical_bytes(inception)?;
+        let (count, mut rest) = rest.split_first_chunk::<2>().ok_or_else(short)?;
+        let count = usize::from(u16::from_be_bytes(*count));
+        if count > MAX_ROTATIONS {
+            return Err(Error::InvalidKeyLog(LOG_TOO_LONG));
+        }
+        let mut rotations = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (record, after) = field(rest).ok_or_else(short)?;
+            rotations.push(RotationRecord::from_canonical_bytes(record)?);
+            rest = after;
+        }
+        Ok((Self::new(inception, rotations)?, rest))
     }
 
     /// The first record of the person.
@@ -838,5 +911,121 @@ mod tests {
 
         assert!(!debug.contains(&hex(&next.to_secret_bytes())), "{debug}");
         assert!(!debug.contains(&hex(&[11u8; 32])), "{debug}");
+    }
+
+    #[test]
+    fn the_bytes_of_a_log_are_the_version_the_records_and_their_number() {
+        let log = rotated(10, 2);
+        let inception = log.inception().to_canonical_bytes();
+        let records: Vec<Vec<u8>> = log
+            .rotations()
+            .iter()
+            .map(RotationRecord::to_canonical_bytes)
+            .collect();
+
+        let bytes = log.to_canonical_bytes();
+
+        let expected = [
+            &[0x01][..],
+            &[0, 69],
+            &inception,
+            &[0, 2],
+            &[0, 204],
+            &records[0],
+            &[0, 204],
+            &records[1],
+        ]
+        .concat();
+        assert_eq!(bytes, expected);
+        assert_eq!(small(10).to_canonical_bytes().len(), 1 + 2 + 69 + 2);
+    }
+
+    #[test]
+    fn the_bytes_of_a_log_parse_back_to_the_same_log() {
+        for log in [small(10), rotated(10, 1), rotated(10, 3), golden()] {
+            let bytes = log.to_canonical_bytes();
+
+            let parsed = KeyLog::from_canonical_bytes(&bytes).unwrap();
+
+            assert_eq!(parsed, log);
+            assert_eq!(parsed.to_canonical_bytes(), bytes);
+        }
+    }
+
+    fn log_reason(bytes: &[u8]) -> &'static str {
+        match KeyLog::from_canonical_bytes(bytes).unwrap_err() {
+            Error::InvalidKeyLog(reason) => reason,
+            other => panic!("{other}"),
+        }
+    }
+
+    #[test]
+    fn bytes_that_are_not_a_log_are_refused() {
+        let bytes = rotated(10, 2).to_canonical_bytes();
+        let mut version = bytes.clone();
+        version[0] = 0x02;
+        let mut longer = bytes.clone();
+        longer.push(0);
+
+        assert_eq!(log_reason(&[]), "the log is empty");
+        for length in 1..bytes.len() {
+            assert_eq!(log_reason(&bytes[..length]), "the log ends too early");
+        }
+        assert_eq!(log_reason(&version), "the version is not known");
+        assert_eq!(log_reason(&longer), "bytes follow the last record");
+    }
+
+    #[test]
+    fn the_bytes_of_a_log_are_verified_when_they_are_read() {
+        let bytes = rotated(10, 2).to_canonical_bytes();
+        let first = 1 + 2 + 69 + 2 + 2;
+
+        for index in (3..bytes.len()).filter(|index| ![72, 73, 74, 75].contains(index)) {
+            let mut changed = bytes.clone();
+            changed[index] ^= 0x01;
+
+            assert!(KeyLog::from_canonical_bytes(&changed).is_err(), "{index}");
+        }
+        let mut swapped = bytes.clone();
+        let (left, right) = swapped[first..].split_at_mut(206);
+        left[..204].swap_with_slice(&mut right[..204]);
+        let error = KeyLog::from_canonical_bytes(&swapped).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::RotationOutOfOrder {
+                    expected: 1,
+                    found: 2
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_log_holds_at_most_16_rotations_in_its_bytes() {
+        let most = rotated(10, 16);
+        let above = rotated(10, 17);
+
+        assert_eq!(super::MAX_ROTATIONS, 16);
+        assert_eq!(
+            KeyLog::from_canonical_bytes(&most.to_canonical_bytes()).unwrap(),
+            most
+        );
+        assert_eq!(
+            log_reason(&above.to_canonical_bytes()),
+            "the log has more than 16 rotations"
+        );
+    }
+
+    #[test]
+    fn an_inception_record_alone_is_a_log_without_rotations() {
+        let record = golden_inception();
+
+        let log = KeyLog::from(record.clone());
+
+        assert_eq!(log, KeyLog::new(record.clone(), Vec::new()).unwrap());
+        assert_eq!(log.root_seq(), 0);
+        assert_eq!(log.current(), record.current());
     }
 }

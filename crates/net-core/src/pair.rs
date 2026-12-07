@@ -40,8 +40,8 @@ const REFUSED: u8 = 0x03;
 const PROOF_LENGTH: usize = 32;
 const MAX_NAME: usize = 64;
 const MAX_REQUEST: usize = 2 + PROOF_LENGTH + 1 + MAX_NAME;
-const MAX_DEVICE_PROOF: usize = 16 * 1024;
-const MAX_REPLY: usize = 2 + 2 * (2 + MAX_DEVICE_PROOF);
+const MAX_DEVICE_PROOF: usize = crate::device_proof::MAX_BYTES;
+const MAX_REPLY: usize = 2 + 2 * (4 + MAX_DEVICE_PROOF);
 const CODE_MODULUS: u64 = 1_000_000;
 
 const NO_INVITE: u8 = 0x01;
@@ -448,10 +448,10 @@ fn encode_reply(reply: &Reply) -> Vec<u8> {
     match reply {
         Reply::Refused(code) => vec![VERSION, REFUSED, *code],
         Reply::Issued { root, new } => {
-            let mut bytes = Vec::with_capacity(2 + 4 + root.len() + new.len());
+            let mut bytes = Vec::with_capacity(2 + 8 + root.len() + new.len());
             bytes.extend_from_slice(&[VERSION, ISSUED]);
             for proof in [root, new] {
-                bytes.extend_from_slice(&(proof.len() as u16).to_be_bytes());
+                bytes.extend_from_slice(&(proof.len() as u32).to_be_bytes());
                 bytes.extend_from_slice(proof);
             }
             bytes
@@ -475,8 +475,8 @@ fn parse_reply(bytes: &[u8]) -> Option<Reply> {
 }
 
 fn field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (length, rest) = bytes.split_first_chunk::<2>()?;
-    let length = usize::from(u16::from_be_bytes(*length));
+    let (length, rest) = bytes.split_first_chunk::<4>()?;
+    let length = u32::from_be_bytes(*length) as usize;
     if length > MAX_DEVICE_PROOF {
         return None;
     }
@@ -734,6 +734,7 @@ mod tests {
         node::{Node, bind_local},
         person::{InceptionRecord, PersonId},
         root::RootKey,
+        rotation::KeyLog,
     };
 
     const ALICE: u8 = 1;
@@ -760,13 +761,13 @@ mod tests {
     }
 
     fn person(seed: u8) -> PersonId {
-        proof_of(seed, key(9)).record().person_id()
+        proof_of(seed, key(9)).log().person_id()
     }
 
     fn issued(person: u8, node: NodeId, role: DeviceRole, name: DeviceName) -> DeviceProof {
         let root = RootKey::from_seed([person; 32]);
         let next = RootKey::from_seed([person.wrapping_add(2); 32]);
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
         let cert = DeviceCert::issue(&root, &record, node, role, name, 1_765_000_000).unwrap();
         DeviceProof::new(record, cert)
     }
@@ -982,7 +983,7 @@ mod tests {
 
         assert_eq!(
             encode_reply(&issued),
-            [0x01, 0x02, 0, 3, 1, 2, 3, 0, 2, 4, 5]
+            [0x01, 0x02, 0, 0, 0, 3, 1, 2, 3, 0, 0, 0, 2, 4, 5]
         );
         assert_eq!(encode_reply(&Reply::Refused(3)), [0x01, 0x03, 3]);
         for reply in [issued, largest, Reply::Refused(0), Reply::Refused(255)] {
@@ -994,9 +995,9 @@ mod tests {
     fn a_reply_that_is_not_well_formed_does_not_parse() {
         let too_large = [
             &[0x01, 0x02][..],
-            &(MAX_DEVICE_PROOF as u16 + 1).to_be_bytes(),
+            &(MAX_DEVICE_PROOF as u32 + 1).to_be_bytes(),
             &vec![0; MAX_DEVICE_PROOF + 1],
-            &[0, 0],
+            &[0, 0, 0, 0],
         ]
         .concat();
 
@@ -1009,10 +1010,10 @@ mod tests {
             &[0x01, 0x01, 1],
             &[0x01, 0x04, 1],
             &[0x01, 0x02],
-            &[0x01, 0x02, 0, 1, 7],
-            &[0x01, 0x02, 0, 1, 7, 0],
-            &[0x01, 0x02, 0, 1, 7, 0, 2, 8],
-            &[0x01, 0x02, 0, 1, 7, 0, 1, 8, 0],
+            &[0x01, 0x02, 0, 0, 0, 1, 7],
+            &[0x01, 0x02, 0, 0, 0, 1, 7, 0, 0, 0],
+            &[0x01, 0x02, 0, 0, 0, 1, 7, 0, 0, 0, 2, 8],
+            &[0x01, 0x02, 0, 0, 0, 1, 7, 0, 0, 0, 1, 8, 0],
             &too_large,
         ] {
             assert_eq!(parse_reply(bytes), None, "{bytes:?}");
@@ -1160,7 +1161,7 @@ mod tests {
     #[test]
     fn the_messages_have_fixed_limits() {
         assert_eq!(super::MAX_REQUEST, 99);
-        assert_eq!(super::MAX_REPLY, 2 + 2 + 16 * 1024 + 2 + 16 * 1024);
+        assert_eq!(super::MAX_REPLY, 2 + 4 + 128 * 1024 + 4 + 128 * 1024);
     }
 
     #[tokio::test]

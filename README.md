@@ -7,6 +7,9 @@ The Net is built on [iroh](https://github.com/n0-computer/iroh). It is at an
 early stage: phase 1 of the roadmap. Today it can do one thing, which is to
 connect two nodes by key and exchange pings.
 
+The formats can change between versions. Until 1.0, all devices update together:
+a device with an older version does not connect to a device with a newer one.
+
 ## Build
 
 Install Rust with [rustup](https://rustup.rs), then:
@@ -100,7 +103,7 @@ net device issue --node <NODE_ID> --name <NAME> --limited --out <FILE>
 
 The command asks for the passphrase. It prints the proof as one line that starts with `tnd_`. The line has about 7300 characters. With `--out`, the command writes the proof to a new file and prints nothing to standard output. It never replaces a file.
 
-The proof holds the inception record of the person and the certificate of the device. It is public, not a secret. Copy it to the device. With `--limited`, the device gets the limited role. This version defines no actions for that role.
+The proof holds the key log of the person and the certificate of the device. It is public, not a secret. Copy it to the device. With `--limited`, the device gets the limited role. This version defines no actions for that role.
 
 Store the proof on the device. Run the command on the device that the proof was issued for.
 

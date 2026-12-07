@@ -164,6 +164,7 @@ mod tests {
         ping::ping,
         revocation::RevocationList,
         root::RootKey,
+        rotation::KeyLog,
     };
 
     const ALICE: u8 = 1;
@@ -172,15 +173,13 @@ mod tests {
     const OUT: Direction = Direction::Outgoing;
 
     fn person(seed: u8) -> PersonId {
-        proof_of(seed, Identity::generate().id())
-            .record()
-            .person_id()
+        proof_of(seed, Identity::generate().id()).log().person_id()
     }
 
     fn list(person: u8, version: u64, nodes: &[NodeId]) -> RevocationList {
         let root = RootKey::from_seed([person; 32]);
         let next = RootKey::from_seed([person.wrapping_add(2); 32]);
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
         RevocationList::sign(&root, &record, version, nodes.to_vec()).unwrap()
     }
 

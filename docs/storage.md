@@ -5,11 +5,12 @@ The Net keeps its files in `~/.thenet/`. This page lists each file. `--key-file`
 | File | What it is | Secret | Mode on Unix | Written by |
 |---|---|---|---|---|
 | `node.key` | The secret key of this node: 32 bytes, not encrypted | Yes | `0600` | The first `net id`, `net listen`, `net dial` or `net device install`. `net device reset` replaces it with a new key |
-| `node.proof` | The device proof: the inception record of the person and the certificate of this node | No | `0600` | `net device install` |
+| `node.proof` | The device proof: the key log of the person and the certificate of this node. A proof from an older version holds the inception record in place of the log and still loads | No | `0600` | `net device install` |
 | `node.revoked` | The revocation list of the person, as this device knows it. Optional | No | `0600` | `net device revoke` and `net pair invite` on the machine that holds the root keys. On each device: a running node, when it takes a newer list from another device |
 | `root/current.key` | The current root key of the person, encrypted with the passphrase | Yes | `0600` | `net root init`, `net root import` |
 | `root/next.key` | The next root key, the recovery key, encrypted with the same passphrase | Yes | `0600` | `net root init`, `net root import` |
 | `root/inception.record` | The inception record: the current root public key and the hash of the next one | No | `0600` | `net root init`, `net root import` |
+| `root/key.log` | The key log: the inception record and the rotation records after it. A root directory from an older version has no such file and works without it | No | `0600` | `net root init`, `net root import` |
 | `root/revoked.list` | The revocation list: the devices that the person revoked, signed by the root key | No | `0600` | `net device revoke` |
 | `root/devices.list` | The registry: the key, the name, the role and the date of each device that this machine issued a proof for. Not signed | No | `0600` | `net device issue`, `net pair invite` |
 

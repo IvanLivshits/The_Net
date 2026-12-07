@@ -8,30 +8,32 @@ use crate::{
     fs::{read_limited, write_new},
     id::NodeId,
     person::InceptionRecord,
+    rotation::{KeyLog, LOG_CUT_SHORT, LOG_TOO_LONG},
 };
 
-const MAX_FILE: u64 = 16 * 1024;
-const VERSION: u8 = 0x01;
+pub(crate) const MAX_BYTES: usize = 128 * 1024;
+const VERSION: u8 = 0x02;
+const RECORD_ONLY: u8 = 0x01;
 const PREFIX: &str = "tnd_";
 
-/// What a device shows to prove that it belongs to a person: the inception record of the
-/// person and the certificate of the device. It is public, not a secret.
+/// What a device shows to prove that it belongs to a person: the key log of the person and
+/// the certificate of the device. It is public, not a secret.
 ///
 /// Its text form is `tnd_` followed by base64url without padding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceProof {
-    record: InceptionRecord,
+    log: KeyLog,
     cert: DeviceCert,
 }
 
 impl DeviceProof {
-    pub(crate) fn new(record: InceptionRecord, cert: DeviceCert) -> Self {
-        Self { record, cert }
+    pub(crate) fn new(log: KeyLog, cert: DeviceCert) -> Self {
+        Self { log, cert }
     }
 
-    /// The inception record of the person.
-    pub fn record(&self) -> &InceptionRecord {
-        &self.record
+    /// The key log of the person: the inception record and the rotations after it.
+    pub fn log(&self) -> &KeyLog {
+        &self.log
     }
 
     /// The certificate of the device.
@@ -39,43 +41,58 @@ impl DeviceProof {
         &self.cert
     }
 
-    /// Checks that the person of the record issued the certificate.
+    /// Checks that the person of the log issued the certificate with the current root key.
     pub fn verify(&self) -> Result<()> {
-        self.cert.verify(&self.record)
+        self.cert.verify(&self.log)
     }
 
-    /// The proof in its fixed layout: the version, the record behind its length, then the
+    /// The proof in its fixed layout: the version `0x02`, the inception record behind its
+    /// length, the number of rotations, each rotation record behind its length, then the
     /// certificate behind its length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let record = self.record.to_canonical_bytes();
         let cert = self.cert.to_canonical_bytes();
 
-        let mut bytes = Vec::with_capacity(1 + 2 + record.len() + 2 + cert.len());
-        bytes.push(VERSION);
-        for part in [&record, &cert] {
-            bytes.extend_from_slice(&(part.len() as u16).to_be_bytes());
-            bytes.extend_from_slice(part);
-        }
+        let mut bytes = vec![VERSION];
+        self.log.encode_into(&mut bytes);
+        bytes.extend_from_slice(&(cert.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(&cert);
         bytes
     }
 
     /// Reads a proof from the bytes that `to_canonical_bytes` returns.
     ///
-    /// This checks the layout only. Call [`DeviceProof::verify`] before the proof is trusted.
+    /// The older layout with the version `0x01`, which holds the inception record in place
+    /// of the key log, is also read: it gives a log without rotations. More than 128 KiB
+    /// and a log with more than 16 rotations are refused.
+    ///
+    /// This checks the layout and the key log. Call [`DeviceProof::verify`] before the
+    /// proof is trusted.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self> {
-        let (version, rest) = bytes.split_first().ok_or_else(cut_short)?;
-        if *version != VERSION {
-            return Err(invalid("the version is not known"));
+        if bytes.len() > MAX_BYTES {
+            return Err(invalid("the proof is larger than 128 KiB"));
         }
-        let (record, rest) = part(rest)?;
+        let (version, rest) = bytes.split_first().ok_or_else(cut_short)?;
+        let (log, rest) = match *version {
+            VERSION => KeyLog::decode(rest).map_err(|error| match error {
+                Error::InvalidKeyLog(LOG_CUT_SHORT) => cut_short(),
+                Error::InvalidKeyLog(LOG_TOO_LONG) => invalid(LOG_TOO_LONG),
+                _ => invalid("the key log is not valid"),
+            })?,
+            RECORD_ONLY => {
+                let (record, rest) = part(rest)?;
+                let record = InceptionRecord::from_canonical_bytes(record)
+                    .map_err(|_| invalid("the inception record is not valid"))?;
+                (KeyLog::from(record), rest)
+            }
+            _ => return Err(invalid("the version is not known")),
+        };
         let (cert, rest) = part(rest)?;
         if !rest.is_empty() {
             return Err(invalid("bytes follow the certificate"));
         }
 
         Ok(Self {
-            record: InceptionRecord::from_canonical_bytes(record)
-                .map_err(|_| invalid("the inception record is not valid"))?,
+            log,
             cert: DeviceCert::from_canonical_bytes(cert)
                 .map_err(|_| invalid("the certificate is not valid"))?,
         })
@@ -83,9 +100,9 @@ impl DeviceProof {
 
     /// Reads a proof from a file that [`DeviceProof::save`] wrote, and verifies it.
     ///
-    /// A file of more than 16 KiB is refused.
+    /// A file of more than 128 KiB is refused.
     pub fn load(path: &Path) -> Result<Self> {
-        let bytes = read_limited(path, MAX_FILE).map_err(|source| match source.kind() {
+        let bytes = read_limited(path, MAX_BYTES as u64).map_err(|source| match source.kind() {
             io::ErrorKind::NotFound => Error::ProofMissing {
                 path: path.to_path_buf(),
             },
@@ -180,6 +197,7 @@ pub(crate) mod testing {
         id::NodeId,
         person::InceptionRecord,
         root::RootKey,
+        rotation::KeyLog,
     };
 
     pub(crate) fn proof_for(node: NodeId) -> DeviceProof {
@@ -189,7 +207,7 @@ pub(crate) mod testing {
     pub(crate) fn proof_of(person: u8, node: NodeId) -> DeviceProof {
         let root = RootKey::from_seed([person; 32]);
         let next = RootKey::from_seed([person.wrapping_add(2); 32]);
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
         let cert = DeviceCert::issue(
             &root,
             &record,
@@ -211,8 +229,9 @@ mod tests {
     };
 
     use iroh::SecretKey;
+    use sha2::{Digest, Sha256};
 
-    use super::{DeviceProof, part};
+    use super::{DeviceProof, MAX_BYTES, part};
     use crate::{
         device_cert::{DeviceCert, DeviceRole},
         error::Error,
@@ -220,16 +239,20 @@ mod tests {
         id::NodeId,
         person::InceptionRecord,
         root::RootKey,
+        rotation::KeyLog,
     };
 
     const RECORD_AT: usize = 3;
+    const CERT_AT: usize = RECORD_AT + CLASSICAL_RECORD + 2 + 2;
+    const HYBRID_ROTATION: usize = 5465;
+    const GOLDEN_SHA256: &str = "cad61ceece40526bd7368aefbcc96df3314d2dc5076402502e2287ece059b5f0";
     const CLASSICAL_RECORD: usize = 69;
     const CLASSICAL_CERT: usize = 153;
     const HYBRID_RECORD: usize = 2021;
     const HYBRID_CERT: usize = 3462;
 
     fn issue(root: RootKey, next: RootKey) -> DeviceProof {
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
         let cert = DeviceCert::issue(
             &root,
             &record,
@@ -247,6 +270,38 @@ mod tests {
             RootKey::from_seeds([1; 32], [2; 32]),
             RootKey::from_seeds([3; 32], [3; 32]),
         )
+    }
+
+    fn rotated(root: RootKey, next: RootKey) -> DeviceProof {
+        let log = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
+        let (log, _) = log.rotate(&next).unwrap();
+        let cert = DeviceCert::issue(
+            &next,
+            &log,
+            NodeId::new(SecretKey::from_bytes(&[4; 32]).public()),
+            DeviceRole::Full,
+            "laptop".parse().unwrap(),
+            1_765_000_000,
+        )
+        .unwrap();
+        DeviceProof::new(log, cert)
+    }
+
+    fn version_1(proof: &DeviceProof) -> Vec<u8> {
+        let record = proof.log().inception().to_canonical_bytes();
+        let cert = proof.cert().to_canonical_bytes();
+        [
+            &[0x01][..],
+            &(record.len() as u16).to_be_bytes(),
+            &record,
+            &(cert.len() as u16).to_be_bytes(),
+            &cert,
+        ]
+        .concat()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     fn classical() -> DeviceProof {
@@ -272,25 +327,26 @@ mod tests {
     fn a_proof_holds_its_record_and_its_certificate_and_verifies() {
         for proof in [hybrid(), classical()] {
             proof.verify().unwrap();
-            proof.cert().verify(proof.record()).unwrap();
-            assert_eq!(proof.cert().person_id(), proof.record().person_id());
+            proof.cert().verify(proof.log()).unwrap();
+            assert_eq!(proof.cert().person_id(), proof.log().person_id());
         }
     }
 
     #[test]
-    fn the_bytes_are_the_version_the_record_and_the_certificate_behind_their_lengths() {
+    fn the_bytes_are_the_version_the_log_and_the_certificate_behind_their_lengths() {
         let proof = classical();
-        let record = proof.record().to_canonical_bytes();
+        let record = proof.log().inception().to_canonical_bytes();
         let cert = proof.cert().to_canonical_bytes();
 
         let bytes = proof.to_canonical_bytes();
 
-        assert_eq!(bytes[0], 0x01);
+        assert_eq!(bytes[0], 0x02);
         assert_eq!(bytes[1..RECORD_AT], [0, 69]);
         assert_eq!(bytes[RECORD_AT..72], record);
-        assert_eq!(bytes[72..74], [0, 153]);
-        assert_eq!(bytes[74..], cert);
-        assert_eq!(bytes.len(), 5 + CLASSICAL_RECORD + CLASSICAL_CERT);
+        assert_eq!(bytes[72..74], [0, 0]);
+        assert_eq!(bytes[74..CERT_AT], [0, 153]);
+        assert_eq!(bytes[CERT_AT..], cert);
+        assert_eq!(bytes.len(), 7 + CLASSICAL_RECORD + CLASSICAL_CERT);
     }
 
     #[test]
@@ -307,22 +363,164 @@ mod tests {
     }
 
     #[test]
-    fn a_hybrid_proof_is_5488_bytes_and_7322_characters() {
+    fn a_hybrid_proof_is_5490_bytes_and_7324_characters() {
         let proof = hybrid();
 
         assert_eq!(
             proof.to_canonical_bytes().len(),
-            5 + HYBRID_RECORD + HYBRID_CERT
+            7 + HYBRID_RECORD + HYBRID_CERT
         );
-        assert_eq!(proof.to_canonical_bytes().len(), 5488);
-        assert_eq!(proof.to_string().len(), 7322);
+        assert_eq!(proof.to_canonical_bytes().len(), 5490);
+        assert_eq!(proof.to_string().len(), 7324);
+    }
+
+    #[test]
+    fn the_golden_proof_has_fixed_bytes() {
+        let bytes = hybrid().to_canonical_bytes();
+
+        assert_eq!(hex(&Sha256::digest(&bytes)), GOLDEN_SHA256);
+    }
+
+    #[test]
+    fn a_hybrid_proof_with_one_rotation_is_10957_bytes() {
+        let proof = rotated(
+            RootKey::from_seeds([1; 32], [2; 32]),
+            RootKey::from_seeds([3; 32], [3; 32]),
+        );
+
+        let bytes = proof.to_canonical_bytes();
+
+        assert_eq!(bytes.len(), 5490 + 2 + HYBRID_ROTATION);
+        assert_eq!(bytes.len(), 10957);
+        assert_eq!(proof.to_string().len(), 4 + 14610);
+        assert_eq!(bytes[RECORD_AT + HYBRID_RECORD..][..4], [0, 1, 0x15, 0x59]);
+    }
+
+    #[test]
+    fn a_proof_with_a_rotation_survives_its_bytes_and_its_text() {
+        let proof = rotated(RootKey::from_seed([1; 32]), RootKey::from_seed([3; 32]));
+        let bytes = proof.to_canonical_bytes();
+
+        let read = DeviceProof::from_canonical_bytes(&bytes).unwrap();
+        let parsed: DeviceProof = proof.to_string().parse().unwrap();
+
+        assert_eq!(read, proof);
+        assert_eq!(parsed, proof);
+        assert_eq!(read.to_canonical_bytes(), bytes);
+        assert_eq!(read.log().root_seq(), 1);
+        assert_eq!(read.cert().root_seq(), 1);
+        read.verify().unwrap();
+    }
+
+    #[test]
+    fn a_proof_with_a_rotation_cut_short_at_any_byte_is_refused() {
+        let bytes =
+            rotated(RootKey::from_seed([1; 32]), RootKey::from_seed([3; 32])).to_canonical_bytes();
+
+        for length in 0..bytes.len() {
+            assert_eq!(
+                refused(&bytes[..length]),
+                "the bytes end too early",
+                "{length} bytes"
+            );
+        }
+        let mut longer = bytes;
+        longer.push(0);
+        assert_eq!(refused(&longer), "bytes follow the certificate");
+    }
+
+    #[test]
+    fn a_rotation_inside_a_proof_that_does_not_follow_the_log_is_refused() {
+        let proof = rotated(RootKey::from_seed([1; 32]), RootKey::from_seed([3; 32]));
+        let bytes = proof.to_canonical_bytes();
+        let rotation = RECORD_AT + CLASSICAL_RECORD + 2 + 2;
+        let length = proof.log().rotations()[0].to_canonical_bytes().len();
+
+        for index in rotation..rotation + length {
+            let mut changed = bytes.clone();
+            changed[index] ^= 0x01;
+
+            assert_eq!(
+                refused(&changed),
+                "the key log is not valid",
+                "byte {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_with_more_than_16_rotations_is_refused() {
+        let bytes = classical().to_canonical_bytes();
+        let count = RECORD_AT + CLASSICAL_RECORD;
+        let mut most = bytes.clone();
+        most[count + 1] = 16;
+        let mut above = bytes;
+        above[count + 1] = 17;
+
+        assert_eq!(refused(&most), "the key log is not valid");
+        assert_eq!(refused(&above), "the log has more than 16 rotations");
+    }
+
+    #[test]
+    fn bytes_or_a_text_above_128_kib_are_refused() {
+        let mut bytes = classical().to_canonical_bytes();
+        bytes.resize(MAX_BYTES, 0);
+        assert_eq!(refused(&bytes), "bytes follow the certificate");
+        bytes.push(0);
+        let text = format!("tnd_{}", data_encoding::BASE64URL_NOPAD.encode(&bytes));
+
+        assert_eq!(MAX_BYTES, 128 * 1024);
+        assert_eq!(refused(&bytes), "the proof is larger than 128 KiB");
+        assert_eq!(
+            reason(text.parse::<DeviceProof>().unwrap_err()),
+            "the proof is larger than 128 KiB"
+        );
+    }
+
+    #[test]
+    fn a_proof_of_version_1_reads_as_a_log_without_rotations() {
+        let dir = TempDir::new("proof-version-1");
+        let path = dir.file("node.proof");
+
+        for proof in [hybrid(), classical()] {
+            let bytes = version_1(&proof);
+            let text = format!("tnd_{}", data_encoding::BASE64URL_NOPAD.encode(&bytes));
+            write(&path, &bytes).unwrap();
+
+            let read = DeviceProof::from_canonical_bytes(&bytes).unwrap();
+            let parsed: DeviceProof = text.parse().unwrap();
+            let loaded = DeviceProof::load(&path).unwrap();
+
+            assert_eq!(read, proof);
+            assert_eq!(parsed, proof);
+            assert_eq!(loaded, proof);
+            assert_eq!(read.log().root_seq(), 0);
+            read.verify().unwrap();
+            assert_eq!(bytes.len() + 2, proof.to_canonical_bytes().len());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_proof_of_version_1_is_read_strictly() {
+        let bytes = version_1(&classical());
+        let mut record = bytes.clone();
+        record[RECORD_AT] = 0x02;
+        let mut longer = bytes.clone();
+        longer.push(0);
+
+        for length in 0..bytes.len() {
+            assert_eq!(refused(&bytes[..length]), "the bytes end too early");
+        }
+        assert_eq!(refused(&record), "the inception record is not valid");
+        assert_eq!(refused(&longer), "bytes follow the certificate");
     }
 
     #[test]
     fn the_text_is_the_prefix_and_base64url_without_padding() {
         let text = classical().to_string();
 
-        assert_eq!(text.len(), 4 + 303);
+        assert_eq!(text.len(), 4 + 306);
         assert!(text.starts_with("tnd_"), "{text}");
         assert!(
             text[4..]
@@ -410,7 +608,7 @@ mod tests {
     fn a_changed_record_inside_a_proof_never_verifies() {
         let bytes = classical().to_canonical_bytes();
 
-        for index in RECORD_AT..RECORD_AT + CLASSICAL_RECORD {
+        for index in RECORD_AT..CERT_AT - 2 {
             let mut changed = bytes.clone();
             changed[index] ^= 0x01;
 
@@ -425,7 +623,7 @@ mod tests {
     fn a_changed_certificate_inside_a_proof_never_verifies() {
         let bytes = classical().to_canonical_bytes();
 
-        for index in RECORD_AT + CLASSICAL_RECORD + 2..bytes.len() {
+        for index in CERT_AT..bytes.len() {
             let mut changed = bytes.clone();
             changed[index] ^= 0x01;
 
@@ -438,7 +636,7 @@ mod tests {
 
     #[test]
     fn the_record_of_one_person_with_the_certificate_of_another_is_read_and_does_not_verify() {
-        let proof = DeviceProof::new(classical().record().clone(), other().cert().clone());
+        let proof = DeviceProof::new(classical().log().clone(), other().cert().clone());
 
         let read = DeviceProof::from_canonical_bytes(&proof.to_canonical_bytes()).unwrap();
         let error = read.verify().unwrap_err();
@@ -471,7 +669,7 @@ mod tests {
 
     #[test]
     fn an_unknown_version_is_refused() {
-        for version in [0x00, 0x02] {
+        for version in [0x00, 0x03] {
             let mut bytes = classical().to_canonical_bytes();
             bytes[0] = version;
 
@@ -485,9 +683,9 @@ mod tests {
         let mut record = bytes.clone();
         record[RECORD_AT] = 0x02;
         let mut cert = bytes.clone();
-        cert[RECORD_AT + CLASSICAL_RECORD + 2] = 0x02;
+        cert[CERT_AT] = 0x02;
 
-        assert_eq!(refused(&record), "the inception record is not valid");
+        assert_eq!(refused(&record), "the key log is not valid");
         assert_eq!(refused(&cert), "the certificate is not valid");
         assert_eq!(
             DeviceProof::from_canonical_bytes(&cert)
@@ -562,7 +760,7 @@ mod tests {
     fn a_proof_that_does_not_verify_is_not_installed() {
         let dir = TempDir::new("proof-install-invalid");
         let path = dir.file("node.proof");
-        let mixed = DeviceProof::new(classical().record().clone(), other().cert().clone());
+        let mixed = DeviceProof::new(classical().log().clone(), other().cert().clone());
 
         let error = mixed.install(&path, &own()).unwrap_err();
 
@@ -593,7 +791,7 @@ mod tests {
         let dir = TempDir::new("proof-load-tampered");
         let path = dir.file("node.proof");
         let mut bytes = classical().to_canonical_bytes();
-        bytes[RECORD_AT + CLASSICAL_RECORD + 2 + 78] ^= 0x01;
+        bytes[CERT_AT + 78] ^= 0x01;
         write(&path, &bytes).unwrap();
 
         let error = DeviceProof::load(&path).unwrap_err();
@@ -627,12 +825,15 @@ mod tests {
     }
 
     #[test]
-    fn load_accepts_16_kib_and_refuses_a_larger_file() {
+    fn load_accepts_128_kib_and_refuses_a_larger_file() {
         let dir = TempDir::new("proof-load-large");
         let fits = dir.file("fits.proof");
         let large = dir.file("large.proof");
-        write(&fits, vec![1u8; 16 * 1024]).unwrap();
-        write(&large, vec![1u8; 16 * 1024 + 1]).unwrap();
+        let mut bytes = classical().to_canonical_bytes();
+        bytes.resize(MAX_BYTES, 0);
+        write(&fits, &bytes).unwrap();
+        bytes.push(0);
+        write(&large, &bytes).unwrap();
 
         assert_eq!(
             reason(DeviceProof::load(&fits).unwrap_err()),
@@ -660,7 +861,7 @@ mod tests {
         );
 
         assert_eq!(first, super::testing::proof_for(own()));
-        assert_ne!(first.record().person_id(), second.record().person_id());
+        assert_ne!(first.log().person_id(), second.log().person_id());
         second.verify().unwrap();
     }
 
