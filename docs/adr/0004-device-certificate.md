@@ -24,6 +24,6 @@ A `PersonId` is not bound to nodes, so a root key proves nothing on the network 
 ## Consequences
 
 - A hybrid root key gives a signature of about 3.4 KB, and its inception record is about 2 KB. A device sends the proof one time for each connection, so the size is fine.
-- After rotation (1.9.x) a chain of records replaces the inception record in the proof. Then the root key signs the old certificates again (1.9.3).
+- After rotation a key log replaces the inception record in the proof ([ADR 0007](0007-rotation.md)). A verifier then accepts only a certificate with the current `root_seq` of its own log. The root machine issues the certificates of the registry again with the new key (1.9.3). The code accepts only `root_seq` 0 until then.
 - A person withdraws a certificate with a revocation list ([ADR 0006](0006-revocation-list.md)). Nodes check the list from task 1.7.2 on.
 - The device key and the TLS session stay classical. A certificate is public, so a quantum attacker who breaks the Ed25519 key of a device can act as that device. The attacker cannot add a device to the person and cannot issue a certificate for a key of their own, because the root key is hybrid. The fix is a post-quantum device key or TLS. See the [threat model](../threat-model.md).

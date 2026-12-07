@@ -118,6 +118,53 @@ pub enum Error {
     #[error("unknown digest algorithm {0:#04x}")]
     UnknownDigestAlgorithm(u8),
 
+    /// The bytes are not a rotation record.
+    #[error("the bytes are not a rotation record: {0}")]
+    InvalidRotationRecord(&'static str),
+
+    /// A rotation record names another person than the inception record of the key log.
+    #[error("the rotation record belongs to {found}, not to {expected}")]
+    RotationPersonMismatch {
+        /// The person of the inception record.
+        expected: PersonId,
+        /// The person that the rotation record names.
+        found: PersonId,
+    },
+
+    /// A rotation record does not have the number that follows the record before it.
+    #[error("the rotation record has the number {found}, not {expected}")]
+    RotationOutOfOrder {
+        /// The number that the record must have at this place in the key log.
+        expected: u32,
+        /// The number that the record has.
+        found: u32,
+    },
+
+    /// A rotation record does not name the hash of the record before it.
+    #[error("the rotation record {seq} does not follow the record before it")]
+    RotationNotLinked {
+        /// The number of the rotation record.
+        seq: u32,
+    },
+
+    /// A rotation record reveals a key that the record before it did not commit to.
+    #[error("the rotation record {seq} reveals a key that the record before it did not commit to")]
+    RotationKeyNotCommitted {
+        /// The number of the rotation record.
+        seq: u32,
+    },
+
+    /// A rotation record commits to the key that it reveals, so the key would not change.
+    #[error("the rotation record {seq} commits to the key that it reveals")]
+    RotationKeepsKey {
+        /// The number of the rotation record.
+        seq: u32,
+    },
+
+    /// The key log has the largest number of rotations that it can hold.
+    #[error("the key log is full")]
+    KeyLogFull,
+
     /// The text is not a person id.
     #[error("`{0}` is not a person id")]
     InvalidPersonId(String),
@@ -312,6 +359,11 @@ pub enum Error {
     /// The revocation list of the person names this device.
     #[error("this device is revoked")]
     ThisDeviceIsRevoked,
+
+    /// A newer revocation list leaves out a device that the current list revokes. A list
+    /// only grows, so such a list is refused.
+    #[error("the revocation list leaves out a device that the current list revokes")]
+    RevocationDropsDevice,
 
     /// The revocation list could not be checked.
     #[error("the revocation list could not be checked")]

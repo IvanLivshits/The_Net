@@ -305,7 +305,7 @@ impl RootStore {
         let list = RevocationList::sign(&root, &record, version, nodes)?;
         if !replaces(&list, stored.as_ref()) {
             return Err(Error::InvalidRevocationList(
-                "the new list is not newer than the stored one",
+                "the new list does not replace the stored one",
             ));
         }
 
@@ -559,7 +559,7 @@ impl RootStatus {
 type Source = Box<dyn std::error::Error + Send + Sync>;
 
 fn replaces(new: &RevocationList, stored: Option<&RevocationList>) -> bool {
-    stored.is_none_or(|stored| new.is_newer_than(stored))
+    stored.is_none_or(|stored| new.is_newer_than(stored) && !new.drops_from(stored))
 }
 
 fn is_encrypted(bytes: &[u8]) -> bool {
@@ -2677,6 +2677,41 @@ mod tests {
         assert!(replaces(&sign(2), Some(&sign(1))));
         assert!(!replaces(&sign(2), Some(&sign(2))));
         assert!(!replaces(&sign(1), Some(&sign(2))));
+    }
+
+    #[test]
+    fn a_new_list_replaces_a_stored_list_only_if_it_keeps_every_device() {
+        let root = RootKey::from_seed([1; 32]);
+        let sign = |version, nodes: &[u8]| {
+            let nodes = nodes.iter().map(|seed| device(*seed)).collect();
+            RevocationList::sign(&root, &record(), version, nodes).unwrap()
+        };
+        let stored = sign(1, &[4, 5]);
+
+        assert!(replaces(&sign(2, &[4, 5, 6]), Some(&stored)));
+        assert!(replaces(&sign(2, &[6, 5, 4]), Some(&stored)));
+        assert!(replaces(&sign(2, &[4, 5]), Some(&stored)));
+        assert!(!replaces(&sign(2, &[4, 6]), Some(&stored)));
+        assert!(!replaces(&sign(2, &[5]), Some(&stored)));
+        assert!(!replaces(&sign(2, &[]), Some(&stored)));
+        assert!(replaces(&sign(2, &[]), Some(&sign(1, &[]))));
+    }
+
+    #[test]
+    fn each_revocation_keeps_the_devices_that_were_revoked_before() {
+        let dir = TempDir::new("revoke-keeps");
+        let store = store(&dir);
+        known(&store);
+        let mut before: Vec<NodeId> = Vec::new();
+
+        for seed in [4, 5, 6] {
+            let list = store.revoke(device(seed), own(), Some(&pass())).unwrap();
+
+            assert!(before.iter().all(|node| list.contains(node)));
+            before = list.nodes().to_vec();
+        }
+        assert_eq!(before.len(), 3);
+        assert!([4, 5, 6].iter().all(|seed| before.contains(&device(*seed))));
     }
 
     #[test]

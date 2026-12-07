@@ -145,6 +145,10 @@ impl RevocationList {
         self.body.person_id == other.body.person_id && self.body.version > other.body.version
     }
 
+    pub(crate) fn drops_from(&self, older: &RevocationList) -> bool {
+        older.body.nodes.iter().any(|node| !self.contains(node))
+    }
+
     /// Reads a list from a file that holds its canonical bytes.
     ///
     /// This checks the layout only. Call [`RevocationList::verify`] before the list is
@@ -694,6 +698,20 @@ mod tests {
             matches!(error, Error::InvalidRevocationList("the list version is 0")),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_list_drops_from_another_when_it_lacks_one_of_its_devices() {
+        let alice = person(1);
+        let older = list(&alice, 1, &[4, 5]);
+
+        assert!(!list(&alice, 2, &[4, 5]).drops_from(&older));
+        assert!(!list(&alice, 2, &[6, 5, 4]).drops_from(&older));
+        assert!(!older.drops_from(&older));
+        assert!(list(&alice, 2, &[4]).drops_from(&older));
+        assert!(list(&alice, 2, &[5, 6]).drops_from(&older));
+        assert!(list(&alice, 2, &[6, 7, 8]).drops_from(&older));
+        assert!(!older.drops_from(&list(&alice, 1, &[5])));
     }
 
     #[test]
