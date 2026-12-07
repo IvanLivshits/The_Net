@@ -118,6 +118,31 @@ Show the proof that is stored on this device.
 net device show
 ```
 
+Add a device to your person with an invite. This is the short way: it replaces `net id`, `net device issue` and `net device install`.
+
+On the machine that holds the root keys:
+
+```
+net pair invite
+net pair invite --limited
+```
+
+The command asks for the passphrase of the root keys. If this machine is not a device of the person yet, the command makes it one. Then it prints an invite, which starts with `tni_`. The invite works once, for 10 minutes. It is a secret until then.
+
+On the new device:
+
+```
+net pair join -
+net pair join <INVITE>
+net pair join <INVITE> --name <NAME>
+```
+
+With `-`, the command reads the invite from standard input, so the invite does not stay in the history of the shell. The name is the host name of the device unless `--name` gives one.
+
+Both machines then show the same 6 digits. Compare them. On the root machine, answer `y` if they match. To give the device another name, type the name and then confirm it. Any other answer rejects the device. A device that shows a wrong invite cancels the invite, and you start again with `net pair invite`.
+
+After your answer the new device stores its proof next to its node key and prints the person, the device, the role and the name.
+
 `net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Two nodes exchange their proofs when they connect, and each prints a line for the other: `peer <key> person <id>`. A node with a proof talks only to the devices of its person and rejects every other node. A node without a proof is open: it talks to every node, and the person of such a peer is `none`. `net listen` prints its policy in the `access` line.
 
 ### Global flags

@@ -2,6 +2,8 @@ mod cli;
 mod clock;
 mod input;
 mod output;
+mod pair;
+mod pair_output;
 mod passphrase;
 mod proof;
 #[cfg(test)]
@@ -16,15 +18,16 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, NetEvent, Node, NodeId, PersonId,
-    RelayAddr, RootSlot, RootStore,
+    DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Invite, NetEvent, Node, NodeId,
+    Passphrase, PersonId, RelayAddr, RootSlot, RootStore,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
 
 use crate::{
     cli::{
-        Cli, Cmd, DeviceCmd, RootCmd, default_key_file, default_root_dir, device_role, export_slot,
+        Cli, Cmd, DeviceCmd, PairCmd, RootCmd, default_key_file, default_root_dir, device_role,
+        export_slot,
     },
     clock::seconds_since_epoch,
     input::read_backups,
@@ -32,7 +35,15 @@ use crate::{
         NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
         event_line, export_warning, file_exists, identity_exists, import_notice, import_prompt,
         init_notice, input_refusal, install_notice, issue_notice, passphrase_refusal, peer_line,
-        person_line, ping_line, root_refusal, save_refusal, show_text, status_text,
+        person_line, ping_line, proof_text, root_refusal, save_refusal, show_text, status_text,
+    },
+    pair::{
+        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, own_proof,
+        stdin_lines, unlocked,
+    },
+    pair_output::{
+        CLOCK, HAS_PROOF, INVITE_HINT, WAITING, code_notice, pair_refusal, paired_notice,
+        self_notice, stored_notice,
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{installed, node_config, proof_path, read_text, refuse_proof},
@@ -86,7 +97,33 @@ async fn main() -> Result<()> {
         Cmd::Device {
             cmd: DeviceCmd::Show,
         } => device_show(key_file(cli.key_file)).await,
+        Cmd::Pair {
+            cmd: PairCmd::Invite { limited },
+        } => {
+            let node = NodeArgs {
+                key_file: key_file(cli.key_file),
+                relay: cli.relay,
+                port: cli.port,
+            };
+            pair_invite(cli.root_dir, node, device_role(limited)).await
+        }
+        Cmd::Pair {
+            cmd: PairCmd::Join { invite, name },
+        } => {
+            let node = NodeArgs {
+                key_file: key_file(cli.key_file),
+                relay: cli.relay,
+                port: cli.port,
+            };
+            pair_join(node, Zeroizing::new(invite), name).await
+        }
     }
+}
+
+struct NodeArgs {
+    key_file: PathBuf,
+    relay: Option<RelayAddr>,
+    port: Option<u16>,
 }
 
 fn key_file(key_file: Option<PathBuf>) -> PathBuf {
@@ -191,8 +228,7 @@ async fn device_issue(
 ) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
     let store = RootStore::new(&dir);
-    let issued_at = seconds_since_epoch(SystemTime::now())
-        .ok_or_else(|| anyhow!("the system clock is before 1970. Nothing was issued."))?;
+    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
     let target = out.clone();
 
     let proof = tokio::task::spawn_blocking(move || {
@@ -291,6 +327,128 @@ async fn device_show(key_file: PathBuf) -> Result<()> {
             Ok(())
         }
         None => bail!(NO_PROOF),
+    }
+}
+
+async fn pair_invite(root_dir: Option<PathBuf>, args: NodeArgs, role: DeviceRole) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    let (root, key) = (dir.clone(), args.key_file.clone());
+    let passphrase =
+        tokio::task::spawn_blocking(move || prepare_root(&root, &key, issued_at)).await??;
+
+    let node = bind(args.key_file, args.relay, args.port).await?;
+    let result = invite(&node, RootStore::new(&dir), passphrase, role, issued_at).await;
+    node.close().await;
+    eprintln!("{}", paired_notice(&result?));
+    Ok(())
+}
+
+fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Passphrase>> {
+    let store = RootStore::new(dir);
+    let person = *store.status().map_err(refuse)?.person_id();
+    let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
+    let identity = load_identity(key_file)?;
+    let path = std::path::absolute(proof_path(key_file))?;
+
+    let own = Own {
+        store: &store,
+        dir,
+        person,
+        node: identity.id(),
+        path: &path,
+        issued_at,
+        passphrase: passphrase.as_ref(),
+    };
+    if let Some(proof) = own_proof(&own, || host_name(ROOT_FALLBACK))? {
+        eprintln!("{}", self_notice(&proof));
+    }
+    Ok(passphrase)
+}
+
+async fn invite(
+    node: &Node,
+    store: RootStore,
+    passphrase: Option<Passphrase>,
+    role: DeviceRole,
+    issued_at: u64,
+) -> Result<DeviceName> {
+    let events = node.events();
+    let until = deadline(tokio::time::Instant::now());
+    let hosting = node
+        .host_invite(role, move |device, role, name| {
+            store.issue_device(device, role, name, issued_at, passphrase.as_ref())
+        })
+        .map_err(refuse_pair)?;
+    println!("{}", *hosting.invite().to_text());
+    eprintln!("{INVITE_HINT}\n{WAITING}");
+
+    let mut lines = stdin_lines();
+    let console = Console {
+        lines: &mut lines,
+        discard_early: stdin().is_terminal(),
+        say: |text: &str| eprint!("{text}"),
+    };
+    host(hosting, events, until, console).await
+}
+
+async fn pair_join(
+    args: NodeArgs,
+    text: Zeroizing<String>,
+    name: Option<DeviceName>,
+) -> Result<()> {
+    let path = std::path::absolute(proof_path(&args.key_file))?;
+    let (key, target) = (args.key_file.clone(), path.clone());
+    let (invite, name) =
+        tokio::task::spawn_blocking(move || join_inputs(&key, &target, text, name)).await??;
+
+    let node = bind(args.key_file, args.relay, args.port).await?;
+    let own = node.id();
+    let joined = node
+        .join(&invite, name, |code| eprintln!("{}", code_notice(code)))
+        .await;
+    node.close().await;
+    let proof = joined.map_err(refuse_pair)?;
+
+    let target = path.clone();
+    let proof = tokio::task::spawn_blocking(move || {
+        proof.install(&target, &own).map_err(refuse_proof)?;
+        anyhow::Ok(proof)
+    })
+    .await??;
+    println!("{}", proof_text(&proof));
+    eprintln!("{}", stored_notice(&path));
+    Ok(())
+}
+
+fn join_inputs(
+    key_file: &Path,
+    path: &Path,
+    text: Zeroizing<String>,
+    name: Option<DeviceName>,
+) -> Result<(Invite, DeviceName)> {
+    let text = if *text == "-" {
+        Zeroizing::new(read_text(stdin().lock())?)
+    } else {
+        text
+    };
+    let invite = Invite::parse(&text).map_err(refuse_pair)?;
+
+    let identity = load_identity(key_file)?;
+    if installed(path, Some(identity.id()))?.is_some() {
+        bail!(HAS_PROOF);
+    }
+    let name = match name {
+        Some(name) => name,
+        None => host_name(NEW_FALLBACK)?,
+    };
+    Ok((invite, name))
+}
+
+fn refuse_pair(error: Error) -> anyhow::Error {
+    match pair_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => error.into(),
     }
 }
 

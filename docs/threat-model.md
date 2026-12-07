@@ -41,7 +41,7 @@ Network:
 - A node without a device proof stays open. Any node that knows its `NodeId` can connect to it.
 - A dialer shows its proof (`PersonId` and device name) to the node it dials, also when that node then rejects it.
 - A node with a proof that rejects a peer shows that it has a proof. It does not show whose proof it is.
-- While a node hosts an invite, any node that knows its `NodeId` can cancel the invite with one wrong request. The person then makes a new invite. The commands that host an invite are planned (1.6.4).
+- While a node hosts an invite, any node that knows its `NodeId` can cancel the invite with one wrong request. The person then makes a new invite.
 - A person who approves a wrong device by mistake cannot take the certificate back. Planned: revocation (1.7.x).
 - The relays and the n0 lookup servers see which `NodeId` connects to which, when, and from which IP address. They do not see the content. A node that has a direct connection to you sees your IP address.
 

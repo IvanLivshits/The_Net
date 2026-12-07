@@ -98,15 +98,18 @@ The certificate of a device:
 
 Two nodes exchange their proofs in the hello of a connection. A node with a proof accepts only the devices of its person.
 
-Pairing (the commands come in 1.6.4):
+Pairing:
 
 - `Invite` is the invitation for one new device to join a person. [ADR 0005](adr/0005-pairing.md) decides the exchange. An invite holds the `NodeId` of the machine that issues the certificate and a random secret of 18 bytes for one use.
 - `Invite::generate` makes an invite with a secret from the operating system. `Invite::to_text` writes it as `tni_` followed by 88 characters of base32 in groups of 4: 113 characters, or 92 without the `-`. `Invite::parse` reads the text and ignores case, `-` and ASCII white space.
 - The text ends with a 4-byte checksum, so a mistyped character is caught. The text is a plain secret. `Invite` has no `Display`, and its `Debug` shows only the `NodeId`.
 - `node.host_invite(role, issuer)` makes an invite and returns a `Hosting`. The node must have its own device proof. `issuer` makes the proof of the new device from its `NodeId`, the role and the name. The node drops `issuer` when the invite ends.
 - `hosting.invite()` is the invite to show. `hosting.request()` waits for the device that uses it and returns a `PairRequest`: the `NodeId` of the device, the name that it proposes and the 6 digits as a `PairCode`. `approve(name)` lets the device join. `reject()` turns it away, and a dropped request does the same.
+- When the invite ends and no request can come, `hosting.request()` returns the reason as a `PairFailure`: `WrongSecret` when a device showed a wrong secret, `Expired` after 10 minutes, `NoInvite` when the node hosts the invite no more. So the caller does not need the events to learn why.
+- `PairFailure` is the reason in `Error::PairRefused`, in `Error::PairFailed` and in the event `PairFailed`. Its text holds nothing that the peer sent.
 - `node.join(invite, name, on_code)` runs on the new device, which must have no proof. It gives the 6 digits to `on_code` and returns the new `DeviceProof`. The caller stores it.
-- Planned: the commands `net pair invite` and `net pair join` (1.6.4) and a QR code (1.6.5).
+- The commands `net pair invite` and `net pair join` use this API. The section [Pairing](#pairing) describes them.
+- Planned: a QR code (1.6.5).
 
 ## Discovery
 
@@ -139,7 +142,7 @@ into lines of text:
 - `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
   the route to a peer.
-- `PairRequested`, `Paired`, `PairFailed`: a device asked to join through the invite that this node hosts, got its certificate, or did not get it.
+- `PairRequested`, `Paired`, `PairFailed`: a device asked to join through the invite that this node hosts, got its certificate, or did not get it. The node sends `Paired` and `PairFailed` after the device closed the connection, or 5 seconds after the answer. So the answer has reached the device when the event comes.
 - `EventsMissed`: the reader was too slow and events were dropped.
 
 Both sides of a connection get the same events in the same order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer` comes next. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
@@ -197,7 +200,19 @@ Nothing follows a message. A message that is not well formed fails the exchange.
 - The root machine checks the proof that `issuer` made before it sends it: the proof verifies and names the new device, the person of the root machine, the role and the name that were asked.
 - The new device checks both proofs: they verify, the proof of the root machine names the TLS peer, the new proof names the new device, and both name one `PersonId`.
 - The root machine waits 5 seconds for the request. It waits for the person until the invite ends. The new device waits 5 seconds to send the request and 10 minutes and 5 seconds for the answer. After the answer, the root machine waits 5 seconds for the new device to close the connection.
-- A refusal by the root machine is `Error::PairRefused` for the new device. Every other failure is `Error::PairFailed`. A device that comes after the invite ended gets no connection, so it gets `Error::PairFailed`.
+- A refusal by the root machine is `Error::PairRefused` for the new device. Every other failure is `Error::PairFailed`.
+- A device that comes after the invite ended reaches the root machine, and the TLS handshake fails because the machine does not accept the ALPN. The device gets `Error::PairFailed(PairFailure::NotWaiting)`. A root machine that the device cannot reach gives `PairFailure::NoConnection`.
+
+The commands:
+
+- `net pair invite` runs on the machine with the root keys. It asks for the passphrase and checks it before it prints anything. A machine without a device proof gets one first: the full role, and the host name as the name. A machine with a proof of another person is refused.
+- The command prints the invite on stdout and nothing else there. It keeps the passphrase in memory until the invite ends, because `issuer` needs it. The core drops `issuer`, and the passphrase is erased with it.
+- When a device asks, the command shows the short id of the device, the name and the 6 digits, and reads one line from standard input. `y` or `yes` approves. An empty line, `n`, `no` and the end of the input reject. Any other text is a new name, and the command asks one more time before it approves with that name. A new name that is not valid rejects.
+- On a terminal, the command discards the lines that the person typed before the question. So a line that was typed too early does not approve a device.
+- A thread reads standard input, not a blocking task of the runtime. So the command can end when the invite ends while the person thinks.
+- `net pair join <INVITE>` runs on the new device. It reads the invite from the argument, or from standard input with `-`. It checks the invite and that the device has no proof before it binds a node. The name is `--name`, or the host name.
+- The command prints the 6 digits on stderr as two groups of three. After the answer it stores the proof next to the node key and prints the person, the device, the role and the name on stdout.
+- The host name is the first that gives text: the file `/etc/hostname`, the output of the `hostname` command, the variable `COMPUTERNAME`, the variable `HOSTNAME`. The command removes control characters and cuts the name to 64 bytes. The fallback is `root machine` for `net pair invite` and `new device` for `net pair join`.
 
 ## Ping
 

@@ -44,7 +44,7 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 - Transport, NAT traversal, relays and address lookup come from iroh. The Net configures them and never reimplements them.
 - The core prints nothing: no `println!` or `eprintln!` in `net-core`. Path changes, connects and disconnects leave the core as `NetEvent` values, and the CLI decides how to show them.
 - Errors are typed in the library (`thiserror`) and use `anyhow` in the binary.
-- The public API stays small: `Node::bind(config)`, `node.id()`, `node.dial(id)`, `node.events()`, `node.proof()`, `node.access()` with its `Access`, `node.close()`, the `Connection` that `dial` returns, the `Peer` of a connection, and the `Direction` of a connection in its events. The identity of a person adds `RootKey`, `RootPublicKey`, `RootSignature`, `RootAlgorithm`, `InceptionRecord`, `PersonId`, `RootStore`, `RootStatus`, `RootSlot` and `Passphrase`. The certificate of a device adds `DeviceCert`, `DeviceRole`, `DeviceActions`, `DeviceName` and `DeviceProof`. Pairing adds `Invite`, `node.host_invite(role, issuer)` with its `Hosting` and `PairRequest`, `node.join(invite, name, on_code)` and `PairCode`. Everything else is `pub(crate)`.
+- The public API stays small: `Node::bind(config)`, `node.id()`, `node.dial(id)`, `node.events()`, `node.proof()`, `node.access()` with its `Access`, `node.close()`, the `Connection` that `dial` returns, the `Peer` of a connection, and the `Direction` of a connection in its events. The identity of a person adds `RootKey`, `RootPublicKey`, `RootSignature`, `RootAlgorithm`, `InceptionRecord`, `PersonId`, `RootStore`, `RootStatus`, `RootSlot` and `Passphrase`. The certificate of a device adds `DeviceCert`, `DeviceRole`, `DeviceActions`, `DeviceName` and `DeviceProof`. Pairing adds `Invite`, `node.host_invite(role, issuer)` with its `Hosting` and `PairRequest`, `node.join(invite, name, on_code)`, `PairCode` and `PairFailure`. Everything else is `pub(crate)`.
 - No traits "for any transport". Newtype wrappers are enough. An abstraction appears together with a second transport.
 
 ## Code style
@@ -64,7 +64,7 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 ## Reliability and security
 
 - No `unwrap()` or `expect()` in `net-core` outside tests. A failure is returned as a `Result`. Clippy enforces this.
-- A secret key is never printed and never reaches logs, including debug logs and error messages. The one exception is `net root export`: it prints a backup string to stdout, on request, and nowhere else (not in logs, errors or `Debug`).
+- A secret key is never printed and never reaches logs, including debug logs and error messages. The one exception is `net root export`: it prints a backup string to stdout, on request, and nowhere else (not in logs, errors or `Debug`). An invite is a secret for one use and 10 minutes. `net pair invite` prints it to stdout, on request, and nowhere else.
 - Every wait for a reply from a peer has a timeout. Waiting for new connections or events may be unbounded.
 - Do not block the async runtime: no synchronous I/O or long computation inside `async` code without `spawn_blocking`.
 - Do not hold a lock across an `.await`.

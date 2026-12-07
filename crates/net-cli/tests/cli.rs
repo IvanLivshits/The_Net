@@ -1642,3 +1642,134 @@ fn id_does_not_need_and_does_not_read_the_proof() {
 
     assert_eq!(node_id(&key_file), id);
 }
+
+const INVITE: &str = "tni_ahfj-hlax-aumh-a4ow-pob4-p7yo-72aq-r2hm-iuyf-oxlx-e2dz-gm63-3k7h-yaab-aibq-ibig-a4ea-scql-bqgq-4dyq-cf7a-tr4y";
+
+fn pair(key_file: &Path, args: &[&str]) -> Output {
+    net(key_file)
+        .arg("pair")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn pair_join_on_a_device_that_has_a_proof_fails_before_it_dials() {
+    let issued = issued("join-has-proof");
+    let key_file = issued.dir.file("device.key");
+    let installed = device(&key_file, &["install", &issued.proof]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let kept = |name: &str| std::fs::read(issued.dir.file(name)).unwrap();
+    let before = (kept("device.key"), kept("device.proof"));
+    let started = Instant::now();
+
+    let output = pair(&key_file, &["join", INVITE]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    let err = stderr(&output);
+    assert!(
+        err.contains("This device already has a device proof."),
+        "{err}"
+    );
+    assert!(!err.contains("root machine"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!((kept("device.key"), kept("device.proof")), before);
+}
+
+#[test]
+fn pair_join_with_a_mistyped_invite_fails_with_the_checksum_text() {
+    let dir = TempDir::new("join-mistyped");
+    let key_file = dir.file("node.key");
+    let mistyped = INVITE.replacen("ahfj", "bhfj", 1);
+
+    for output in [
+        pair(&key_file, &["join", &mistyped]),
+        pair_join_from_stdin(&key_file, &format!("{mistyped}\n")),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        let err = stderr(&output);
+        assert!(
+            err.contains("the invite has a mistyped character."),
+            "{err}"
+        );
+        assert!(!err.contains("bhfj"), "{err}");
+    }
+    assert!(!dir.file("node.proof").exists());
+}
+
+fn pair_join_from_stdin(key_file: &Path, input: &str) -> Output {
+    use std::io::Write;
+
+    let mut child = net(key_file)
+        .args(["pair", "join", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn pair_join_with_text_that_is_not_an_invite_says_so() {
+    let dir = TempDir::new("join-not-invite");
+    let key_file = dir.file("node.key");
+
+    for output in [
+        pair(&key_file, &["join", "hello"]),
+        pair_join_from_stdin(&key_file, ""),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        let err = stderr(&output);
+        assert!(err.contains("this is not an invite."), "{err}");
+    }
+}
+
+#[test]
+fn pair_invite_with_a_wrong_passphrase_prints_no_invite_and_issues_nothing() {
+    let dir = TempDir::new("invite-wrong");
+    person(&dir);
+
+    let output = net_env(&dir.file("node.key"), &dir.file("root"))
+        .env("NET_ROOT_PASSPHRASE", "another horse battery")
+        .args(["pair", "invite"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    let err = stderr(&output);
+    assert!(err.contains("wrong passphrase."), "{err}");
+    assert!(
+        !err.contains("tni_") && !err.contains("another horse") && !err.contains("device of"),
+        "{err}"
+    );
+    assert!(!dir.file("node.proof").exists());
+}
+
+#[test]
+fn pair_invite_without_an_identity_points_to_root_init() {
+    let dir = TempDir::new("invite-no-root");
+
+    let output = net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["pair", "invite"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("net root init"));
+    assert!(!dir.file("node.key").exists());
+    assert!(!dir.file("node.proof").exists());
+}

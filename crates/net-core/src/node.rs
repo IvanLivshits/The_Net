@@ -18,10 +18,7 @@ use crate::{
     hello::{ALPN, Hello, Refusal, answer, greet},
     id::NodeId,
     invite::Invite,
-    pair::{
-        self, HAS_PROOF, Hosting, LIFETIME, NO_OWN_PROOF, PairCode, Pairing, join,
-        serve as serve_pairing,
-    },
+    pair::{self, Hosting, LIFETIME, PairCode, PairFailure, Pairing, join, serve as serve_pairing},
     paths::watch_paths,
     ping::serve,
 };
@@ -187,7 +184,10 @@ impl Node {
         role: DeviceRole,
         issuer: Arc<dyn Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync>,
     ) -> Result<Hosting> {
-        let own = self.proof.as_ref().ok_or(Error::PairFailed(NO_OWN_PROOF))?;
+        let own = self
+            .proof
+            .as_ref()
+            .ok_or(Error::PairFailed(PairFailure::NoOwnProof))?;
         self.pairing.host(lifetime, own, role, issuer)
     }
 
@@ -203,7 +203,7 @@ impl Node {
         on_code: impl FnOnce(PairCode),
     ) -> Result<DeviceProof> {
         if self.proof.is_some() {
-            return Err(Error::PairFailed(HAS_PROOF));
+            return Err(Error::PairFailed(PairFailure::HasProof));
         }
         join(&self.endpoint, invite, name, on_code).await
     }

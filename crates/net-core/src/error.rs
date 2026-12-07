@@ -1,6 +1,6 @@
 use std::{error::Error as StdError, io, path::PathBuf, time::Duration};
 
-use crate::{backup::RootSlot, id::NodeId, person::PersonId};
+use crate::{backup::RootSlot, id::NodeId, pair::PairFailure, person::PersonId};
 
 type Source = Box<dyn StdError + Send + Sync>;
 
@@ -275,11 +275,11 @@ pub enum Error {
 
     /// The root machine refused to let this device join the person.
     #[error("the root machine refused: {0}")]
-    PairRefused(&'static str),
+    PairRefused(PairFailure),
 
     /// Pairing failed for a reason other than a refusal by the root machine.
     #[error("pairing failed: {0}")]
-    PairFailed(&'static str),
+    PairFailed(PairFailure),
 
     /// The text is not an invite.
     #[error("the text is not an invite")]
