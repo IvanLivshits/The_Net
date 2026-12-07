@@ -50,6 +50,7 @@ const REJECTED: u8 = 0x03;
 const ENDED: u8 = 0x04;
 const BAD_REQUEST: u8 = 0x05;
 const NOT_ISSUED: u8 = 0x06;
+const DEVICE_REVOKED: u8 = 0x07;
 
 /// Why a device did not join a person.
 ///
@@ -69,6 +70,8 @@ pub enum PairFailure {
     BadRequest,
     /// The root machine could not issue the certificate.
     NotIssued,
+    /// The device is on the revocation list of the person.
+    DeviceRevoked,
     /// The root machine refused for a reason that this version does not know.
     UnknownRefusal,
     /// The invite was not used within its lifetime.
@@ -114,6 +117,7 @@ impl fmt::Display for PairFailure {
             Self::Ended => "the invite ended before the person answered",
             Self::BadRequest => "the request is not well formed",
             Self::NotIssued => "the root machine could not issue the certificate",
+            Self::DeviceRevoked => "the device is revoked",
             Self::UnknownRefusal => "a reason that this version does not know",
             Self::Expired => "the invite was not used in time",
             Self::HasProof => "this device already has a device proof",
@@ -143,6 +147,7 @@ fn refusal(code: u8) -> PairFailure {
         ENDED => PairFailure::Ended,
         BAD_REQUEST => PairFailure::BadRequest,
         NOT_ISSUED => PairFailure::NotIssued,
+        DEVICE_REVOKED => PairFailure::DeviceRevoked,
         _ => PairFailure::UnknownRefusal,
     }
 }
@@ -193,12 +198,15 @@ fn parties(secret: &[u8; SECRET_LENGTH], device: NodeId, issuer: NodeId) -> Zero
     bytes
 }
 
-type Issuer = dyn Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync;
+pub(crate) type Issuer =
+    dyn Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync;
+pub(crate) type Admit = dyn Fn(NodeId) -> Result<()> + Send + Sync;
 
 struct Hosted {
     id: u64,
     secret: Zeroizing<[u8; SECRET_LENGTH]>,
     role: DeviceRole,
+    admit: Arc<Admit>,
     issuer: Arc<Issuer>,
     own: Vec<u8>,
     person: PersonId,
@@ -236,6 +244,7 @@ impl Pairing {
         lifetime: Duration,
         own: &DeviceProof,
         role: DeviceRole,
+        admit: Arc<Admit>,
         issuer: Arc<Issuer>,
     ) -> Result<Hosting> {
         let invite = Invite::generate(NodeId::new(self.endpoint.id()))?;
@@ -252,6 +261,7 @@ impl Pairing {
                 id: slot.last_id,
                 secret: Zeroizing::new(*invite.secret()),
                 role,
+                admit,
                 issuer,
                 own: own.to_canonical_bytes(),
                 person: own.cert().person_id(),
@@ -532,6 +542,13 @@ async fn decide(
         return Err(WRONG_SECRET);
     }
 
+    let admit = hosted.admit.clone();
+    let admitted = tokio::task::spawn_blocking(move || admit(peer)).await;
+    if let Some(code) = not_admitted(admitted.unwrap_or(Err(Error::RevocationNotChecked))) {
+        let _ = hosted.requests.try_send(Err(refusal(code)));
+        return Err(code);
+    }
+
     let code = pair_code(&hosted.secret, peer, own);
     let _ = events.send(NetEvent::PairRequested {
         peer,
@@ -559,8 +576,17 @@ async fn decide(
         .unwrap_or(Err(NOT_ISSUED))
 }
 
+fn not_admitted(admitted: Result<()>) -> Option<u8> {
+    match admitted {
+        Ok(()) => None,
+        Err(Error::DeviceIsRevoked { .. }) => Some(DEVICE_REVOKED),
+        Err(_) => Some(NOT_ISSUED),
+    }
+}
+
 fn issue(hosted: Hosted, peer: NodeId, name: DeviceName) -> std::result::Result<Issued, u8> {
-    let proof = (hosted.issuer)(peer, hosted.role.clone(), name.clone()).map_err(|_| NOT_ISSUED)?;
+    let issued = (hosted.issuer)(peer, hosted.role.clone(), name.clone());
+    let proof = issued.map_err(|error| not_admitted(Err(error)).unwrap_or(NOT_ISSUED))?;
     let cert = proof.cert();
     let as_asked = cert.node() == peer
         && cert.person_id() == hosted.person
@@ -692,9 +718,9 @@ mod tests {
     use iroh::SecretKey;
 
     use super::{
-        ALPN, BAD_REQUEST, ENDED, MAX_DEVICE_PROOF, NO_INVITE, NOT_ISSUED, PairCode, PairFailure,
-        REJECTED, Reply, Role, WRONG_SECRET, encode_reply, encode_request, pair_code, pair_proof,
-        parse_reply, parse_request, refusal,
+        ALPN, BAD_REQUEST, DEVICE_REVOKED, ENDED, MAX_DEVICE_PROOF, NO_INVITE, NOT_ISSUED,
+        PairCode, PairFailure, REJECTED, Reply, Role, WRONG_SECRET, encode_reply, encode_request,
+        pair_code, pair_proof, parse_reply, parse_request, refusal,
     };
     use crate::{
         config::{Discovery, LocalDirectory, NodeConfig},
@@ -755,6 +781,10 @@ mod tests {
             let _held = &token;
             Ok(issued(person, node, role, name))
         }
+    }
+
+    fn any_device(_: NodeId) -> Result<()> {
+        Ok(())
     }
 
     fn copy(hosting: &super::Hosting) -> Invite {
@@ -990,12 +1020,16 @@ mod tests {
 
     #[test]
     fn every_refusal_code_has_its_own_reason_and_text() {
-        let reasons: Vec<PairFailure> = (0..=7u8).map(refusal).collect();
+        let reasons: Vec<PairFailure> = (0..=8u8).map(refusal).collect();
 
         assert_eq!(reasons[0], PairFailure::UnknownRefusal);
-        assert_eq!(reasons[7], PairFailure::UnknownRefusal);
+        assert_eq!(reasons[8], PairFailure::UnknownRefusal);
         assert_eq!(
-            reasons[1..7],
+            PairFailure::DeviceRevoked.to_string(),
+            "the device is revoked"
+        );
+        assert_eq!(
+            reasons[1..8],
             [
                 PairFailure::NoInvite,
                 PairFailure::WrongSecret,
@@ -1003,6 +1037,7 @@ mod tests {
                 PairFailure::Ended,
                 PairFailure::BadRequest,
                 PairFailure::NotIssued,
+                PairFailure::DeviceRevoked,
             ]
         );
         assert_eq!(
@@ -1012,9 +1047,10 @@ mod tests {
                 REJECTED,
                 ENDED,
                 BAD_REQUEST,
-                NOT_ISSUED
+                NOT_ISSUED,
+                DEVICE_REVOKED
             ],
-            [1, 2, 3, 4, 5, 6]
+            [1, 2, 3, 4, 5, 6, 7]
         );
     }
 
@@ -1072,7 +1108,7 @@ mod tests {
         let token = Arc::new(());
         let limited = DeviceRole::Limited(DeviceActions::none());
         let mut hosting = root
-            .host_invite(limited.clone(), issuer(ALICE, &token))
+            .host_invite(limited.clone(), any_device, issuer(ALICE, &token))
             .unwrap();
         let invite = copy(&hosting);
         assert_eq!(hosting.invite().root(), root.id());
@@ -1131,7 +1167,7 @@ mod tests {
         let (root, _joiner) = pair().await;
         let token = Arc::new(());
         let hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let text = hosting.invite().to_text().replace('-', "");
 
@@ -1148,7 +1184,7 @@ mod tests {
         let (root, joiner) = pair().await;
         let token = Arc::new(());
         let old = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let mut guess = *old.invite().secret();
         guess[0] ^= 1;
@@ -1159,7 +1195,7 @@ mod tests {
             .unwrap_err();
 
         let mut hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let invite = copy(&hosting);
         drop(old);
@@ -1176,7 +1212,7 @@ mod tests {
         let mut events = root.events();
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let invite = copy(&hosting);
 
@@ -1205,7 +1241,7 @@ mod tests {
         let (root, joiner) = pair().await;
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let invite = copy(&hosting);
 
@@ -1223,7 +1259,7 @@ mod tests {
         let mut events = root.events();
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let invite = copy(&hosting);
         let mut guess = *hosting.invite().secret();
@@ -1266,7 +1302,7 @@ mod tests {
         let (first, second) = (node(&directory, None).await, node(&directory, None).await);
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let invite = copy(&hosting);
 
@@ -1366,23 +1402,23 @@ mod tests {
         let token = Arc::new(());
 
         let error = plain
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap_err();
         failed(&error, PairFailure::NoOwnProof);
         assert_eq!(Arc::strong_count(&token), 1);
 
         let hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let error = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap_err();
         failed(&error, PairFailure::AlreadyHosting);
         assert_eq!(Arc::strong_count(&token), 2);
 
         drop(hosting);
         assert_eq!(Arc::strong_count(&token), 1);
-        root.host_invite(DeviceRole::Full, issuer(ALICE, &token))
+        root.host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
     }
 
@@ -1427,7 +1463,7 @@ mod tests {
         assert!(refused.1.contains("error 120"), "{}", refused.1);
 
         let hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         joiner
             .endpoint()
@@ -1452,7 +1488,7 @@ mod tests {
         let token = Arc::new(());
 
         let hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         device.dial(root.id()).await.unwrap().ping().await.unwrap();
         drop(hosting);
@@ -1465,7 +1501,7 @@ mod tests {
         let mut events = root.events();
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         let invite = copy(&hosting);
 
@@ -1501,7 +1537,7 @@ mod tests {
         let token = Arc::new(());
 
         let hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         assert_eq!(Arc::strong_count(&token), 2);
         drop(hosting);
@@ -1518,11 +1554,113 @@ mod tests {
         drop(hosting);
 
         let hosting = root
-            .host_invite(DeviceRole::Full, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
             .unwrap();
         root.close().await;
         assert_eq!(Arc::strong_count(&token), 1);
         drop(hosting);
+    }
+
+    async fn turned_away(admit: impl Fn(NodeId) -> Result<()> + Send + Sync + 'static, code: u8) {
+        let (root, joiner) = pair().await;
+        let mut events = root.events();
+        let token = Arc::new(());
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, admit, issuer(ALICE, &token))
+            .unwrap();
+        let invite = copy(&hosting);
+
+        let error = joiner
+            .join(&invite, name("tablet"), |_| {})
+            .await
+            .unwrap_err();
+
+        refused(&error, code);
+        assert_eq!(hosting.request().await.unwrap_err(), refusal(code));
+        released(&token).await;
+        let peer = joiner.id();
+        root.close().await;
+        let mut seen = Vec::new();
+        while let Some(event) = events.next().await {
+            if matches!(
+                event,
+                NetEvent::PairRequested { .. }
+                    | NetEvent::Paired { .. }
+                    | NetEvent::PairFailed { .. }
+            ) {
+                seen.push(event);
+            }
+        }
+        assert_eq!(
+            seen,
+            [NetEvent::PairFailed {
+                peer,
+                reason: refusal(code)
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_is_refused_before_the_person_is_asked() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+
+        turned_away(
+            move |node| {
+                seen.lock().unwrap().push(node);
+                Err(Error::DeviceIsRevoked { node })
+            },
+            DEVICE_REVOKED,
+        )
+        .await;
+
+        assert_eq!(asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_check_that_fails_refuses_the_device_before_the_person_is_asked() {
+        turned_away(|_| Err(Error::RevocationListFull), NOT_ISSUED).await;
+    }
+
+    #[tokio::test]
+    async fn the_check_gets_the_key_of_the_device_that_joins() {
+        let (root, joiner) = pair().await;
+        let token = Arc::new(());
+        let expected = joiner.id();
+        let admit = move |node| {
+            if node == expected {
+                Ok(())
+            } else {
+                Err(Error::DeviceIsRevoked { node })
+            }
+        };
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, admit, issuer(ALICE, &token))
+            .unwrap();
+        let invite = copy(&hosting);
+
+        let joining = joiner.join(&invite, name("tablet"), |_| {});
+        let approving = async { hosting.request().await.unwrap().approve(name("tablet")) };
+        let (joined, ()) = tokio::join!(joining, approving);
+
+        joined.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_issuer_that_finds_the_device_revoked_refuses_it_as_revoked() {
+        let (root, joiner) = pair().await;
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, any_device, |node, _, _| {
+                Err(Error::DeviceIsRevoked { node })
+            })
+            .unwrap();
+        let invite = copy(&hosting);
+
+        let joining = joiner.join(&invite, name("tablet"), |_| {});
+        let approving = async { hosting.request().await.unwrap().approve(name("tablet")) };
+        let (joined, ()) = tokio::join!(joining, approving);
+
+        refused(&joined.unwrap_err(), DEVICE_REVOKED);
     }
 
     async fn misissued(
@@ -1530,7 +1668,9 @@ mod tests {
     ) {
         let (root, joiner) = pair().await;
         let mut events = root.events();
-        let mut hosting = root.host_invite(DeviceRole::Full, wrong).unwrap();
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, any_device, wrong)
+            .unwrap();
         let invite = copy(&hosting);
 
         let joining = joiner.join(&invite, name("tablet"), |_| {});

@@ -21,7 +21,10 @@ use crate::{
     hello::{ALPN, Hello, Refusal, answer, greet, rejected_by_peer},
     id::NodeId,
     invite::Invite,
-    pair::{self, Hosting, LIFETIME, PairCode, PairFailure, Pairing, join, serve as serve_pairing},
+    pair::{
+        self, Admit, Hosting, Issuer, LIFETIME, PairCode, PairFailure, Pairing, join,
+        serve as serve_pairing,
+    },
     paths::watch_paths,
     ping::serve,
     registry::{Entry, REVOKED, Registry},
@@ -211,15 +214,19 @@ impl Node {
     /// Makes an invite for one new device and accepts the device that uses it.
     ///
     /// The node must have its own device proof. `role` is the role of the new device.
+    /// `admit` gets the key of the device that proved the secret of the invite, before the
+    /// person is asked. If it returns [`Error::DeviceIsRevoked`], the device is refused as a
+    /// revoked device, and no request comes. Any other error also refuses the device.
     /// `issuer` makes the proof of the new device from its key, the role and the name that
     /// the person approved. The node checks that proof before it sends it. The invite ends
     /// after one request with a proof of its secret, after 10 minutes, or when the returned
-    /// value is dropped. The node then drops `issuer`.
-    pub fn host_invite<I>(&self, role: DeviceRole, issuer: I) -> Result<Hosting>
+    /// value is dropped. The node then drops `admit` and `issuer`.
+    pub fn host_invite<A, I>(&self, role: DeviceRole, admit: A, issuer: I) -> Result<Hosting>
     where
+        A: Fn(NodeId) -> Result<()> + Send + Sync + 'static,
         I: Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync + 'static,
     {
-        self.host(LIFETIME, role, Arc::new(issuer))
+        self.host(LIFETIME, role, Arc::new(admit), Arc::new(issuer))
     }
 
     #[cfg(test)]
@@ -232,7 +239,7 @@ impl Node {
     where
         I: Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync + 'static,
     {
-        self.host(lifetime, role, Arc::new(issuer))
+        self.host(lifetime, role, Arc::new(|_| Ok(())), Arc::new(issuer))
     }
 
     #[cfg(test)]
@@ -244,13 +251,14 @@ impl Node {
         &self,
         lifetime: Duration,
         role: DeviceRole,
-        issuer: Arc<dyn Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync>,
+        admit: Arc<Admit>,
+        issuer: Arc<Issuer>,
     ) -> Result<Hosting> {
         let own = self
             .proof
             .as_ref()
             .ok_or(Error::PairFailed(PairFailure::NoOwnProof))?;
-        self.pairing.host(lifetime, own, role, issuer)
+        self.pairing.host(lifetime, own, role, admit, issuer)
     }
 
     /// Joins the person of the node that made `invite`, and returns the proof of this node.

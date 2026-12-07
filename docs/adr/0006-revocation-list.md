@@ -22,16 +22,17 @@ A device certificate has no expiry ([ADR 0004](0004-device-certificate.md)), so 
 - The temporary file is also a lock. It is created only if it does not exist, and the root machine reads the stored list after it created the file. So two revocations at one time cannot both write the same version and lose a device.
 - If the temporary file exists, the revocation fails and changes nothing. Then another revocation runs, or an earlier one was interrupted. If none runs, the person removes the file by hand.
 - A stored list that is damaged or does not verify is an error. It is never read as "no device is revoked", and it is never replaced.
-- The root machine does not revoke itself. A person who wants that resets the machine (task 1.7.4).
+- The root machine does not revoke itself. A person who wants that resets the machine (a later task).
 - The root machine keeps no record of the certificates that it issued. So it revokes every `NodeId` that it is given, also one that never had a certificate.
 
 ## Consequences
 
 - With a hybrid root key, a list with one node has 3455 bytes: 79 bytes of signed fields, 2 bytes of length and a signature of 3374 bytes. Each more node adds 32 bytes.
 - A node checks the list in the hello, after the proof and the person of the peer. A node that takes a newer list closes its open connections to the devices that the list revokes. A node that its own list names stops.
-- A device that has not received the newest list still accepts a revoked device. Task 1.7.3 sends the list between the devices of a person. Until a device hears from a device that has the newest list, it does not know.
+- A device that has not received the newest list still accepts a revoked device. Task 1.7.4 sends the list between the devices of a person. Until a device hears from a device that has the newest list, it does not know.
 - Revocation does not end. A list only grows, and a node cannot leave it. A device that comes back gets a new key and a new certificate.
 - A person can revoke at most 1024 devices with this format version.
-- To revoke a device by its name, the root machine must remember what it issued. Task 1.7.3 adds that record.
+- To revoke a device by its name, the root machine must remember what it issued. Task 1.7.3 adds that record: the file `root/devices.list`. It is local and not signed, because only the root machine reads it.
+- A revoked `NodeId` gets no certificate again. The root machine refuses it when it issues a certificate and when the device uses an invite.
 - After rotation (1.9.x), `root_seq` names the new root key, and the new key signs the list again.
 - A quantum attacker cannot forge a list or remove a node from it, because the root key is hybrid.

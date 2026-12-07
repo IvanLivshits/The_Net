@@ -86,6 +86,11 @@ pub fn host_refusal(reason: PairFailure) -> String {
         PairFailure::NotIssued => {
             format!("The certificate could not be issued. The device was not added. {AGAIN}")
         }
+        PairFailure::DeviceRevoked => {
+            "A revoked device used the invite. The device was not added. \
+                                       The invite is cancelled."
+                .to_string()
+        }
         PairFailure::NoInvite => format!("The invite is not hosted any more. {AGAIN}"),
         PairFailure::AlreadyHosting => {
             "This machine already hosts an invite. Use that one, or stop it first.".to_string()
@@ -131,6 +136,9 @@ fn root_refusal(reason: PairFailure) -> String {
         PairFailure::NotIssued => {
             format!("The root machine could not issue the certificate. {NEW_INVITE}")
         }
+        PairFailure::DeviceRevoked => "This device is revoked, so it cannot join the person again. \
+                                       Remove its node key to get a new one, and then ask for a new invite."
+            .to_string(),
         PairFailure::BadRequest => "The root machine did not understand the request. \
                                     Both machines need the same version of net."
             .to_string(),
@@ -257,6 +265,15 @@ mod tests {
         assert_eq!(
             host_refusal(PairFailure::Rejected),
             "The device was not added."
+        );
+        assert_eq!(
+            host_refusal(PairFailure::DeviceRevoked),
+            "A revoked device used the invite. The device was not added. The invite is cancelled."
+        );
+        assert_eq!(
+            refused(PairFailure::DeviceRevoked),
+            "This device is revoked, so it cannot join the person again. \
+             Remove its node key to get a new one, and then ask for a new invite."
         );
         assert_eq!(
             host_refusal(PairFailure::NotIssued),

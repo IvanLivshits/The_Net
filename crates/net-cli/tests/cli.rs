@@ -1160,7 +1160,343 @@ fn device_issue_prints_only_the_proof_on_stdout() {
     assert_eq!(*cert.role(), net_core::DeviceRole::Full);
     assert_eq!(cert.name().as_str(), "laptop");
     assert!((started..=now()).contains(&cert.issued_at()));
-    assert_eq!(files(&dir.file("root")), before);
+    let mut after = files(&dir.file("root"));
+    after.retain(|(name, _)| name != "devices.list");
+    assert_eq!(after, before);
+}
+
+struct Machine {
+    dir: TempDir,
+    own: String,
+}
+
+fn root_machine(name: &str) -> Machine {
+    let dir = TempDir::new(name);
+    person(&dir);
+    let own = node_id(&dir.file("node.key"));
+    let output = device_issue(&dir, &["--node", &own, "--name", "desktop"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let install = device(&dir.file("node.key"), &["install", stdout(&output).trim()]);
+    assert!(install.status.success(), "{}", stderr(&install));
+    Machine { dir, own }
+}
+
+impl Machine {
+    fn issue(&self, name: &str, extra: &[&str]) -> String {
+        let key = self.dir.file(&format!("{}.key", name.replace(' ', "-")));
+        let _ = std::fs::remove_file(&key);
+        let node = node_id(&key);
+        let output = device_issue(
+            &self.dir,
+            &[&["--node", &node, "--name", name], extra].concat(),
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        node
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        net_env(&self.dir.file("node.key"), &self.dir.file("root"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn table(&self) -> Vec<Vec<String>> {
+        let output = self.run(&["devices"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+        let cells = |line: &str| -> Vec<String> {
+            line.split("  ")
+                .filter(|cell| !cell.is_empty())
+                .map(|cell| match cell.trim() {
+                    date if is_a_date(date) => "<date>".to_string(),
+                    other => other.to_string(),
+                })
+                .collect()
+        };
+        stdout(&output).lines().map(cells).collect()
+    }
+
+    fn own_list(&self) -> Option<net_core::RevocationList> {
+        let path = self.dir.file("node.revoked");
+        path.exists()
+            .then(|| net_core::RevocationList::load(&path).unwrap())
+    }
+}
+
+fn is_a_date(cell: &str) -> bool {
+    let shape: Vec<bool> = cell.chars().map(|c| c.is_ascii_digit()).collect();
+    cell.len() == 10
+        && cell.as_bytes()[4] == b'-'
+        && cell.as_bytes()[7] == b'-'
+        && shape.iter().filter(|digit| **digit).count() == 8
+}
+
+#[test]
+fn devices_lists_what_this_machine_issued_and_marks_the_revoked_ones() {
+    let machine = root_machine("devices");
+    let laptop = machine.issue("laptop", &[]);
+    let phone = machine.issue("phone", &["--limited"]);
+    let day = "<date>".to_string();
+    let row = |name: &str, node: &str, role: &str| {
+        vec![
+            name.to_string(),
+            node[..10].to_string(),
+            role.to_string(),
+            day.clone(),
+        ]
+    };
+    let with = |mut row: Vec<String>, status: &str| {
+        row.push(status.to_string());
+        row
+    };
+    let head: Vec<String> = ["NAME", "ID", "ROLE", "ISSUED", "STATUS"]
+        .map(str::to_string)
+        .to_vec();
+
+    assert_eq!(
+        machine.table(),
+        [
+            head.clone(),
+            with(row("desktop", &machine.own, "full"), "this machine"),
+            row("laptop", &laptop, "full"),
+            row("phone", &phone, "limited"),
+        ]
+    );
+
+    let revoke = machine.run(&["device", "revoke", "phone"]);
+
+    assert!(revoke.status.success(), "{}", stderr(&revoke));
+    assert_eq!(stdout(&revoke), "phone is revoked (list version 1)\n");
+    let err = stderr(&revoke);
+    assert!(
+        err.contains(&format!(
+            "The list is stored in {}",
+            machine.dir.file("node.revoked").display()
+        )),
+        "{err}"
+    );
+    assert!(err.contains("Stop it and start it again."), "{err}");
+    assert!(!err.contains(PASSPHRASE), "{err}");
+    assert_eq!(
+        machine.table(),
+        [
+            head,
+            with(row("desktop", &machine.own, "full"), "this machine"),
+            row("laptop", &laptop, "full"),
+            with(row("phone", &phone, "limited"), "revoked"),
+        ]
+    );
+    let list = machine.own_list().unwrap();
+    assert_eq!(list.version(), 1);
+    assert_eq!(list.nodes(), [phone.parse::<net_core::NodeId>().unwrap()]);
+    assert_eq!(
+        std::fs::read(machine.dir.file("node.revoked")).unwrap(),
+        std::fs::read(machine.dir.file("root").join("revoked.list")).unwrap()
+    );
+    let show = device(&machine.dir.file("node.key"), &["show"]);
+    assert!(
+        stdout(&show).ends_with("revoked list: version 1 (1 device)\n"),
+        "{}",
+        stdout(&show)
+    );
+}
+
+#[test]
+fn device_revoke_takes_a_full_key_also_of_a_device_that_the_registry_does_not_know() {
+    let machine = root_machine("revoke-id");
+    let laptop = machine.issue("laptop", &[]);
+    let old = node_id(&machine.dir.file("old.key"));
+
+    let known = machine.run(&["device", "revoke", &laptop]);
+    let unknown = machine.run(&["device", "revoke", &old]);
+
+    assert!(known.status.success(), "{}", stderr(&known));
+    assert_eq!(stdout(&known), "laptop is revoked (list version 1)\n");
+    assert!(unknown.status.success(), "{}", stderr(&unknown));
+    assert_eq!(
+        stdout(&unknown),
+        format!("{} is revoked (list version 2)\n", &old[..10])
+    );
+    let list = machine.own_list().unwrap();
+    assert_eq!(list.version(), 2);
+    assert_eq!(list.nodes().len(), 2);
+    let table = machine.table();
+    assert_eq!(table.len(), 4);
+    assert_eq!(table[3], ["-", &old[..10], "-", "-", "revoked"]);
+}
+
+#[test]
+fn device_revoke_refuses_with_plain_texts_and_asks_no_passphrase_first() {
+    let machine = root_machine("revoke-texts");
+    let first = machine.issue("phone", &[]);
+    let second = machine.issue("phone", &[]);
+    machine.issue("laptop", &[]);
+    let done = machine.run(&["device", "revoke", "laptop"]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    let before = files(&machine.dir.file("root"));
+    let refused = |target: &str| {
+        let output = net_env(&machine.dir.file("node.key"), &machine.dir.file("root"))
+            .env_remove("NET_ROOT_PASSPHRASE")
+            .stdin(Stdio::null())
+            .args(["device", "revoke", target])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{target}");
+        assert!(stdout(&output).is_empty(), "{target}");
+        let err = stderr(&output);
+        assert!(!err.contains("passphrase"), "{err}");
+        err
+    };
+
+    let unknown = refused("tablet");
+    let ambiguous = refused("phone");
+    let again = refused("laptop");
+    let own_name = refused("desktop");
+    let own_key = refused(&machine.own);
+
+    assert!(
+        unknown.contains("no device with the name \"tablet\" is in the registry of this machine."),
+        "{unknown}"
+    );
+    assert!(
+        ambiguous.contains("2 devices have the name \"phone\". Give the key of the one to revoke:"),
+        "{ambiguous}"
+    );
+    assert!(
+        ambiguous.contains(&first) && ambiguous.contains(&second),
+        "{ambiguous}"
+    );
+    assert!(
+        again.contains("laptop is already revoked. Nothing was changed."),
+        "{again}"
+    );
+    for own in [own_name, own_key] {
+        assert!(
+            own.contains("this is the machine that holds the root keys. It cannot revoke itself."),
+            "{own}"
+        );
+    }
+
+    let wrong = net_env(&machine.dir.file("node.key"), &machine.dir.file("root"))
+        .env("NET_ROOT_PASSPHRASE", "another horse battery")
+        .args(["device", "revoke", &first])
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(stdout(&wrong).is_empty());
+    assert!(
+        stderr(&wrong).contains("wrong passphrase."),
+        "{}",
+        stderr(&wrong)
+    );
+    assert_eq!(files(&machine.dir.file("root")), before);
+    assert_eq!(machine.own_list().unwrap().version(), 1);
+}
+
+#[test]
+fn device_revoke_on_a_machine_without_a_proof_keeps_the_list_in_the_root_directory() {
+    let dir = TempDir::new("revoke-no-proof");
+    person(&dir);
+    let node = node_id(&dir.file("device.key"));
+    let issue = device_issue(&dir, &["--node", &node, "--name", "laptop"]);
+    assert!(issue.status.success(), "{}", stderr(&issue));
+
+    let revoke = net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["device", "revoke", "laptop"])
+        .output()
+        .unwrap();
+
+    assert!(revoke.status.success(), "{}", stderr(&revoke));
+    assert_eq!(stdout(&revoke), "laptop is revoked (list version 1)\n");
+    assert!(
+        stderr(&revoke).contains("This machine has no device proof"),
+        "{}",
+        stderr(&revoke)
+    );
+    assert!(!dir.file("node.revoked").exists());
+    assert!(dir.file("root").join("revoked.list").exists());
+}
+
+#[test]
+fn a_revoked_device_gets_no_new_proof_and_no_passphrase_is_asked() {
+    let machine = root_machine("issue-revoked");
+    let laptop = machine.issue("laptop", &[]);
+    let revoke = machine.run(&["device", "revoke", "laptop"]);
+    assert!(revoke.status.success(), "{}", stderr(&revoke));
+    let before = files(&machine.dir.file("root"));
+
+    let output = net_env(&machine.dir.file("node.key"), &machine.dir.file("root"))
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .stdin(Stdio::null())
+        .args(["device", "issue", "--node", &laptop, "--name", "laptop"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    let err = stderr(&output);
+    assert!(
+        err.contains(&format!(
+            "the device {} is revoked. A revoked device gets no proof.",
+            &laptop[..10]
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("passphrase"), "{err}");
+    assert_eq!(files(&machine.dir.file("root")), before);
+}
+
+#[test]
+fn devices_reports_a_damaged_registry_and_a_missing_identity() {
+    let machine = root_machine("devices-broken");
+    let path = machine.dir.file("root").join("devices.list");
+    std::fs::write(&path, b"broken").unwrap();
+
+    let damaged = machine.run(&["devices"]);
+    let revoke = machine.run(&["device", "revoke", "desktop"]);
+    let empty = TempDir::new("devices-no-root");
+    let missing = net_env(&empty.file("node.key"), &empty.file("root"))
+        .arg("devices")
+        .output()
+        .unwrap();
+
+    for output in [&damaged, &revoke] {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(output).is_empty());
+        assert!(
+            stderr(output).contains(&format!("{} is damaged:", path.display())),
+            "{}",
+            stderr(output)
+        );
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        stderr(&missing).contains("Create one with `net root init`."),
+        "{}",
+        stderr(&missing)
+    );
+    assert!(!empty.file("node.key").exists());
+}
+
+#[test]
+fn devices_without_an_issued_device_says_so() {
+    let dir = TempDir::new("devices-none");
+    person(&dir);
+
+    let output = net_env(&dir.file("node.key"), &dir.file("root"))
+        .arg("devices")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).starts_with("No device is in the registry of this machine."),
+        "{}",
+        stdout(&output)
+    );
 }
 
 #[test]

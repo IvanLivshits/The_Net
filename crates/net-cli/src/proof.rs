@@ -105,6 +105,25 @@ pub fn revocation(path: &Path, proof: Option<&DeviceProof>) -> Result<Option<Rev
     Ok(Some(list))
 }
 
+pub fn own_copy(
+    list: &RevocationList,
+    key_file: &Path,
+    path: &Path,
+    own: NodeId,
+) -> Result<bool, Error> {
+    let proof = match DeviceProof::load(&proof_path(key_file)) {
+        Ok(proof) => proof,
+        Err(Error::ProofMissing { .. }) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if proof.cert().node() != own {
+        return Ok(false);
+    }
+    list.verify(proof.record())?;
+    list.store(path)?;
+    Ok(true)
+}
+
 fn refuse_list(path: &Path, error: Error) -> anyhow::Error {
     match revocation_refusal(&error) {
         Some(text) => anyhow!("{}: {text}", path.display()),
@@ -134,10 +153,11 @@ mod tests {
         path::Path,
     };
 
-    use net_core::{DeviceProof, DeviceRole, Discovery, Identity, RevocationList};
+    use net_core::{DeviceProof, DeviceRole, Discovery, Error, Identity, RevocationList};
 
     use super::{
-        TEXT_LIMIT, installed, node_config, proof_path, read_text, refuse_proof, revoked_path,
+        TEXT_LIMIT, installed, node_config, own_copy, proof_path, read_text, refuse_proof,
+        revoked_path,
     };
     use crate::{
         output::{THIS_DEVICE_IS_REVOKED, list_without_proof},
@@ -220,6 +240,50 @@ mod tests {
             .install(&device.dir.file("node.proof"), &device.identity.id())
             .unwrap();
         device
+    }
+
+    #[test]
+    fn the_machine_keeps_a_copy_of_a_new_list_only_with_its_own_proof() {
+        let device = with_proof();
+        let own = device.identity.id();
+        let path = device.dir.file("node.revoked");
+        let first = revoked(&[stranger().cert().node()]);
+        let second = revoked(&[stranger().cert().node(), stranger().cert().node()]);
+
+        assert!(own_copy(&first, &device.key_file(), &path, own).unwrap());
+        assert_eq!(RevocationList::load(&path).unwrap(), first);
+        assert!(own_copy(&second, &device.key_file(), &path, own).unwrap());
+        assert_eq!(RevocationList::load(&path).unwrap(), second);
+
+        let other = Identity::generate().id();
+        assert!(!own_copy(&first, &device.key_file(), &path, other).unwrap());
+        assert_eq!(RevocationList::load(&path).unwrap(), second);
+
+        let bare = Device::new();
+        let absent = bare.dir.file("node.revoked");
+        assert!(!own_copy(&first, &bare.key_file(), &absent, bare.identity.id()).unwrap());
+        assert!(!absent.exists());
+    }
+
+    #[test]
+    fn a_copy_of_a_list_that_the_proof_does_not_verify_is_not_stored() {
+        let device = with_proof();
+        let own = device.identity.id();
+        let path = device.dir.file("node.revoked");
+        let mut bytes = revoked(&[stranger().cert().node()]).to_canonical_bytes();
+        bytes[1] ^= 0x01;
+        let foreign = RevocationList::from_canonical_bytes(&bytes).unwrap();
+        write(device.dir.file("broken.proof"), b"not a proof").unwrap();
+
+        let error = own_copy(&foreign, &device.key_file(), &path, own).unwrap_err();
+        let broken = own_copy(&foreign, &device.dir.file("broken.key"), &path, own).unwrap_err();
+
+        assert!(
+            matches!(error, Error::RevocationPersonMismatch { .. }),
+            "{error}"
+        );
+        assert!(matches!(broken, Error::InvalidDeviceProof(_)), "{broken}");
+        assert!(!path.exists());
     }
 
     #[test]

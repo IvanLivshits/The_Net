@@ -120,6 +120,29 @@ net device show
 
 If a revocation list is stored next to the node key, the command also prints one line for it: `revoked list: version 2 (3 devices)`.
 
+List the devices that this machine issued a proof for. Run it on the machine that holds the root keys.
+
+```
+net devices
+```
+
+```
+NAME     ID          ROLE     ISSUED      STATUS
+desktop  bf585af6f8  full     2025-12-06  this machine
+laptop   0a1b2c3d4e  full     2025-12-06
+phone    99887766aa  limited  2025-12-07  revoked
+```
+
+The list holds the devices that got a proof from `net device issue` or `net pair invite` on this machine. A device that got its proof before this version is not in the list.
+
+Revoke a device, for example a lost phone. Give its name, or its full key.
+
+```
+net device revoke phone
+```
+
+The command asks for the passphrase and prints `phone is revoked (list version 1)`. If two devices have the name, the command lists their keys and you give the key. A device that is not in the list of `net devices` is revoked by its full key. A revoked device never gets a proof again, from `net device issue` or from an invite: it needs a new node key. The machine that holds the root keys cannot revoke itself.
+
 Add a device to your person with an invite. This is the short way: it replaces `net id`, `net device issue` and `net device install`.
 
 On the machine that holds the root keys:
@@ -150,7 +173,7 @@ After your answer the new device stores its proof next to its node key and print
 
 `net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Two nodes exchange their proofs when they connect, and each prints a line for the other: `peer <key> person <id>`. A node with a proof talks only to the devices of its person and rejects every other node. A node without a proof is open: it talks to every node, and the person of such a peer is `none`. `net listen` prints its policy in the `access` line.
 
-A node also reads the revocation list of its person, if the file `~/.thenet/node.revoked` exists. The file is a copy of `root/revoked.list` from the machine that holds the root keys. No command makes or sends the list yet: copy the file by hand. A node with the list rejects each device on it, and `net listen` prints `[x] <key> rejected: the peer is a revoked device`. A node does not start if the list is damaged, belongs to another person, or names the node itself.
+A node also reads the revocation list of its person, if the file `~/.thenet/node.revoked` exists. `net device revoke` writes this file on the machine that holds the root keys. No command sends the list to the other devices yet: copy `root/revoked.list` to each device as `~/.thenet/node.revoked` by hand. A node with the list rejects each device on it, and `net listen` prints `[x] <key> rejected: the peer is a revoked device`. A node does not start if the list is damaged, belongs to another person, or names the node itself.
 
 ### Global flags
 

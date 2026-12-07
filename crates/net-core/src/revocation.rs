@@ -2,7 +2,7 @@ use std::{io, path::Path};
 
 use crate::{
     error::{Error, Result},
-    fs::read_limited,
+    fs::{Replacing, begin_replace, read_limited},
     id::NodeId,
     person::{InceptionRecord, PersonId},
     root::{RootKey, RootSignature},
@@ -167,6 +167,30 @@ impl RevocationList {
         Self::from_canonical_bytes(&bytes).map_err(unreadable)
     }
 
+    /// Writes the canonical bytes of the list to `path`. A list that is stored there is
+    /// replaced in one step, so a crash leaves the old list or the new one.
+    ///
+    /// While the list is written, a temporary file lies next to `path`. If that file
+    /// already exists, nothing is written and the error names it.
+    pub fn store(&self, path: &Path) -> Result<()> {
+        let mut replacing = begin_replace(path).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists => Error::RevocationBusy {
+                path: Replacing::tmp(path),
+            },
+            _ => Error::WriteFile {
+                path: path.to_path_buf(),
+                source,
+            },
+        })?;
+        let written = replacing
+            .write(&self.to_canonical_bytes())
+            .and_then(|()| replacing.commit());
+        written.map_err(|source| Error::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
     /// The list in its fixed layout: the signed fields, then the signature behind its
     /// length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
@@ -280,6 +304,45 @@ mod tests {
 
         assert_eq!(loaded, stored);
         loaded.verify(&alice.record).unwrap();
+    }
+
+    #[test]
+    fn store_writes_the_list_and_replaces_an_older_one() {
+        let dir = TempDir::new("list-store");
+        let path = dir.file("node.revoked");
+        let alice = person(1);
+        let (first, second) = (list(&alice, 1, &[7]), list(&alice, 2, &[7, 9]));
+
+        first.store(&path).unwrap();
+        assert_eq!(RevocationList::load(&path).unwrap(), first);
+        second.store(&path).unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), second.to_canonical_bytes());
+        assert_eq!(std::fs::read_dir(dir.file("")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn store_changes_nothing_while_the_temporary_file_exists() {
+        let dir = TempDir::new("list-store-busy");
+        let path = dir.file("node.revoked");
+        let tmp = dir.file("node.revoked.tmp");
+        let alice = person(1);
+        list(&alice, 1, &[7]).store(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        write(&tmp, b"left over").unwrap();
+
+        let busy = list(&alice, 2, &[7, 9]).store(&path).unwrap_err();
+        let nowhere = list(&alice, 2, &[7, 9])
+            .store(&dir.file("absent/node.revoked"))
+            .unwrap_err();
+
+        assert!(
+            matches!(&busy, Error::RevocationBusy { path } if *path == tmp),
+            "{busy}"
+        );
+        assert!(matches!(nowhere, Error::WriteFile { .. }), "{nowhere}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"left over");
     }
 
     #[test]

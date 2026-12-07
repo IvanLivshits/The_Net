@@ -12,6 +12,7 @@ use crate::{
     error::{Error, Result},
     fs::{Replacing, begin_replace, create_private_dir, read_limited, read_secret, write_new},
     id::NodeId,
+    issued::{self, IssuedDevice, MAX_DEVICES},
     passphrase::Passphrase,
     person::{InceptionRecord, PersonId},
     revocation::{MAX_BYTES, MAX_NODES, RevocationList},
@@ -23,6 +24,7 @@ const CURRENT: &str = "current.key";
 const NEXT: &str = "next.key";
 const RECORD: &str = "inception.record";
 const REVOKED: &str = "revoked.list";
+const DEVICES: &str = "devices.list";
 
 /// The directory that holds the identity of a person: the current root key, the next root key
 /// and the inception record. The keys are encrypted with a passphrase.
@@ -163,7 +165,12 @@ impl RootStore {
     /// The store is checked first, as in [`RootStore::status`]. The current root key is then
     /// decrypted with `passphrase`, checked against the inception record, and signs the
     /// certificate. `issued_at` is the time in seconds since the Unix epoch. The proof is
-    /// verified before it is returned. Nothing is written.
+    /// verified before it is returned.
+    ///
+    /// A device on the revocation list gets no certificate: the store refuses it before it
+    /// decrypts the root key, and checks the list again after it signed. The store then adds
+    /// the device to the registry of [`RootStore::devices`]. If the registry cannot be
+    /// written, no proof is returned.
     pub fn issue_device(
         &self,
         node: NodeId,
@@ -173,14 +180,72 @@ impl RootStore {
         passphrase: Option<&Passphrase>,
     ) -> Result<DeviceProof> {
         self.status()?;
-
         let record = self.load_record()?;
-        let root = self.load_checked(RootSlot::Current, passphrase, &record)?;
-        let cert = DeviceCert::issue(&root, &record, node, role, name, issued_at)?;
+        self.refuse_revoked(&record, node)?;
 
+        let path = self.dir.join(DEVICES);
+        let mut replacing = begin_replace(&path).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists => Error::DevicesBusy {
+                path: Replacing::tmp(&path),
+            },
+            _ => Error::WriteFile {
+                path: path.clone(),
+                source,
+            },
+        })?;
+        let mut devices = self.read_devices()?;
+        if devices.len() >= MAX_DEVICES {
+            return Err(Error::DevicesFull);
+        }
+
+        let root = self.load_checked(RootSlot::Current, passphrase, &record)?;
+        let entry = IssuedDevice::new(node, role.clone(), issued_at, name.clone());
+        let cert = DeviceCert::issue(&root, &record, node, role, name, issued_at)?;
         let proof = DeviceProof::new(record, cert);
         proof.verify()?;
+
+        self.refuse_revoked(proof.record(), node)?;
+        devices.push(entry);
+        let written = replacing
+            .write(&issued::encode(&devices))
+            .and_then(|()| replacing.commit());
+        written.map_err(|source| Error::WriteFile { path, source })?;
         Ok(proof)
+    }
+
+    /// The devices that this store issued a certificate for, in the order of issue.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. The registry is a local file
+    /// that is not signed. A device that got its certificate before the registry existed is
+    /// not in it. A file that is damaged is an error.
+    pub fn devices(&self) -> Result<Vec<IssuedDevice>> {
+        self.status()?;
+        self.read_devices()
+    }
+
+    fn read_devices(&self) -> Result<Vec<IssuedDevice>> {
+        let path = self.dir.join(DEVICES);
+        let bytes = match read_limited(&path, issued::MAX_BYTES) {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                return match source.kind() {
+                    io::ErrorKind::NotFound => Ok(Vec::new()),
+                    io::ErrorKind::InvalidData => Err(Error::InvalidDevicesFile {
+                        path,
+                        reason: "the file is too large",
+                    }),
+                    _ => Err(Error::ReadFile { path, source }),
+                };
+            }
+        };
+        issued::decode(&bytes).map_err(|reason| Error::InvalidDevicesFile { path, reason })
+    }
+
+    fn refuse_revoked(&self, record: &InceptionRecord, node: NodeId) -> Result<()> {
+        match self.read_list(record)? {
+            Some(list) if list.contains(&node) => Err(Error::DeviceIsRevoked { node }),
+            _ => Ok(()),
+        }
     }
 
     /// The list of the devices that the person revoked, or `None` if no device is revoked.
@@ -512,7 +577,7 @@ fn exists(path: &Path) -> Result<bool> {
 mod tests {
     use std::fs::{read, read_dir, write};
 
-    use super::{RootStore, replaces};
+    use super::{IssuedDevice, MAX_DEVICES, RootStore, replaces};
     use crate::{
         backup::RootSlot,
         device_cert::{DeviceActions, DeviceRole},
@@ -2065,7 +2130,244 @@ mod tests {
         assert_eq!(proof.cert().name().as_str(), "laptop");
         assert_eq!(proof.cert().issued_at(), 1_765_000_000);
         assert_eq!(proof.cert().root_seq(), 0);
+        let mut after = contents(&store);
+        after.retain(|(name, _)| name != "devices.list");
+        assert_eq!(after, before);
+    }
+
+    fn issue_as(store: &RootStore, seed: u8, name: &str, role: DeviceRole, at: u64) -> DeviceProof {
+        store
+            .issue_device(device(seed), role, name.parse().unwrap(), at, Some(&pass()))
+            .unwrap()
+    }
+
+    fn devices_file(store: &RootStore) -> std::path::PathBuf {
+        store.dir.join("devices.list")
+    }
+
+    #[test]
+    fn the_registry_lists_the_issued_devices_in_the_order_of_issue() {
+        let dir = TempDir::new("devices");
+        let store = store(&dir);
+        known(&store);
+        let limited = DeviceRole::Limited(DeviceActions::none());
+        assert_eq!(store.devices().unwrap(), []);
+        assert!(!devices_file(&store).exists());
+
+        issue_as(&store, 4, "laptop", DeviceRole::Full, 1_765_000_000);
+        issue_as(&store, 5, "phone", limited.clone(), 1_765_000_500);
+        issue_as(&store, 4, "laptop two", DeviceRole::Full, 1_765_000_900);
+
+        let devices = store.devices().unwrap();
+        let fields: Vec<_> = devices
+            .iter()
+            .map(|entry| {
+                (
+                    entry.node(),
+                    entry.name().as_str(),
+                    entry.role().clone(),
+                    entry.issued_at(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                (device(4), "laptop", DeviceRole::Full, 1_765_000_000),
+                (device(5), "phone", limited, 1_765_000_500),
+                (device(4), "laptop two", DeviceRole::Full, 1_765_000_900),
+            ]
+        );
+        assert_eq!(
+            read(devices_file(&store)).unwrap(),
+            crate::issued::encode(&devices)
+        );
+        assert!(!names(&store).iter().any(|name| name.ends_with(".tmp")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(devices_file(&store))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn the_registry_needs_an_identity() {
+        let dir = TempDir::new("devices-no-root");
+        let error = store(&dir).devices().unwrap_err();
+
+        assert!(matches!(error, Error::NoRoot { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_issue_that_fails_adds_no_device() {
+        let dir = TempDir::new("devices-failed");
+        let store = store(&dir);
+        known(&store);
+        issue_as(&store, 4, "laptop", DeviceRole::Full, 1_765_000_000);
+        let before = contents(&store);
+        let wrong = Passphrase::new("another horse battery".to_string());
+
+        let error = store
+            .issue_device(
+                device(5),
+                DeviceRole::Full,
+                "phone".parse().unwrap(),
+                1_765_000_001,
+                Some(&wrong),
+            )
+            .unwrap_err();
+
+        assert!(matches!(error, Error::WrongPassphrase), "{error}");
         assert_eq!(contents(&store), before);
+        assert_eq!(store.devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_revoked_device_gets_no_certificate_and_no_passphrase_is_needed_to_refuse_it() {
+        let dir = TempDir::new("issue-revoked");
+        let store = store(&dir);
+        known(&store);
+        store.revoke(device(4), own(), Some(&pass())).unwrap();
+        let before = contents(&store);
+        let attempt = |passphrase: Option<&Passphrase>| {
+            store
+                .issue_device(
+                    device(4),
+                    DeviceRole::Full,
+                    "laptop".parse().unwrap(),
+                    1_765_000_000,
+                    passphrase,
+                )
+                .unwrap_err()
+        };
+
+        for error in [attempt(None), attempt(Some(&pass()))] {
+            assert!(
+                matches!(&error, Error::DeviceIsRevoked { node } if *node == device(4)),
+                "{error}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!("the device {} is revoked", device(4).short())
+            );
+        }
+        assert_eq!(contents(&store), before);
+        assert_eq!(store.devices().unwrap(), []);
+        issue_as(&store, 5, "phone", DeviceRole::Full, 1_765_000_000);
+    }
+
+    #[test]
+    fn a_broken_revocation_list_stops_the_issue() {
+        let dir = TempDir::new("issue-broken-list");
+        let store = store(&dir);
+        known(&store);
+        write(revoked_file(&store), b"broken").unwrap();
+        let before = contents(&store);
+
+        let error = issue(&store, DeviceRole::Full, Some(&pass())).unwrap_err();
+
+        assert!(
+            matches!(error, Error::InvalidRevocationFile { .. }),
+            "{error}"
+        );
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn a_broken_registry_is_an_error_and_is_never_replaced() {
+        let dir = TempDir::new("devices-broken");
+        let store = store(&dir);
+        known(&store);
+        issue_as(&store, 4, "laptop", DeviceRole::Full, 1_765_000_000);
+        let mut bytes = read(devices_file(&store)).unwrap();
+        bytes[0] = 0x09;
+        write(devices_file(&store), &bytes).unwrap();
+        let before = contents(&store);
+
+        let listed = store.devices().unwrap_err();
+        let issued = issue(&store, DeviceRole::Full, Some(&pass())).unwrap_err();
+
+        for error in [listed, issued] {
+            assert!(
+                matches!(
+                    &error,
+                    Error::InvalidDevicesFile { path, reason }
+                        if *path == devices_file(&store) && *reason == "the version is not known"
+                ),
+                "{error}"
+            );
+        }
+        assert_eq!(contents(&store), before);
+
+        write(
+            devices_file(&store),
+            vec![0u8; crate::issued::MAX_BYTES as usize + 1],
+        )
+        .unwrap();
+        let large = store.devices().unwrap_err();
+        assert!(
+            matches!(
+                large,
+                Error::InvalidDevicesFile {
+                    reason: "the file is too large",
+                    ..
+                }
+            ),
+            "{large}"
+        );
+    }
+
+    #[test]
+    fn an_issue_changes_nothing_while_the_temporary_file_of_the_registry_exists() {
+        let dir = TempDir::new("devices-busy");
+        let store = store(&dir);
+        known(&store);
+        let tmp = store.dir.join("devices.list.tmp");
+        write(&tmp, b"left over").unwrap();
+        let before = contents(&store);
+
+        let error = issue(&store, DeviceRole::Full, Some(&pass())).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::DevicesBusy { path } if *path == tmp),
+            "{error}"
+        );
+        assert_eq!(contents(&store), before);
+        assert_eq!(store.devices().unwrap(), []);
+    }
+
+    #[test]
+    fn a_full_registry_takes_no_more_devices() {
+        let dir = TempDir::new("devices-full");
+        let store = store(&dir);
+        known(&store);
+        let entry = IssuedDevice::new(
+            device(4),
+            DeviceRole::Full,
+            1_765_000_000,
+            "laptop".parse().unwrap(),
+        );
+        let fill = |count: usize| {
+            write(
+                devices_file(&store),
+                crate::issued::encode(&vec![entry.clone(); count]),
+            )
+            .unwrap();
+        };
+
+        fill(MAX_DEVICES);
+        let before = contents(&store);
+        let error = issue(&store, DeviceRole::Full, None).unwrap_err();
+        assert!(matches!(error, Error::DevicesFull), "{error}");
+        assert_eq!(contents(&store), before);
+
+        fill(MAX_DEVICES - 1);
+        issue(&store, DeviceRole::Full, Some(&pass())).unwrap();
+        assert_eq!(store.devices().unwrap().len(), MAX_DEVICES);
     }
 
     #[test]
