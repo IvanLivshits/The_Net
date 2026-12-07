@@ -187,6 +187,9 @@ A node checks a proof that it receives in three steps. The bytes parse. The proo
 - Each side has 5 seconds for the whole hello.
 - If the hello fails, the node closes the connection with the error code 1. A hello fails if it is late, if it is not well formed or if its proof is not valid. The code 0 is a normal close.
 - The acceptor answers pings only after it admits the dialer. `Node::dial` returns only after both nodes admit each other.
+- `Node::probe(nodes, limit)` finds out which nodes are online. For each node it connects, does the hello, sends one ping and closes the connection. It returns a `Probe` for each node, in the order of `nodes`: `ProbeStatus::Online` with the route and the time of the ping, or `ProbeStatus::Offline` with a fixed reason (`no answer`, `rejected`, `hello failed`, `not checked in time`).
+- A probe checks at most 8 nodes at once. Each node has 5 seconds, and `limit` is the time for all nodes together. If the route is still a relay after the first ping, the probe waits up to 1 second for a direct route and sends a second ping.
+- A probe emits no events and opens no stream of the revocation sync. It does not spread the revocation list. `net devices` uses it.
 - A failed hello is `NetEvent::HelloFailed` on the side that sees it. The dialer also gets `Error::HelloFailed` from `dial`. The reason is a fixed text that holds nothing that the peer sent.
 
 The access policy follows the proof of the node:

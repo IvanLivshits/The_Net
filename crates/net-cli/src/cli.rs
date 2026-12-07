@@ -68,8 +68,13 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DeviceCmd,
     },
-    #[command(about = "List the devices that this machine issued a proof for")]
-    Devices,
+    #[command(
+        about = "List the devices that this machine issued a proof for, and show which are online"
+    )]
+    Devices {
+        #[arg(long, help = "Do not use the network: print the local table only")]
+        offline: bool,
+    },
     #[command(about = "Add a device to the person with an invite")]
     Pair {
         #[command(subcommand)]
@@ -709,6 +714,17 @@ mod tests {
             assert!(!reset && !yes);
             assert_eq!(name.as_ref().map(|name| name.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn devices_uses_the_network_unless_offline_is_given() {
+        let offline = |args: &[&str]| match Cli::try_parse_from(args).unwrap().cmd {
+            Cmd::Devices { offline } => offline,
+            _ => panic!("expected devices"),
+        };
+
+        assert!(!offline(&["net", "devices"]));
+        assert!(offline(&["net", "devices", "--offline"]));
     }
 
     #[test]
