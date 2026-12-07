@@ -2,7 +2,9 @@ use std::net::SocketAddr;
 
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use crate::{config::RelayAddr, id::NodeId, person::PersonId};
+use crate::{
+    config::RelayAddr, device_cert::DeviceName, id::NodeId, pair::PairCode, person::PersonId,
+};
 
 /// Which side opened a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +81,29 @@ pub enum NetEvent {
         peer: NodeId,
         /// Which side opened the connection.
         direction: Direction,
+    },
+    /// A device proved the secret of the invite that this node hosts. It waits for the person.
+    PairRequested {
+        /// The key of the device.
+        peer: NodeId,
+        /// The name that the device proposes.
+        name: DeviceName,
+        /// The 6 digits that the device also shows.
+        code: PairCode,
+    },
+    /// This node issued a certificate for a device and sent it.
+    Paired {
+        /// The key of the device.
+        peer: NodeId,
+        /// The name in the certificate.
+        name: DeviceName,
+    },
+    /// A device did not join through the invite that this node hosts. Nothing was issued.
+    PairFailed {
+        /// The key of the device.
+        peer: NodeId,
+        /// What went wrong. The text holds nothing that the peer sent.
+        reason: &'static str,
     },
     /// An incoming connection failed before it was established.
     ConnectionFailed {

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use net_core::{
-    Direction, Discovery, Error, Events, Identity, LocalDirectory, NetEvent, Node, NodeConfig,
-    Route,
+    DeviceRole, Direction, Discovery, Error, Events, Identity, Invite, LocalDirectory, NetEvent,
+    Node, NodeConfig, Passphrase, RootStore, Route,
 };
 
 async fn node(directory: &LocalDirectory) -> Node {
@@ -159,4 +159,67 @@ async fn nodes_of_different_directories_do_not_find_each_other() {
     let dialing = tokio::time::timeout(Duration::from_secs(5), dialer.dial(listener.id())).await;
 
     assert!(dialing.expect("the dial did not fail within 5 s").is_err());
+}
+
+#[tokio::test]
+async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
+    let dir = std::env::temp_dir().join(format!("the-net-pairing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = RootStore::new(&dir);
+    let passphrase = Passphrase::new("correct horse battery".to_string());
+    let person = store.init(&passphrase).unwrap();
+
+    let directory = LocalDirectory::new();
+    let identity = Identity::generate();
+    let own = store
+        .issue_device(
+            identity.id(),
+            DeviceRole::Full,
+            "desktop".parse().unwrap(),
+            1_765_000_000,
+            Some(&passphrase),
+        )
+        .unwrap();
+    let root = Node::bind(NodeConfig {
+        identity,
+        discovery: Discovery::Local(directory.clone()),
+        port: None,
+        proof: Some(own),
+    })
+    .await
+    .unwrap();
+    let joiner = node(&directory).await;
+
+    let mut hosting = root
+        .host_invite(DeviceRole::Full, move |node, role, name| {
+            store.issue_device(node, role, name, 1_765_000_001, Some(&passphrase))
+        })
+        .unwrap();
+    let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+    let shown = std::sync::Mutex::new(None);
+
+    let joining = joiner.join(&invite, "laptop".parse().unwrap(), |code| {
+        *shown.lock().unwrap() = Some(code.to_string());
+    });
+    let approving = async {
+        let request = hosting.request().await.unwrap();
+        let code = request.code().to_string();
+        let name = request.name().clone();
+        request.approve(name);
+        code
+    };
+    let (proof, code) = tokio::join!(joining, approving);
+    let proof = proof.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(shown.lock().unwrap().as_deref(), Some(code.as_str()));
+    assert_eq!(code.len(), 6);
+    proof.verify().unwrap();
+    assert_eq!(proof.cert().person_id(), person);
+    assert_eq!(proof.cert().node(), joiner.id());
+    assert_eq!(proof.cert().name().as_str(), "laptop");
+    assert_eq!(proof.cert().issued_at(), 1_765_000_001);
+
+    joiner.close().await;
+    root.close().await;
 }

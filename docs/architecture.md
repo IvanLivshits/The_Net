@@ -98,12 +98,15 @@ The certificate of a device:
 
 Two nodes exchange their proofs in the hello of a connection. A node with a proof accepts only the devices of its person.
 
-Pairing (nothing uses the invite yet):
+Pairing (the commands come in 1.6.4):
 
 - `Invite` is the invitation for one new device to join a person. [ADR 0005](adr/0005-pairing.md) decides the exchange. An invite holds the `NodeId` of the machine that issues the certificate and a random secret of 18 bytes for one use.
 - `Invite::generate` makes an invite with a secret from the operating system. `Invite::to_text` writes it as `tni_` followed by 88 characters of base32 in groups of 4: 113 characters, or 92 without the `-`. `Invite::parse` reads the text and ignores case, `-` and ASCII white space.
 - The text ends with a 4-byte checksum, so a mistyped character is caught. The text is a plain secret. `Invite` has no `Display`, and its `Debug` shows only the `NodeId`.
-- Planned: the pairing protocol and the commands `net pair invite` and `net pair join` (1.6.2 to 1.6.4), and a QR code (1.6.5).
+- `node.host_invite(role, issuer)` makes an invite and returns a `Hosting`. The node must have its own device proof. `issuer` makes the proof of the new device from its `NodeId`, the role and the name. The node drops `issuer` when the invite ends.
+- `hosting.invite()` is the invite to show. `hosting.request()` waits for the device that uses it and returns a `PairRequest`: the `NodeId` of the device, the name that it proposes and the 6 digits as a `PairCode`. `approve(name)` lets the device join. `reject()` turns it away, and a dropped request does the same.
+- `node.join(invite, name, on_code)` runs on the new device, which must have no proof. It gives the 6 digits to `on_code` and returns the new `DeviceProof`. The caller stores it.
+- Planned: the commands `net pair invite` and `net pair join` (1.6.4) and a QR code (1.6.5).
 
 ## Discovery
 
@@ -136,6 +139,7 @@ into lines of text:
 - `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
   the route to a peer.
+- `PairRequested`, `Paired`, `PairFailed`: a device asked to join through the invite that this node hosts, got its certificate, or did not get it.
 - `EventsMissed`: the reader was too slow and events were dropped.
 
 Both sides of a connection get the same events in the same order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer` comes next. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
@@ -173,6 +177,27 @@ The access policy follows the proof of the node:
 - A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof" or "the peer is a device of another person".
 - The acceptor sends its proof only after it admits the dialer, so it never shows its `PersonId` or its device name to a peer that it rejects.
 - The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer` from `dial` and emits `NetEvent::RejectedByPeer`.
+
+## Pairing
+
+A new device joins a person on a connection with its own ALPN, `thenet/pair/0`. [ADR 0005](adr/0005-pairing.md) gives the reasons. A node accepts this ALPN only while it hosts an invite. The exchange uses one bidirectional stream, which the new device opens. Each side sends one message and closes its side.
+
+The request of the new device is the version `0x01`, the type `0x01`, the 32 bytes of the proof of the secret, one byte with the length of the name, and the name. The name is UTF-8, has at most 64 bytes and holds no control character. A request has at most 99 bytes.
+
+The answer of the root machine is one of two messages:
+
+- Issued: the version `0x01`, the type `0x02`, then the device proof of the root machine and the new device proof. Each proof comes behind a u16 length in big-endian and has at most 16 KiB.
+- Refused: the version `0x01`, the type `0x03` and one byte with the reason. `0x01`: the machine hosts no invite. `0x02`: the proof of the secret is wrong, and the invite is cancelled. `0x03`: the person rejected the device. `0x04`: the invite ended before the person answered. `0x05`: the request is not well formed. `0x06`: the machine could not issue the certificate.
+
+Nothing follows a message. A message that is not well formed fails the exchange.
+
+- The proof of the secret is `hash("thenet/pair-proof/v1", 0x01 ‖ secret ‖ NodeId of the new device ‖ NodeId of the root machine)`. The root machine compares it in constant time.
+- The 6 digits are the first 8 bytes of `hash("thenet/pair-code/v1", secret ‖ NodeId of the new device ‖ NodeId of the root machine)` as a big-endian integer, modulo 1 000 000. Each side computes them alone.
+- An invite ends when the root machine reads a complete request, with a good proof or a bad one. It also ends after 10 minutes, and when the `Hosting` is dropped. A connection that sends no request or a request that is not well formed does not end it.
+- The root machine checks the proof that `issuer` made before it sends it: the proof verifies and names the new device, the person of the root machine, the role and the name that were asked.
+- The new device checks both proofs: they verify, the proof of the root machine names the TLS peer, the new proof names the new device, and both name one `PersonId`.
+- The root machine waits 5 seconds for the request. It waits for the person until the invite ends. The new device waits 5 seconds to send the request and 10 minutes and 5 seconds for the answer. After the answer, the root machine waits 5 seconds for the new device to close the connection.
+- A refusal by the root machine is `Error::PairRefused` for the new device. Every other failure is `Error::PairFailed`. A device that comes after the invite ended gets no connection, so it gets `Error::PairFailed`.
 
 ## Ping
 

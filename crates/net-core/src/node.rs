@@ -11,17 +11,23 @@ use crate::{
     access::Access,
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
+    device_cert::{DeviceName, DeviceRole},
     device_proof::DeviceProof,
     error::{Error, Result, report},
     event::{Direction, Events, NetEvent},
     hello::{ALPN, Hello, Refusal, answer, greet},
     id::NodeId,
+    invite::Invite,
+    pair::{
+        self, HAS_PROOF, Hosting, LIFETIME, NO_OWN_PROOF, PairCode, Pairing, join,
+        serve as serve_pairing,
+    },
     paths::watch_paths,
     ping::serve,
 };
 
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const EVENT_BUFFER: usize = 256;
 
 /// A running node: it accepts connections from other nodes and can dial them by key.
@@ -35,6 +41,7 @@ pub struct Node {
     announcing: Option<JoinHandle<()>>,
     proof: Option<DeviceProof>,
     hello: Arc<Hello>,
+    pairing: Arc<Pairing>,
 }
 
 impl Node {
@@ -63,8 +70,16 @@ impl Node {
             }
         };
 
+        let pairing = Arc::new(Pairing::new(endpoint.clone()));
+        let accepting = accept(
+            endpoint.clone(),
+            hello.clone(),
+            pairing.clone(),
+            events.clone(),
+        );
+
         Ok(Self {
-            accepting: tokio::spawn(accept(endpoint.clone(), hello.clone(), events.clone())),
+            accepting: tokio::spawn(accepting),
             announcing,
             backlog: Mutex::new(Some(backlog)),
             directory,
@@ -72,6 +87,7 @@ impl Node {
             events,
             proof: config.proof,
             hello,
+            pairing,
         })
     }
 
@@ -133,6 +149,65 @@ impl Node {
         }
     }
 
+    /// Makes an invite for one new device and accepts the device that uses it.
+    ///
+    /// The node must have its own device proof. `role` is the role of the new device.
+    /// `issuer` makes the proof of the new device from its key, the role and the name that
+    /// the person approved. The node checks that proof before it sends it. The invite ends
+    /// after one request with a proof of its secret, after 10 minutes, or when the returned
+    /// value is dropped. The node then drops `issuer`.
+    pub fn host_invite<I>(&self, role: DeviceRole, issuer: I) -> Result<Hosting>
+    where
+        I: Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync + 'static,
+    {
+        self.host(LIFETIME, role, Arc::new(issuer))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_invite_for<I>(
+        &self,
+        lifetime: Duration,
+        role: DeviceRole,
+        issuer: I,
+    ) -> Result<Hosting>
+    where
+        I: Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync + 'static,
+    {
+        self.host(lifetime, role, Arc::new(issuer))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    fn host(
+        &self,
+        lifetime: Duration,
+        role: DeviceRole,
+        issuer: Arc<dyn Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync>,
+    ) -> Result<Hosting> {
+        let own = self.proof.as_ref().ok_or(Error::PairFailed(NO_OWN_PROOF))?;
+        self.pairing.host(lifetime, own, role, issuer)
+    }
+
+    /// Joins the person of the node that made `invite`, and returns the proof of this node.
+    ///
+    /// The node must have no device proof. It proposes `name` and gives the 6 digits to
+    /// `on_code`, for the person to compare. Then it waits for the person to approve on the
+    /// root machine. The proof is checked before it is returned. The caller stores it.
+    pub async fn join(
+        &self,
+        invite: &Invite,
+        name: DeviceName,
+        on_code: impl FnOnce(PairCode),
+    ) -> Result<DeviceProof> {
+        if self.proof.is_some() {
+            return Err(Error::PairFailed(HAS_PROOF));
+        }
+        join(&self.endpoint, invite, name, on_code).await
+    }
+
     /// The events of this node. The first caller also gets everything that happened since `bind`.
     pub fn events(&self) -> Events {
         let backlog = self.backlog.lock().ok().and_then(|mut slot| slot.take());
@@ -148,6 +223,7 @@ impl Node {
         if let Some(announcing) = &self.announcing {
             announcing.abort();
         }
+        self.pairing.clear();
         self.endpoint.close().await;
     }
 
@@ -226,11 +302,17 @@ async fn announce(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
     let _ = events.send(event);
 }
 
-async fn accept(endpoint: Endpoint, hello: Arc<Hello>, events: broadcast::Sender<NetEvent>) {
+async fn accept(
+    endpoint: Endpoint,
+    hello: Arc<Hello>,
+    pairing: Arc<Pairing>,
+    events: broadcast::Sender<NetEvent>,
+) {
     while let Some(incoming) = endpoint.accept().await {
-        let (hello, events) = (hello.clone(), events.clone());
+        let (hello, pairing, events) = (hello.clone(), pairing.clone(), events.clone());
         tokio::spawn(async move {
             match incoming.await {
+                Ok(conn) if conn.alpn() == pair::ALPN => serve_pairing(conn, pairing, events).await,
                 Ok(conn) => welcome(conn, &hello, events).await,
                 Err(error) => {
                     let _ = events.send(NetEvent::ConnectionFailed {

@@ -273,6 +273,14 @@ pub enum Error {
     #[error("the bytes are not a device certificate: {0}")]
     InvalidDeviceCert(&'static str),
 
+    /// The root machine refused to let this device join the person.
+    #[error("the root machine refused: {0}")]
+    PairRefused(&'static str),
+
+    /// Pairing failed for a reason other than a refusal by the root machine.
+    #[error("pairing failed: {0}")]
+    PairFailed(&'static str),
+
     /// The text is not an invite.
     #[error("the text is not an invite")]
     InvalidInvite,
