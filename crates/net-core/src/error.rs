@@ -273,6 +273,54 @@ pub enum Error {
     #[error("the bytes are not a device certificate: {0}")]
     InvalidDeviceCert(&'static str),
 
+    /// The bytes are not a revocation list.
+    #[error("the bytes are not a revocation list: {0}")]
+    InvalidRevocationList(&'static str),
+
+    /// The revocation list names another person than the inception record.
+    #[error("the revocation list belongs to {found}, not to {expected}")]
+    RevocationPersonMismatch {
+        /// The person of the inception record.
+        expected: PersonId,
+        /// The person that the list names.
+        found: PersonId,
+    },
+
+    /// The file holds something other than a valid revocation list of the person.
+    #[error("{} is not a valid revocation list", .path.display())]
+    InvalidRevocationFile {
+        /// The file of the list.
+        path: PathBuf,
+        /// What is wrong with the file.
+        source: Source,
+    },
+
+    /// The device is already revoked. Nothing was written.
+    #[error("the device {} is already revoked", .node.short())]
+    AlreadyRevoked {
+        /// The device.
+        node: NodeId,
+    },
+
+    /// The device is the machine that holds the root keys. It cannot revoke itself.
+    #[error("the machine that holds the root keys cannot revoke itself")]
+    CannotRevokeSelf,
+
+    /// The revocation list already holds as many devices as it can.
+    #[error("the revocation list is full")]
+    RevocationListFull,
+
+    /// A temporary file is in the way: another revocation runs now, or an earlier one was
+    /// interrupted. If none runs, remove the file.
+    #[error(
+        "{} exists: another revocation runs now, or an earlier one was interrupted",
+        .path.display()
+    )]
+    RevocationBusy {
+        /// The temporary file.
+        path: PathBuf,
+    },
+
     /// The root machine refused to let this device join the person.
     #[error("the root machine refused: {0}")]
     PairRefused(PairFailure),

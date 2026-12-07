@@ -10,10 +10,11 @@ use crate::{
     device_cert::{DeviceCert, DeviceName, DeviceRole},
     device_proof::DeviceProof,
     error::{Error, Result},
-    fs::{create_private_dir, read_secret, write_new},
+    fs::{Replacing, begin_replace, create_private_dir, read_limited, read_secret, write_new},
     id::NodeId,
     passphrase::Passphrase,
     person::{InceptionRecord, PersonId},
+    revocation::{MAX_BYTES, MAX_NODES, RevocationList},
     root::{RootKey, RootPublicKey},
     sealed::{self, Policy},
 };
@@ -21,6 +22,7 @@ use crate::{
 const CURRENT: &str = "current.key";
 const NEXT: &str = "next.key";
 const RECORD: &str = "inception.record";
+const REVOKED: &str = "revoked.list";
 
 /// The directory that holds the identity of a person: the current root key, the next root key
 /// and the inception record. The keys are encrypted with a passphrase.
@@ -181,6 +183,74 @@ impl RootStore {
         Ok(proof)
     }
 
+    /// The list of the devices that the person revoked, or `None` if no device is revoked.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. The list is verified with
+    /// the inception record. A file that is damaged or does not verify is an error.
+    pub fn revocation_list(&self) -> Result<Option<RevocationList>> {
+        self.status()?;
+        self.read_list(&self.load_record()?)
+    }
+
+    /// Revokes the device `node` and returns the new list.
+    ///
+    /// The new list holds the devices of the stored list and `node`, and its version is one
+    /// higher. The current root key signs it. The new list replaces the stored one in one
+    /// step, so a crash leaves the old list or the new one. `own` is the device that holds
+    /// this store: it cannot revoke itself. A device that is already revoked is an error.
+    /// On an error nothing is written.
+    pub fn revoke(
+        &self,
+        node: NodeId,
+        own: NodeId,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<RevocationList> {
+        if node == own {
+            return Err(Error::CannotRevokeSelf);
+        }
+        self.status()?;
+        let record = self.load_record()?;
+
+        let path = self.dir.join(REVOKED);
+        let mut replacing = begin_replace(&path).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists => Error::RevocationBusy {
+                path: Replacing::tmp(&path),
+            },
+            _ => Error::WriteFile {
+                path: path.clone(),
+                source,
+            },
+        })?;
+
+        let stored = self.read_list(&record)?;
+        let (version, mut nodes) = match &stored {
+            Some(list) => (list.version(), list.nodes().to_vec()),
+            None => (0, Vec::new()),
+        };
+        if stored.as_ref().is_some_and(|list| list.contains(&node)) {
+            return Err(Error::AlreadyRevoked { node });
+        }
+        if nodes.len() >= MAX_NODES {
+            return Err(Error::RevocationListFull);
+        }
+        nodes.push(node);
+        let version = version.checked_add(1).ok_or(Error::RevocationListFull)?;
+
+        let root = self.load_checked(RootSlot::Current, passphrase, &record)?;
+        let list = RevocationList::sign(&root, &record, version, nodes)?;
+        if !replaces(&list, stored.as_ref()) {
+            return Err(Error::InvalidRevocationList(
+                "the new list is not newer than the stored one",
+            ));
+        }
+
+        let written = replacing
+            .write(&list.to_canonical_bytes())
+            .and_then(|()| replacing.commit());
+        written.map_err(|source| Error::WriteFile { path, source })?;
+        Ok(list)
+    }
+
     /// Stores the current root key, encrypted with `passphrase`. It never replaces a key that
     /// is already stored.
     pub fn save_current(&self, key: &RootKey, passphrase: &Passphrase) -> Result<()> {
@@ -218,6 +288,31 @@ impl RootStore {
             |path| Error::RecordMissing { path },
             |path, source| Error::InvalidRecord { path, source },
         )
+    }
+
+    fn read_list(&self, record: &InceptionRecord) -> Result<Option<RevocationList>> {
+        let path = self.dir.join(REVOKED);
+        let bytes = match read_limited(&path, MAX_BYTES) {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                return match source.kind() {
+                    io::ErrorKind::NotFound => Ok(None),
+                    io::ErrorKind::InvalidData => Err(Error::InvalidRevocationFile {
+                        path,
+                        source: Box::new(source),
+                    }),
+                    _ => Err(Error::ReadFile { path, source }),
+                };
+            }
+        };
+
+        RevocationList::from_canonical_bytes(&bytes)
+            .and_then(|list| list.verify(record).map(|()| list))
+            .map(Some)
+            .map_err(|source| Error::InvalidRevocationFile {
+                path,
+                source: Box::new(source),
+            })
     }
 
     fn create(
@@ -398,6 +493,10 @@ impl RootStatus {
 
 type Source = Box<dyn std::error::Error + Send + Sync>;
 
+fn replaces(new: &RevocationList, stored: Option<&RevocationList>) -> bool {
+    stored.is_none_or(|stored| new.is_newer_than(stored))
+}
+
 fn is_encrypted(bytes: &[u8]) -> bool {
     bytes.first() == Some(&sealed::FORMAT)
 }
@@ -413,7 +512,7 @@ fn exists(path: &Path) -> Result<bool> {
 mod tests {
     use std::fs::{read, read_dir, write};
 
-    use super::RootStore;
+    use super::{RootStore, replaces};
     use crate::{
         backup::RootSlot,
         device_cert::{DeviceActions, DeviceRole},
@@ -423,6 +522,7 @@ mod tests {
         id::NodeId,
         passphrase::Passphrase,
         person::{InceptionRecord, PersonId},
+        revocation::{RevocationList, testing::node as device},
         root::{RootAlgorithm, RootKey},
     };
 
@@ -2057,5 +2157,238 @@ mod tests {
         assert!(text.contains("root"), "{text}");
         assert!(!text.contains(&hex(&[1; 32])), "{text}");
         assert!(!text.contains("[1, 1, 1"), "{text}");
+    }
+
+    fn revoked_file(store: &RootStore) -> std::path::PathBuf {
+        store.dir.join("revoked.list")
+    }
+
+    fn own() -> NodeId {
+        device(9)
+    }
+
+    #[test]
+    fn two_revoked_devices_give_the_versions_1_and_2_and_a_list_with_both() {
+        let dir = TempDir::new("revoke-two");
+        let store = store(&dir);
+        known(&store);
+        assert_eq!(store.revocation_list().unwrap(), None);
+
+        let first = store.revoke(device(4), own(), Some(&pass())).unwrap();
+        let second = store.revoke(device(5), own(), Some(&pass())).unwrap();
+
+        assert_eq!(first.version(), 1);
+        assert_eq!(first.nodes(), [device(4)]);
+        assert_eq!(second.version(), 2);
+        assert!(second.contains(&device(4)) && second.contains(&device(5)));
+        assert_eq!(second.nodes().len(), 2);
+        assert!(second.is_newer_than(&first));
+        second.verify(&record()).unwrap();
+        assert_eq!(store.revocation_list().unwrap(), Some(second.clone()));
+        assert_eq!(
+            read(revoked_file(&store)).unwrap(),
+            second.to_canonical_bytes()
+        );
+        assert_eq!(
+            names(&store),
+            [
+                "current.key",
+                "inception.record",
+                "next.key",
+                "revoked.list"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wrong_or_missing_passphrase_revokes_nothing() {
+        let dir = TempDir::new("revoke-wrong");
+        let store = store(&dir);
+        known(&store);
+        let wrong = Passphrase::new("another horse battery".to_string());
+
+        let error = store.revoke(device(4), own(), Some(&wrong)).unwrap_err();
+        let missing = store.revoke(device(4), own(), None).unwrap_err();
+
+        assert!(matches!(error, Error::WrongPassphrase), "{error}");
+        assert!(matches!(missing, Error::PassphraseRequired), "{missing}");
+        assert_eq!(
+            names(&store),
+            ["current.key", "inception.record", "next.key"]
+        );
+
+        let first = store.revoke(device(4), own(), Some(&pass())).unwrap();
+        let before = read(revoked_file(&store)).unwrap();
+        let error = store.revoke(device(5), own(), Some(&wrong)).unwrap_err();
+
+        assert!(matches!(error, Error::WrongPassphrase), "{error}");
+        assert_eq!(read(revoked_file(&store)).unwrap(), before);
+        assert_eq!(store.revocation_list().unwrap(), Some(first));
+        assert_eq!(
+            names(&store),
+            [
+                "current.key",
+                "inception.record",
+                "next.key",
+                "revoked.list"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_device_is_not_revoked_twice() {
+        let dir = TempDir::new("revoke-twice");
+        let store = store(&dir);
+        known(&store);
+        store.revoke(device(4), own(), Some(&pass())).unwrap();
+        let before = read(revoked_file(&store)).unwrap();
+
+        let error = store
+            .revoke(
+                device(4),
+                own(),
+                Some(&Passphrase::new("not read".to_string())),
+            )
+            .unwrap_err();
+
+        assert!(
+            matches!(error, Error::AlreadyRevoked { node: found } if found == device(4)),
+            "{error}"
+        );
+        assert_eq!(read(revoked_file(&store)).unwrap(), before);
+        assert_eq!(
+            names(&store),
+            [
+                "current.key",
+                "inception.record",
+                "next.key",
+                "revoked.list"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_machine_of_the_store_does_not_revoke_itself() {
+        let dir = TempDir::new("revoke-self");
+        let store = store(&dir);
+        known(&store);
+
+        let error = store.revoke(own(), own(), Some(&pass())).unwrap_err();
+
+        assert!(matches!(error, Error::CannotRevokeSelf), "{error}");
+        assert_eq!(
+            names(&store),
+            ["current.key", "inception.record", "next.key"]
+        );
+        assert_eq!(store.revocation_list().unwrap(), None);
+    }
+
+    #[test]
+    fn a_store_without_an_identity_revokes_nothing_and_has_no_list() {
+        let dir = TempDir::new("revoke-no-root");
+        let store = store(&dir);
+
+        let revoked = store.revoke(device(4), own(), Some(&pass())).unwrap_err();
+        let listed = store.revocation_list().unwrap_err();
+
+        assert!(matches!(revoked, Error::NoRoot { .. }), "{revoked}");
+        assert!(matches!(listed, Error::NoRoot { .. }), "{listed}");
+        assert!(!store.dir.exists());
+    }
+
+    #[test]
+    fn a_temporary_file_in_the_way_stops_the_revocation() {
+        let dir = TempDir::new("revoke-busy");
+        let store = store(&dir);
+        known(&store);
+        store.revoke(device(4), own(), Some(&pass())).unwrap();
+        let before = read(revoked_file(&store)).unwrap();
+        let tmp = store.dir.join("revoked.list.tmp");
+        write(&tmp, b"left by a crash").unwrap();
+
+        let error = store.revoke(device(5), own(), Some(&pass())).unwrap_err();
+
+        assert!(
+            matches!(&error, Error::RevocationBusy { path } if *path == tmp),
+            "{error}"
+        );
+        assert_eq!(read(revoked_file(&store)).unwrap(), before);
+        assert_eq!(read(&tmp).unwrap(), b"left by a crash");
+
+        std::fs::remove_file(&tmp).unwrap();
+        let second = store.revoke(device(5), own(), Some(&pass())).unwrap();
+        assert_eq!(second.version(), 2);
+    }
+
+    #[test]
+    fn a_damaged_list_is_an_error_and_is_not_replaced() {
+        let dir = TempDir::new("revoke-damaged");
+        let store = store(&dir);
+        known(&store);
+        let list = store.revoke(device(4), own(), Some(&pass())).unwrap();
+        let good = list.to_canonical_bytes();
+        let mut flipped = good.clone();
+        *flipped.last_mut().unwrap() ^= 0x01;
+        let foreign = {
+            let root = RootKey::from_seed([7; 32]);
+            let next = RootKey::from_seed([8; 32]);
+            let record = InceptionRecord::new(&root.public(), &next.public());
+            RevocationList::sign(&root, &record, 5, vec![device(4)])
+                .unwrap()
+                .to_canonical_bytes()
+        };
+        let huge = vec![0u8; 64 * 1024];
+
+        for bytes in [&flipped[..], &good[..40], &foreign, &huge, b""] {
+            write(revoked_file(&store), bytes).unwrap();
+
+            let listed = store.revocation_list().unwrap_err();
+            let revoked = store.revoke(device(5), own(), Some(&pass())).unwrap_err();
+
+            for error in [listed, revoked] {
+                assert!(
+                    matches!(&error, Error::InvalidRevocationFile { path, .. }
+                        if *path == revoked_file(&store)),
+                    "{error}"
+                );
+            }
+            assert_eq!(read(revoked_file(&store)).unwrap(), bytes);
+            assert_eq!(
+                names(&store),
+                [
+                    "current.key",
+                    "inception.record",
+                    "next.key",
+                    "revoked.list"
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_list_replaces_only_an_older_list_of_the_same_person() {
+        let root = RootKey::from_seed([1; 32]);
+        let sign =
+            |version| RevocationList::sign(&root, &record(), version, vec![device(4)]).unwrap();
+
+        assert!(replaces(&sign(1), None));
+        assert!(replaces(&sign(2), Some(&sign(1))));
+        assert!(!replaces(&sign(2), Some(&sign(2))));
+        assert!(!replaces(&sign(1), Some(&sign(2))));
+    }
+
+    #[test]
+    fn a_plain_store_of_an_older_version_revokes_without_a_passphrase() {
+        let dir = TempDir::new("revoke-plain");
+        let store = store(&dir);
+        let (current, next) = (RootKey::from_seed([1; 32]), RootKey::from_seed([2; 32]));
+        plain(&store, "current.key", &current);
+        plain(&store, "next.key", &next);
+        store.save_record(&record()).unwrap();
+
+        let list = store.revoke(device(4), own(), None).unwrap();
+
+        assert_eq!(list.version(), 1);
+        list.verify(&record()).unwrap();
     }
 }

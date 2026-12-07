@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
-    fs::{DirBuilder, File, OpenOptions, hard_link, remove_file},
+    fs::{DirBuilder, File, OpenOptions, hard_link, remove_file, rename},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -28,6 +28,50 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .and_then(|()| hard_link(&tmp, path));
     let _ = remove_file(&tmp);
     result.and_then(|()| sync_dir(path))
+}
+
+pub(crate) struct Replacing {
+    path: PathBuf,
+    tmp: PathBuf,
+    file: File,
+    done: bool,
+}
+
+pub(crate) fn begin_replace(path: &Path) -> io::Result<Replacing> {
+    let tmp = tmp_path(path);
+    let file = private_file(&tmp)?;
+    Ok(Replacing {
+        path: path.to_path_buf(),
+        tmp,
+        file,
+        done: false,
+    })
+}
+
+impl Replacing {
+    pub(crate) fn tmp(path: &Path) -> PathBuf {
+        tmp_path(path)
+    }
+
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.file.write_all(bytes)?;
+        self.file.flush()?;
+        self.file.sync_all()
+    }
+
+    pub(crate) fn commit(mut self) -> io::Result<()> {
+        rename(&self.tmp, &self.path)?;
+        self.done = true;
+        sync_dir(&self.path)
+    }
+}
+
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = remove_file(&self.tmp);
+        }
+    }
 }
 
 pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
@@ -153,8 +197,8 @@ mod tests {
     };
 
     use super::{
-        create, create_private_dir, read_limited, read_secret, testing::TempDir, tmp_path,
-        write_new, write_private,
+        Replacing, begin_replace, create, create_private_dir, read_limited, read_secret,
+        testing::TempDir, tmp_path, write_new, write_private,
     };
 
     fn names(dir: &Path) -> Vec<String> {
@@ -399,5 +443,82 @@ mod tests {
         let error = read_secret(&large).unwrap_err();
 
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_replaced_file_holds_the_new_bytes_and_no_temporary_file_is_left() {
+        let dir = TempDir::new("replace");
+        let path = dir.file("revoked.list");
+        write_private(&path, b"old").unwrap();
+
+        let mut replacing = begin_replace(&path).unwrap();
+        replacing.write(b"the new list").unwrap();
+        assert_eq!(read(&path).unwrap(), b"old");
+        replacing.commit().unwrap();
+
+        assert_eq!(read(&path).unwrap(), b"the new list");
+        assert_eq!(names(&dir.file("")), ["revoked.list"]);
+    }
+
+    #[test]
+    fn a_file_that_does_not_exist_yet_is_created_by_the_replacement() {
+        let dir = TempDir::new("replace-new");
+        let path = dir.file("revoked.list");
+
+        let mut replacing = begin_replace(&path).unwrap();
+        replacing.write(b"first").unwrap();
+        replacing.commit().unwrap();
+
+        assert_eq!(read(&path).unwrap(), b"first");
+        assert_eq!(names(&dir.file("")), ["revoked.list"]);
+    }
+
+    #[test]
+    fn a_crash_before_the_rename_leaves_the_old_file_and_blocks_the_next_replacement() {
+        let dir = TempDir::new("replace-crash");
+        let path = dir.file("revoked.list");
+        write_private(&path, b"old").unwrap();
+
+        let mut replacing = begin_replace(&path).unwrap();
+        replacing.write(b"half of the new list").unwrap();
+        std::mem::forget(replacing);
+
+        assert_eq!(read(&path).unwrap(), b"old");
+        assert_eq!(names(&dir.file("")), ["revoked.list", "revoked.list.tmp"]);
+        assert_eq!(Replacing::tmp(&path), dir.file("revoked.list.tmp"));
+        let error = begin_replace(&path).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(read(&path).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_replacement_that_is_given_up_removes_its_temporary_file() {
+        let dir = TempDir::new("replace-drop");
+        let path = dir.file("revoked.list");
+        write_private(&path, b"old").unwrap();
+
+        let mut replacing = begin_replace(&path).unwrap();
+        replacing.write(b"not wanted").unwrap();
+        drop(replacing);
+
+        assert_eq!(read(&path).unwrap(), b"old");
+        assert_eq!(names(&dir.file("")), ["revoked.list"]);
+        begin_replace(&path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("replace-mode");
+        let path = dir.file("revoked.list");
+
+        let mut replacing = begin_replace(&path).unwrap();
+        replacing.write(b"list").unwrap();
+        replacing.commit().unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 }

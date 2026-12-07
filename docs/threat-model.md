@@ -42,7 +42,9 @@ Network:
 - A dialer shows its proof (`PersonId` and device name) to the node it dials, also when that node then rejects it.
 - A node with a proof that rejects a peer shows that it has a proof. It does not show whose proof it is.
 - While a node hosts an invite, any node that knows its `NodeId` can cancel the invite with one wrong request. The person then makes a new invite.
-- A person who approves a wrong device by mistake cannot take the certificate back. Planned: revocation (1.7.x).
+- A person who approves a wrong device by mistake cannot take the certificate back yet. The root machine can sign a revocation list ([ADR 0006](adr/0006-revocation-list.md)), but nodes do not check it yet (1.7.2), and no command makes it (1.7.3).
+- A device that has not received the newest revocation list still accepts a revoked device. Planned: the devices of a person pass the list on (1.7.3).
+- The file `root/revoked.list` is public and signed. An attacker who can write to the root directory can damage it or put an older list back. A damaged list is an error and is never read as "no device is revoked". An older list is not detected on the root machine itself.
 - The relays and the n0 lookup servers see which `NodeId` connects to which, when, and from which IP address. They do not see the content. A node that has a direct connection to you sees your IP address.
 
 Cryptography:
