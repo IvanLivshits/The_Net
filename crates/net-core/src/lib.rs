@@ -42,7 +42,7 @@ pub use device_proof::DeviceProof;
 pub use error::Error;
 pub use event::{ConnectionFailure, Direction, Events, NetEvent, Route};
 pub use id::NodeId;
-pub use identity::Identity;
+pub use identity::{DeviceReset, Identity};
 pub use invite::Invite;
 pub use issued::IssuedDevice;
 pub use node::Node;

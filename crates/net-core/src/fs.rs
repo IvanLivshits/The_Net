@@ -30,6 +30,34 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result.and_then(|()| sync_dir(path))
 }
 
+pub(crate) fn stage(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let tmp = tmp_path(path);
+    remove_if_present(&tmp)?;
+    match write_synced(&tmp, bytes) {
+        Ok(()) => Ok(tmp),
+        Err(error) => {
+            let _ = remove_file(&tmp);
+            Err(error)
+        }
+    }
+}
+
+pub(crate) fn promote(tmp: &Path, path: &Path) -> io::Result<()> {
+    rename(tmp, path)?;
+    sync_dir(path)
+}
+
+pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
+    match remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    sync_dir(path)
+}
+
 pub(crate) struct Replacing {
     path: PathBuf,
     tmp: PathBuf,

@@ -258,6 +258,13 @@ pub fn revoked_notice(name: &str, list: &RevocationList) -> String {
     format!("{name} is revoked (list version {})", list.version())
 }
 
+pub fn seeded_notice(list: &RevocationList) -> String {
+    format!(
+        "The revocation list (version {}) is stored next to the node key.",
+        list.version()
+    )
+}
+
 pub fn list_stored(path: &Path) -> String {
     format!("The list is stored in {}.\n{RUNNING_NODE}", path.display())
 }
@@ -276,6 +283,27 @@ pub fn list_not_stored(source: &Path, target: &Path, error: &Error) -> String {
         target.display(),
         source.display()
     )
+}
+
+#[cfg(test)]
+mod seeded {
+    use net_core::Identity;
+
+    use super::seeded_notice;
+    use crate::testing::{TempDir, plain_store};
+
+    #[test]
+    fn the_notice_of_a_stored_list_names_its_version() {
+        let dir = TempDir::new("seeded-notice");
+        let store = plain_store(&dir);
+        let (gone, own) = (Identity::generate().id(), Identity::generate().id());
+        let list = store.revoke(gone, own, None).unwrap();
+
+        assert_eq!(
+            seeded_notice(&list),
+            "The revocation list (version 1) is stored next to the node key."
+        );
+    }
 }
 
 #[cfg(test)]

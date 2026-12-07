@@ -167,6 +167,17 @@ pub enum DeviceCmd {
     },
     #[command(about = "Show the proof that is stored on this device")]
     Show,
+    #[command(
+        about = "Forget the proof, the revocation list and the key of this device, and make a new key",
+        long_about = "Forget the proof, the revocation list and the key of this device, and make a new key.\n\n\
+                      The directory of the root keys is not touched. Stop the nodes that run on this device first: \
+                      a running node keeps the old key.\n\
+                      A removed file is not wiped: the old key can stay readable on the disk until it is overwritten."
+    )]
+    Reset {
+        #[arg(long, help = "Do not ask for the confirmation")]
+        yes: bool,
+    },
     #[command(about = "Revoke a device of the person, on the machine that holds the root keys")]
     Revoke {
         #[arg(

@@ -143,6 +143,16 @@ net device revoke phone
 
 The command asks for the passphrase and prints `phone is revoked (list version 1)`. If two devices have the name, the command lists their keys and you give the key. A device that is not in the list of `net devices` is revoked by its full key. A revoked device never gets a proof again, from `net device issue` or from an invite: it needs a new node key. The machine that holds the root keys cannot revoke itself.
 
+Reset a device before you give it to someone else, or to pair it again. Stop the nodes that run on the device first.
+
+```
+net device reset
+```
+
+The command asks you to type `reset`. Then the device forgets its proof and its revocation list, and it gets a new node key. The command prints the old key and the new key. It does not touch the root keys: on the machine that holds them, the person stays. `--yes` skips the question, for scripts. Without a terminal and without `--yes` the command changes nothing.
+
+The certificate of the device names the old key, so revoke the old key: `net device revoke <old key>` on the machine that holds the root keys. If the reset runs on that machine, it offers to revoke the old key at once. The machine has no proof after the reset: the next `net pair invite` issues a new one and stores the revocation list next to the new key. A removed file is not wiped: the old key can stay readable on the disk until the disk overwrites it.
+
 Add a device to your person with an invite. This is the short way: it replaces `net id`, `net device issue` and `net device install`.
 
 On the machine that holds the root keys:

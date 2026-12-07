@@ -1398,6 +1398,168 @@ fn device_revoke_refuses_with_plain_texts_and_asks_no_passphrase_first() {
     assert_eq!(machine.own_list().unwrap().version(), 1);
 }
 
+fn reset(key_file: &Path, root_dir: &Path, args: &[&str], input: Stdio) -> Output {
+    net_env(key_file, root_dir)
+        .args([&["device", "reset"], args].concat())
+        .stdin(input)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn device_reset_forgets_the_proof_and_the_list_and_prints_both_keys() {
+    let machine = root_machine("reset");
+    machine.issue("laptop", &[]);
+    let revoke = machine.run(&["device", "revoke", "laptop"]);
+    assert!(revoke.status.success(), "{}", stderr(&revoke));
+    let key = machine.dir.file("node.key");
+    assert!(machine.dir.file("node.proof").exists() && machine.dir.file("node.revoked").exists());
+    let root_before = files(&machine.dir.file("root"));
+    let secret_before = std::fs::read(&key).unwrap();
+
+    let output = reset(&key, &machine.dir.file("root"), &["--yes"], Stdio::null());
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let new = node_id(&key);
+    assert_ne!(new, machine.own);
+    assert_eq!(
+        stdout(&output),
+        format!("old key : {}\nnew key : {new}\n", machine.own)
+    );
+    let err = stderr(&output);
+    assert!(
+        err.contains("This device no longer belongs to tnp_"),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!(
+            "this machine holds your root keys. Revoke the old key here:\n  net device revoke {}",
+            machine.own
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("Revoke the old key now?"), "{err}");
+    assert!(!err.contains("continue"), "{err}");
+    assert!(!machine.dir.file("node.proof").exists());
+    assert!(!machine.dir.file("node.revoked").exists());
+    assert!(!machine.dir.file("node.key.tmp").exists());
+    assert_eq!(files(&machine.dir.file("root")), root_before);
+    let secret = std::fs::read(&key).unwrap();
+    assert_eq!(secret.len(), 32);
+    assert_ne!(secret, secret_before);
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+    for text in [stdout(&output), err] {
+        assert!(!text.contains(&hex(&secret)) && !text.contains(&hex(&secret_before)));
+    }
+
+    let show = device(&key, &["show"]);
+    assert!(
+        stderr(&show).contains("no device proof installed"),
+        "{}",
+        stderr(&show)
+    );
+    let revoke = machine.run(&["device", "revoke", &machine.own]);
+    assert!(revoke.status.success(), "{}", stderr(&revoke));
+    assert!(!machine.dir.file("node.revoked").exists());
+}
+
+#[test]
+fn device_reset_of_a_device_without_a_proof_gives_only_a_new_key() {
+    let dir = TempDir::new("reset-plain");
+    let key = dir.file("node.key");
+    let old = node_id(&key);
+
+    let output = reset(&key, &dir.file("root"), &["--yes"], Stdio::null());
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let new = node_id(&key);
+    assert_ne!(new, old);
+    assert_eq!(
+        stdout(&output),
+        format!("old key : {old}\nnew key : {new}\n")
+    );
+    assert_eq!(stderr(&output), "This device had no proof.\n");
+    let names: Vec<String> = files(&dir.file(""))
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(names, ["node.key"]);
+}
+
+#[test]
+fn device_reset_without_a_terminal_and_without_yes_changes_nothing() {
+    let machine = root_machine("reset-no-terminal");
+    let key = machine.dir.file("node.key");
+    let state = || {
+        (
+            files(&machine.dir.file("root")),
+            std::fs::read(&key).unwrap(),
+            std::fs::read(machine.dir.file("node.proof")).unwrap(),
+            machine.dir.file("node.key.tmp").exists(),
+        )
+    };
+    let before = state();
+
+    for input in [Stdio::null(), Stdio::piped()] {
+        let output = reset(&key, &machine.dir.file("root"), &[], input);
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        let err = stderr(&output);
+        assert!(err.contains("standard input is not a terminal"), "{err}");
+        assert!(err.contains("Use `--yes`"), "{err}");
+        assert!(!err.contains("Type \"reset\""), "{err}");
+        assert_eq!(state(), before);
+        assert_eq!(node_id(&key), machine.own);
+    }
+}
+
+#[test]
+fn device_reset_without_a_key_file_creates_nothing() {
+    let dir = TempDir::new("reset-no-key");
+    let key = dir.file("node.key");
+
+    let output = reset(&key, &dir.file("root"), &["--yes"], Stdio::null());
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output).contains("this device has no node key, so there is nothing to reset"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!key.exists());
+}
+
+#[test]
+fn device_reset_help_warns_about_running_nodes_and_the_disk() {
+    let dir = TempDir::new("reset-help");
+    let key = dir.file("node.key");
+
+    let help = stdout(
+        &net(&key)
+            .args(["device", "reset", "--help"])
+            .output()
+            .unwrap(),
+    );
+    let device = stdout(&net(&key).args(["device", "--help"]).output().unwrap());
+
+    for text in [
+        "Forget the proof, the revocation list and the key of this device, and make a new key",
+        "The directory of the root keys is not touched",
+        "Stop the nodes that run on this device first",
+        "the old key can stay readable on the disk until it is overwritten",
+        "Do not ask for the confirmation",
+    ] {
+        assert!(help.contains(text), "missing `{text}` in:\n{help}");
+    }
+    assert!(
+        device.contains("Forget the proof, the revocation list and the key of this device"),
+        "{device}"
+    );
+    assert!(!key.exists());
+}
+
 #[test]
 fn device_revoke_on_a_machine_without_a_proof_keeps_the_list_in_the_root_directory() {
     let dir = TempDir::new("revoke-no-proof");

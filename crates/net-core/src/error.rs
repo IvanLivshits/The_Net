@@ -34,6 +34,13 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// No node key is stored in this file, so there is nothing to reset.
+    #[error("{} does not exist", .path.display())]
+    KeyMissing {
+        /// The key file.
+        path: PathBuf,
+    },
+
     /// A file or a directory could not be written.
     #[error("writing {}", .path.display())]
     WriteFile {

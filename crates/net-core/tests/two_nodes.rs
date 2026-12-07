@@ -166,6 +166,113 @@ async fn nodes_of_different_directories_do_not_find_each_other() {
 }
 
 #[tokio::test]
+async fn a_device_that_was_reset_joins_again_with_its_new_key() {
+    let dir = std::env::temp_dir().join(format!("the-net-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("device")).unwrap();
+    let (key, stored, listed) = (
+        dir.join("device/node.key"),
+        dir.join("device/node.proof"),
+        dir.join("device/node.revoked"),
+    );
+    let store = RootStore::new(&dir.join("root"));
+    let passphrase = Passphrase::new("correct horse battery".to_string());
+    store.init(&passphrase).unwrap();
+
+    let directory = LocalDirectory::new();
+    let identity = Identity::generate();
+    let own = store
+        .issue_device(
+            identity.id(),
+            DeviceRole::Full,
+            "desktop".parse().unwrap(),
+            1_765_000_000,
+            Some(&passphrase),
+        )
+        .unwrap();
+    let root = Node::bind(NodeConfig {
+        identity,
+        discovery: Discovery::Local(directory.clone()),
+        port: None,
+        proof: Some(own),
+        revocation: None,
+        revocation_file: None,
+    })
+    .await
+    .unwrap();
+    let pair = async |name: &str| {
+        let device = Node::bind(NodeConfig {
+            identity: Identity::load_or_create(&key).unwrap(),
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+            proof: None,
+            revocation: None,
+            revocation_file: None,
+        })
+        .await
+        .unwrap();
+        let (issuing, checking) = (
+            RootStore::new(&dir.join("root")),
+            RootStore::new(&dir.join("root")),
+        );
+        let secret = Passphrase::new("correct horse battery".to_string());
+        let mut hosting = root
+            .host_invite(
+                DeviceRole::Full,
+                move |node| match checking.revocation_list()? {
+                    Some(list) if list.contains(&node) => {
+                        Err(net_core::Error::DeviceIsRevoked { node })
+                    }
+                    _ => Ok(()),
+                },
+                move |node, role, name| {
+                    issuing.issue_device(node, role, name, 1_765_000_001, Some(&secret))
+                },
+            )
+            .unwrap();
+        let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+        let joining = device.join(&invite, name.parse().unwrap(), |_| {});
+        let approving = async {
+            if let Ok(request) = hosting.request().await {
+                let name = request.name().clone();
+                request.approve(name);
+            }
+        };
+        let (proof, ()) = tokio::join!(joining, approving);
+        let id = device.id();
+        device.close().await;
+        (id, proof)
+    };
+
+    let (first, proof) = pair("tablet").await;
+    proof.unwrap().install(&stored, &first).unwrap();
+    std::fs::write(&listed, b"a list").unwrap();
+
+    let reset = Identity::reset(&key, &stored, &listed).unwrap();
+    store.revoke(first, root.id(), Some(&passphrase)).unwrap();
+    let (second, proof) = pair("tablet again").await;
+    let proof = proof.unwrap();
+
+    assert_eq!(reset.old_node(), Some(first));
+    assert_eq!(reset.new_node(), second);
+    assert!(!stored.exists() && !listed.exists());
+    proof.verify().unwrap();
+    assert_eq!(proof.cert().node(), second);
+    proof.install(&stored, &second).unwrap();
+    let names: Vec<String> = store
+        .devices()
+        .unwrap()
+        .iter()
+        .map(|device| device.name().to_string())
+        .collect();
+    assert_eq!(names, ["desktop", "tablet", "tablet again"]);
+    assert!(store.revocation_list().unwrap().unwrap().contains(&first));
+
+    root.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
     let dir = std::env::temp_dir().join(format!("the-net-pairing-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

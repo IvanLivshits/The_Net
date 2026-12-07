@@ -21,6 +21,9 @@ This page says what The Net protects today, what it does not protect, and what w
 Keys on the device:
 
 - The passphrase is the only protection of the root key files. Someone who copies `~/.thenet/root` can guess passphrases offline. Argon2id with 64 MiB makes each guess slow, but it does not save a weak passphrase.
+- Someone who has the device in their hands can reset it with `net device reset`. This is intended: the device then has a new key and no proof, and the certificate and the grants of the old key do not match it. The reset does not touch the root keys.
+- `net device reset` removes the old node key, but it cannot wipe it. The old key can stay readable on the disk until the disk overwrites it. Someone who reads it there can act as the old device until the person revokes the old `NodeId`. So revoke the old key after a reset: the command prints the line to run.
+- A node that runs during a reset keeps the old key until it stops.
 - A root directory from an older version stays plain until you import its keys into a new directory. `net root show` prints `encrypted: no` for it.
 - `net root show` needs no passphrase. It reads the public key that an encrypted file names, and nothing protects that name until the key is decrypted. So `show` finds files that were mixed up, not files that were forged.
 - The code uses the passphrase byte for byte, without Unicode normalization. Letters with diacritics, including й and ё, can arrive in two forms, so the same passphrase can fail on another system.
