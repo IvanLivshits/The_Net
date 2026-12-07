@@ -1,12 +1,18 @@
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 use iroh::endpoint::{
     Connection, ConnectionError, ReadExactError, ReadToEndError, RecvStream, SendStream,
 };
 
 use crate::{
-    access::admit, device_proof::DeviceProof, id::NodeId, peer::Peer, person::PersonId,
+    access::admit,
+    device_proof::DeviceProof,
+    event::Direction,
+    id::NodeId,
+    peer::Peer,
+    person::PersonId,
     ping::PEER_TIMEOUT,
+    registry::{Entry, REVOKED, Registry},
 };
 
 pub(crate) const ALPN: &[u8] = b"thenet/0";
@@ -35,24 +41,31 @@ type Outcome<T> = Result<T, &'static str>;
 pub(crate) struct Hello {
     frame: Vec<u8>,
     person: Option<PersonId>,
+    registry: Arc<Registry>,
 }
 
 impl Hello {
-    pub(crate) fn new(proof: Option<&DeviceProof>) -> Self {
+    pub(crate) fn new(proof: Option<&DeviceProof>, registry: Arc<Registry>) -> Self {
         Self {
             frame: frame(proof),
             person: proof.map(|proof| proof.cert().person_id()),
+            registry,
         }
     }
 
-    fn admitted(&self, peer: Peer) -> Result<Peer, Refusal> {
-        match admit(self.person, peer.person()) {
-            Ok(()) => Ok(peer),
-            Err(reason) => Err(Refusal::Rejected {
-                person: peer.person(),
-                reason,
-            }),
-        }
+    fn admitted(
+        &self,
+        conn: &Connection,
+        peer: &Peer,
+        direction: Direction,
+    ) -> Result<Entry, Refusal> {
+        let person = peer.person();
+        let rejected = |reason| Refusal::Rejected { person, reason };
+
+        admit(self.person, person).map_err(rejected)?;
+        self.registry
+            .enter(conn, peer.node(), person, direction)
+            .ok_or_else(|| rejected(REVOKED))
     }
 }
 
@@ -86,51 +99,59 @@ pub(crate) fn frame(proof: Option<&DeviceProof>) -> Vec<u8> {
     bytes
 }
 
-pub(crate) async fn greet(conn: &Connection, own: &Hello) -> Result<Peer, Refusal> {
+pub(crate) type Admitted = (Peer, Entry);
+
+pub(crate) async fn greet(conn: &Connection, own: &Hello) -> Result<Admitted, Refusal> {
     let remote = NodeId::new(conn.remote_id());
     let outcome = within(async {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|_| CLOSED)?;
         write(&mut send, &own.frame).await?;
         let peer = read(&mut recv, remote).await?;
-        own.admitted(peer)
+        let entry = own.admitted(conn, &peer, Direction::Outgoing)?;
+        Ok((peer, entry))
     })
     .await;
     settle(conn, outcome.map_err(|refusal| heard(conn, refusal)))
 }
 
-pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Peer, Refusal> {
+pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Admitted, Refusal> {
     let remote = NodeId::new(conn.remote_id());
     let outcome = within(async {
         let (mut send, mut recv) = conn.accept_bi().await.map_err(|_| CLOSED)?;
         let peer = read(&mut recv, remote).await?;
-        let peer = own.admitted(peer)?;
+        let entry = own.admitted(conn, &peer, Direction::Incoming)?;
         write(&mut send, &own.frame).await?;
-        Ok(peer)
+        Ok((peer, entry))
     })
     .await;
     settle(conn, outcome)
 }
 
-async fn within(exchange: impl Future<Output = Result<Peer, Refusal>>) -> Result<Peer, Refusal> {
+async fn within(
+    exchange: impl Future<Output = Result<Admitted, Refusal>>,
+) -> Result<Admitted, Refusal> {
     tokio::time::timeout(PEER_TIMEOUT, exchange)
         .await
         .unwrap_or(Err(Refusal::Failed(NO_HELLO)))
 }
 
-fn heard(conn: &Connection, refusal: Refusal) -> Refusal {
-    let rejected = matches!(
+pub(crate) fn rejected_by_peer(conn: &Connection) -> bool {
+    matches!(
         conn.close_reason(),
         Some(ConnectionError::ApplicationClosed(close))
             if close.error_code == CLOSED_AFTER_REJECTION.into()
-    );
-    if rejected && refusal == Refusal::Failed(CLOSED) {
+    )
+}
+
+fn heard(conn: &Connection, refusal: Refusal) -> Refusal {
+    if rejected_by_peer(conn) && refusal == Refusal::Failed(CLOSED) {
         Refusal::RejectedByPeer
     } else {
         refusal
     }
 }
 
-fn settle(conn: &Connection, outcome: Result<Peer, Refusal>) -> Result<Peer, Refusal> {
+fn settle(conn: &Connection, outcome: Result<Admitted, Refusal>) -> Result<Admitted, Refusal> {
     match &outcome {
         Ok(_) | Err(Refusal::RejectedByPeer) => {}
         Err(Refusal::Failed(_)) => conn.close(CLOSED_AFTER_HELLO_FAILED.into(), b"hello"),
@@ -204,7 +225,10 @@ fn check(bytes: &[u8], remote: NodeId) -> Outcome<DeviceProof> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
 
     use iroh::{
         SecretKey,
@@ -245,6 +269,7 @@ mod tests {
             discovery: Discovery::Local(directory.clone()),
             port: None,
             proof,
+            revocation: None,
         })
         .await
         .unwrap()
@@ -1033,8 +1058,12 @@ mod tests {
         let hello = Hello {
             frame: foreign,
             person: None,
+            registry: Arc::default(),
         };
 
-        assert_eq!(greet(&conn, &hello).await, Err(Refusal::Failed(CLOSED)));
+        assert_eq!(
+            greet(&conn, &hello).await.unwrap_err(),
+            Refusal::Failed(CLOSED)
+        );
     }
 }

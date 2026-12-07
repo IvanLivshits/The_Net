@@ -744,6 +744,7 @@ mod tests {
             discovery: Discovery::Local(directory.clone()),
             port: None,
             proof,
+            revocation: None,
         })
         .await
         .unwrap()

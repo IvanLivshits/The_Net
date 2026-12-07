@@ -295,6 +295,25 @@ pub enum Error {
         source: Source,
     },
 
+    /// No revocation list is stored in this file.
+    #[error("{} does not exist", .path.display())]
+    RevocationListMissing {
+        /// The file of the list.
+        path: PathBuf,
+    },
+
+    /// The revocation list of the person names this device.
+    #[error("this device is revoked")]
+    ThisDeviceIsRevoked,
+
+    /// The revocation list could not be checked.
+    #[error("the revocation list could not be checked")]
+    RevocationNotChecked,
+
+    /// A node without a device proof cannot check a revocation list.
+    #[error("a node without a device proof takes no revocation list")]
+    RevocationNeedsProof,
+
     /// The device is already revoked. Nothing was written.
     #[error("the device {} is already revoked", .node.short())]
     AlreadyRevoked {

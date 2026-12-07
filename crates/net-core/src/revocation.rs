@@ -1,5 +1,8 @@
+use std::{io, path::Path};
+
 use crate::{
     error::{Error, Result},
+    fs::read_limited,
     id::NodeId,
     person::{InceptionRecord, PersonId},
     root::{RootKey, RootSignature},
@@ -142,6 +145,28 @@ impl RevocationList {
         self.body.person_id == other.body.person_id && self.body.version > other.body.version
     }
 
+    /// Reads a list from a file that holds its canonical bytes.
+    ///
+    /// This checks the layout only. Call [`RevocationList::verify`] before the list is
+    /// trusted. A file that is too large for a list is refused.
+    pub fn load(path: &Path) -> Result<Self> {
+        let unreadable = |source: Error| Error::InvalidRevocationFile {
+            path: path.to_path_buf(),
+            source: Box::new(source),
+        };
+        let bytes = read_limited(path, MAX_BYTES).map_err(|source| match source.kind() {
+            io::ErrorKind::NotFound => Error::RevocationListMissing {
+                path: path.to_path_buf(),
+            },
+            io::ErrorKind::InvalidData => unreadable(invalid("the file is too large")),
+            _ => Error::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            },
+        })?;
+        Self::from_canonical_bytes(&bytes).map_err(unreadable)
+    }
+
     /// The list in its fixed layout: the signed fields, then the signature behind its
     /// length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
@@ -231,13 +256,79 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::write;
+
     use sha2::{Digest, Sha256};
 
     use super::{HEAD_LENGTH, MAX_BYTES, MAX_NODES, RevocationList, testing::node};
-    use crate::{error::Error, id::NodeId, person::InceptionRecord, root::RootKey};
+    use crate::{
+        error::Error, fs::testing::TempDir, id::NodeId, person::InceptionRecord, root::RootKey,
+    };
 
     const GOLDEN_SHA256: &str = "3bf05722007fb51545aac30a060bbb4bad5097df7301d39afb5fa9746154b594";
     const GOLDEN_LENGTH: usize = 3455;
+
+    #[test]
+    fn load_reads_the_list_that_a_file_holds() {
+        let dir = TempDir::new("list-load");
+        let path = dir.file("node.revoked");
+        let alice = person(1);
+        let stored = list(&alice, 4, &[7, 9]);
+        write(&path, stored.to_canonical_bytes()).unwrap();
+
+        let loaded = RevocationList::load(&path).unwrap();
+
+        assert_eq!(loaded, stored);
+        loaded.verify(&alice.record).unwrap();
+    }
+
+    #[test]
+    fn load_reports_a_missing_file_a_broken_file_and_a_directory() {
+        let dir = TempDir::new("list-load-errors");
+        let missing = dir.file("absent.revoked");
+        let broken = dir.file("broken.revoked");
+        write(&broken, b"not a list").unwrap();
+
+        let error = RevocationList::load(&missing).unwrap_err();
+        assert!(
+            matches!(&error, Error::RevocationListMissing { path } if *path == missing),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("{} does not exist", missing.display())
+        );
+
+        let error = RevocationList::load(&broken).unwrap_err();
+        assert!(
+            matches!(&error, Error::InvalidRevocationFile { path, source }
+                if *path == broken
+                    && matches!(source.downcast_ref(), Some(Error::InvalidRevocationList(_)))),
+            "{error}"
+        );
+
+        let error = RevocationList::load(&dir.file("")).unwrap_err();
+        assert!(matches!(error, Error::ReadFile { .. }), "{error}");
+    }
+
+    #[test]
+    fn load_refuses_a_file_that_is_larger_than_the_largest_list() {
+        let dir = TempDir::new("list-load-large");
+        let fits = dir.file("fits.revoked");
+        let large = dir.file("large.revoked");
+        write(&fits, vec![1u8; MAX_BYTES as usize]).unwrap();
+        write(&large, vec![1u8; MAX_BYTES as usize + 1]).unwrap();
+        let reason = |path: &std::path::Path| match RevocationList::load(path).unwrap_err() {
+            Error::InvalidRevocationFile { source, .. } => match source.downcast_ref() {
+                Some(Error::InvalidRevocationList(reason)) => *reason,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other}"),
+        };
+
+        assert_ne!(reason(&fits), "the file is too large");
+        assert_eq!(reason(&large), "the file is too large");
+    }
 
     struct Person {
         root: RootKey,

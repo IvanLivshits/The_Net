@@ -42,7 +42,10 @@ Network:
 - A dialer shows its proof (`PersonId` and device name) to the node it dials, also when that node then rejects it.
 - A node with a proof that rejects a peer shows that it has a proof. It does not show whose proof it is.
 - While a node hosts an invite, any node that knows its `NodeId` can cancel the invite with one wrong request. The person then makes a new invite.
-- A person who approves a wrong device by mistake cannot take the certificate back yet. The root machine can sign a revocation list ([ADR 0006](adr/0006-revocation-list.md)), but nodes do not check it yet (1.7.2), and no command makes it (1.7.3).
+- A person who approves a wrong device by mistake cannot take the certificate back with a command yet. The root machine can sign a revocation list ([ADR 0006](adr/0006-revocation-list.md)), and a node that has the list rejects the devices on it. But no command makes the list or sends it to the devices (1.7.3): the person copies the file by hand.
+- A revoked device learns that the peer rejected it. It cannot tell if the reason is the revocation or another person. It still learned the proof of each device that it connected to before the revocation.
+- The file `<key name>.revoked` is public and signed. An attacker who can write to the directory of the node key can remove it or put an older list back. The node then accepts the devices that only the newer list revokes. A damaged list or a list of another person stops the node.
+- The root machine still issues a certificate to a revoked `NodeId`, through `net device issue` and through pairing. The device stays revoked, because the list names the `NodeId`. Planned: both refuse a revoked `NodeId` (1.7.3).
 - A device that has not received the newest revocation list still accepts a revoked device. Planned: the devices of a person pass the list on (1.7.3).
 - The file `root/revoked.list` is public and signed. An attacker who can write to the root directory can damage it or put an older list back. A damaged list is an error and is never read as "no device is revoked". An older list is not detected on the root machine itself.
 - The relays and the n0 lookup servers see which `NodeId` connects to which, when, and from which IP address. They do not see the content. A node that has a direct connection to you sees your IP address.

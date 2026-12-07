@@ -24,6 +24,7 @@ mod paths;
 mod peer;
 mod person;
 mod ping;
+mod registry;
 mod revocation;
 mod root;
 mod root_store;
