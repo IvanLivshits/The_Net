@@ -150,6 +150,8 @@ impl Node {
     ///
     /// The list is verified with the record of the proof of the node. Returns `false`, and
     /// changes nothing, if the node already has a list with that version or a higher one.
+    /// A list only grows: a newer list that leaves out a device of the current list is
+    /// refused with [`Error::RevocationDropsDevice`], and nothing changes.
     /// The node then closes its open connections to the devices that the new list revokes,
     /// stores the list in the file of the configuration, if there is one, and offers the
     /// list to the peers that it is connected to.

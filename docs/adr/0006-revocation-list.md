@@ -8,7 +8,8 @@ A device certificate has no expiry ([ADR 0004](0004-device-certificate.md)), so 
 
 - A revocation list is a statement that a root key signs: these nodes are no longer devices of this person.
 - One list holds all the revoked nodes of a person. It has a version, which starts at 1. Each revoked device gives a new list with the next version.
-- A list replaces another list only if both name one person and its version is higher. So an old list cannot bring a revoked device back.
+- A list replaces another list only if both name one person, its version is higher, and it holds every node of the other list. So an old list cannot bring a revoked device back, and a newer list cannot leave one out.
+- A node refuses a newer list that leaves out a node of its current list, and the root machine never writes such a list. The reason is the rotation ([ADR 0007](0007-rotation.md)): a thief of an old root key could sign a list with a higher version and without a revoked device, for the devices that did not see the rotation yet. With this rule the thief can only add nodes. The person repairs that with a new pairing.
 - The signed fields, in this order: format version (`0x01`), `PersonId` (32 bytes), `root_seq` (u32), list version (u64), a u16 count, then that many `NodeId` values of 32 bytes each. The signature comes after them, behind a u16 length.
 - The `NodeId` values are sorted by their bytes, and no value comes twice. So one set of nodes has one encoding.
 - `root_seq` tells which root key of the person signed the list, as in a certificate. Version 1 accepts only 0.
@@ -34,5 +35,5 @@ A device certificate has no expiry ([ADR 0004](0004-device-certificate.md)), so 
 - A person can revoke at most 1024 devices with this format version.
 - To revoke a device by its name, the root machine must remember what it issued. Task 1.7.3 adds that record: the file `root/devices.list`. It is local and not signed, because only the root machine reads it.
 - A revoked `NodeId` gets no certificate again. The root machine refuses it when it issues a certificate and when the device uses an invite.
-- After rotation (1.9.x), `root_seq` names the new root key, and the new key signs the list again.
+- After rotation, `root_seq` names the new root key, and the new key signs the list again (1.9.3). A node then accepts only a list with the current `root_seq` of its own log ([ADR 0007](0007-rotation.md)).
 - A quantum attacker cannot forge a list or remove a node from it, because the root key is hybrid.

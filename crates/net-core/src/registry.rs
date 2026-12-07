@@ -25,6 +25,13 @@ struct State {
 }
 
 #[derive(Debug)]
+pub(crate) enum Replaced {
+    Done(Vec<Open>),
+    NotNewer,
+    Drops,
+}
+
+#[derive(Debug)]
 pub(crate) struct Open {
     pub(crate) peer: NodeId,
     pub(crate) person: Option<PersonId>,
@@ -92,14 +99,15 @@ impl Registry {
         })
     }
 
-    pub(crate) fn replace(&self, list: RevocationList) -> Option<Vec<Open>> {
+    pub(crate) fn replace(&self, list: RevocationList) -> Replaced {
         let mut state = self.state();
-        if state
-            .list
-            .as_ref()
-            .is_some_and(|current| !list.is_newer_than(current))
-        {
-            return None;
+        if let Some(current) = &state.list {
+            if !list.is_newer_than(current) {
+                return Replaced::NotNewer;
+            }
+            if list.drops_from(current) {
+                return Replaced::Drops;
+            }
         }
 
         let revoked: Vec<u64> = state
@@ -113,7 +121,7 @@ impl Registry {
             .filter_map(|id| state.open.remove(&id))
             .collect();
         state.list = Some(Arc::new(list));
-        Some(closed)
+        Replaced::Done(closed)
     }
 
     pub(crate) fn connections(&self) -> Vec<(NodeId, Connection)> {

@@ -92,7 +92,7 @@ impl InceptionRecord {
     }
 }
 
-fn next_digest(next: &RootPublicKey) -> [u8; 32] {
+pub(crate) fn next_digest(next: &RootPublicKey) -> [u8; 32] {
     hash(NEXT_ROOT, &next.to_canonical_bytes())
 }
 

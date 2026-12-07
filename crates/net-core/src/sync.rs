@@ -21,7 +21,7 @@ use crate::{
     pair::Pairing,
     person::InceptionRecord,
     ping::PEER_TIMEOUT,
-    registry::{REVOKED, Registry},
+    registry::{REVOKED, Registry, Replaced},
     revocation::{MAX_BYTES, RevocationList},
     service::{CLOSED_STREAM, SYNC},
 };
@@ -34,6 +34,7 @@ pub(crate) const TOO_LARGE: &str = "the list is too large";
 pub(crate) const MALFORMED: &str = "the list is not well formed";
 pub(crate) const NOT_VALID: &str = "the list is not valid";
 pub(crate) const ANOTHER_PERSON: &str = "the list belongs to another person";
+pub(crate) const DROPS: &str = "the list leaves out a device that this node knows as revoked";
 pub(crate) const NOT_NEWER: &str = "the list is not newer than the list of this node";
 pub(crate) const NOT_STORED: &str = "the list is in use, but it could not be stored in its file";
 pub(crate) const NOT_CHECKED: &str = "the list could not be checked";
@@ -99,8 +100,10 @@ impl Syncer {
 
         let version = list.version();
         let names_this_node = list.contains(&NodeId::new(self.endpoint.id()));
-        let Some(revoked) = self.registry.replace(list) else {
-            return Ok(false);
+        let revoked = match self.registry.replace(list) {
+            Replaced::Done(revoked) => revoked,
+            Replaced::NotNewer => return Ok(false),
+            Replaced::Drops => return Err(Error::RevocationDropsDevice),
         };
         for open in revoked {
             open.reject();
@@ -267,6 +270,7 @@ fn refusal(error: &Error) -> &'static str {
     match error {
         Error::RevocationPersonMismatch { .. } => ANOTHER_PERSON,
         Error::BadSignature | Error::UnknownRootSeq(_) => NOT_VALID,
+        Error::RevocationDropsDevice => DROPS,
         _ => NOT_CHECKED,
     }
 }
@@ -337,8 +341,8 @@ mod tests {
     use iroh::endpoint::{Connection, ReadError, ReadToEndError};
 
     use super::{
-        ANOTHER_PERSON, CLOSED, FILE_BROKEN, FILE_OLDER, MALFORMED, NO_LIST, NOT_NEWER, NOT_STORED,
-        NOT_VALID, TOO_LARGE, UNEXPECTED,
+        ANOTHER_PERSON, CLOSED, DROPS, FILE_BROKEN, FILE_OLDER, MALFORMED, NO_LIST, NOT_NEWER,
+        NOT_STORED, NOT_VALID, TOO_LARGE, UNEXPECTED,
     };
     use crate::{
         config::{Discovery, LocalDirectory, NodeConfig},
@@ -509,8 +513,9 @@ mod tests {
     #[tokio::test]
     async fn the_newer_list_goes_to_the_node_with_the_older_one_in_both_directions() {
         let world = World::new("sync-newer");
-        let old = list(ALICE, 1, &[stranger()]);
-        let new = list(ALICE, 2, &[stranger(), stranger()]);
+        let first = stranger();
+        let old = list(ALICE, 1, &[first]);
+        let new = list(ALICE, 2, &[first, stranger()]);
         let ahead = world.node(Some(new.clone()), Some("ahead")).await;
         let behind = world.node(Some(old.clone()), Some("behind")).await;
         let late = world.node(Some(old), Some("late")).await;
@@ -740,6 +745,7 @@ mod tests {
             (3, &same, NOT_NEWER),
             (3, &b"not a list".to_vec(), MALFORMED),
             (3, &large, TOO_LARGE),
+            (3, &newer, DROPS),
             (2, &newer, UNEXPECTED),
             (1, &newer, UNEXPECTED),
         ] {
@@ -763,6 +769,49 @@ mod tests {
         }
         assert_eq!(world.stored("receiver"), None);
         assert_eq!(receiver.registry_open(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_newer_list_is_taken_only_if_it_keeps_every_revoked_device() {
+        let world = World::new("sync-append-only");
+        let (first, second) = (stranger(), stranger());
+        let current = list(ALICE, 2, &[first, second]);
+        let node = world.node(Some(current.clone()), Some("node")).await;
+        let ahead = world
+            .node(Some(list(ALICE, 5, &[second, stranger()])), None)
+            .await;
+        let mut events = node.events();
+
+        for dropping in [
+            list(ALICE, 3, &[first]),
+            list(ALICE, 3, &[]),
+            list(ALICE, 9, &[second, stranger(), stranger()]),
+        ] {
+            let error = node.update_revocation_list(dropping).await.unwrap_err();
+
+            assert!(matches!(error, Error::RevocationDropsDevice), "{error}");
+            assert_eq!(node.revocation_list(), Some(current.clone()));
+        }
+        assert_eq!(world.stored("node"), None);
+
+        let _conn = node.dial(ahead.id()).await.unwrap();
+        assert_eq!(
+            sync_event(&mut events).await,
+            NetEvent::RevocationSyncFailed {
+                peer: Some(ahead.id()),
+                reason: DROPS
+            }
+        );
+        assert_eq!(node.revocation_list(), Some(current.clone()));
+        assert_eq!(
+            DROPS,
+            "the list leaves out a device that this node knows as revoked"
+        );
+
+        let grown = list(ALICE, 3, &[second, stranger(), first]);
+        assert!(node.update_revocation_list(grown.clone()).await.unwrap());
+        assert_eq!(node.revocation_list(), Some(grown.clone()));
+        assert_eq!(world.stored("node"), Some(grown));
     }
 
     #[tokio::test]
@@ -858,7 +907,8 @@ mod tests {
     #[tokio::test]
     async fn a_running_node_takes_a_newer_list_from_its_file() {
         let world = World::new("file-newer");
-        let old = list(ALICE, 1, &[stranger()]);
+        let first = stranger();
+        let old = list(ALICE, 1, &[first]);
         let path = world.dir.file("node");
         old.store(&path).unwrap();
         let node = world.node(Some(old), Some("node")).await;
@@ -866,7 +916,7 @@ mod tests {
         let mut conn = peer.dial(node.id()).await.unwrap();
         let mut events = node.events();
         no_sync_event_for(&mut events, Duration::from_millis(300)).await;
-        let new = list(ALICE, 2, &[stranger()]);
+        let new = list(ALICE, 2, &[first, stranger()]);
 
         new.store(&path).unwrap();
 
@@ -923,6 +973,7 @@ mod tests {
                 FILE_OLDER,
             ),
             (b"not a list".to_vec(), FILE_BROKEN),
+            (list(ALICE, 3, &[stranger()]).to_canonical_bytes(), DROPS),
             (forged, NOT_VALID),
             (
                 list(BOB, 3, &[stranger()]).to_canonical_bytes(),

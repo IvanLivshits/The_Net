@@ -10,6 +10,7 @@ pub(crate) const NEXT_ROOT: Tag = Tag::new("thenet/next-root/v1");
 pub(crate) const PAIR_CODE: Tag = Tag::new("thenet/pair-code/v1");
 pub(crate) const PAIR_PROOF: Tag = Tag::new("thenet/pair-proof/v1");
 pub(crate) const PERSON: Tag = Tag::new("thenet/person/v1");
+pub(crate) const ROTATION_PREV: Tag = Tag::new("thenet/rotation-prev/v1");
 
 #[derive(Clone, Copy)]
 pub(crate) struct Tag(&'static str);

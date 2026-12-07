@@ -2,7 +2,7 @@
 
 ## Context
 
-Today a key identifies one device. A person has more than one device and must stay the same person when a device is lost or a key is replaced. The identity must also survive a quantum computer that breaks Ed25519. This record is the plan for phase 1.2. The hybrid root key is in the code since task 1.2.12. Rotation is not.
+Today a key identifies one device. A person has more than one device and must stay the same person when a device is lost or a key is replaced. The identity must also survive a quantum computer that breaks Ed25519. This record is the plan for phase 1.2. The hybrid root key is in the code since task 1.2.12. [ADR 0007](0007-rotation.md) decides the rotation, and the types of the key log are in the code since task 1.9.1.
 
 ## Decision
 
@@ -21,7 +21,7 @@ Today a key identifies one device. A person has more than one device and must st
 
 - The hybrid has the algorithm id `0x02`. The public key is the id, the 32-byte Ed25519 key, then the 1952-byte ML-DSA-65 key. The signature is the id, the 64-byte Ed25519 signature, then the 3309-byte ML-DSA-65 signature. The secret is two 32-byte seeds, and the ML-DSA key is made from its seed on load (FIPS 204, `ML-DSA.KeyGen_internal`).
 - Both parts sign the same framed message. The ML-DSA context string is empty.
-- New root keys are hybrid. An identity that has Ed25519 root keys (id `0x01`) keeps them and keeps its `PersonId`. Only a rotation can move it to the hybrid.
+- New root keys are hybrid. An identity that has Ed25519 root keys (id `0x01`) keeps them and keeps its `PersonId`. Only a rotation can move it to the hybrid. This takes two rotations: the first one reveals the Ed25519 next key and commits to a hybrid key, and the second one reveals that hybrid key.
 - The ML-DSA crate is `ml-dsa` 0.1.2 of RustCrypto, pinned to that exact version. This differs from the rule above: the crate is not audited. We accept it because a root signature needs both parts. A flaw in the ML-DSA part alone does not let anyone forge a signature while Ed25519 holds. We compared it with `libcrux-ml-dsa` 0.0.12 on a fixed seed: the public key and the deterministic signature are the same byte for byte.
 - The ML-DSA part signs in the deterministic variant. FIPS 204 recommends the hedged variant by default, because fresh randomness makes fault attacks harder. Fault attacks are out of scope, as are all physical attacks in the [threat model](../threat-model.md).
 
