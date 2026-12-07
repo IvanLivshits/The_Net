@@ -8,6 +8,7 @@ mod pair_output;
 mod passphrase;
 mod proof;
 mod qr;
+mod reset;
 #[cfg(test)]
 mod testing;
 
@@ -34,7 +35,7 @@ use crate::{
     clock::seconds_since_epoch,
     devices::{
         devices_refusal, list_not_stored, list_not_stored_without_proof, list_stored, no_target,
-        resolve, revoke_refusal, revoked_notice, rows, table,
+        resolve, revoke_refusal, revoked_notice, rows, seeded_notice, table,
     },
     input::read_backups,
     output::{
@@ -45,8 +46,8 @@ use crate::{
         root_refusal, save_refusal, show_text, status_text,
     },
     pair::{
-        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, issuer, not_revoked,
-        own_proof, stdin_lines, unlocked,
+        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, confirmed, deadline, host, host_name, issuer,
+        not_revoked, own_proof, stdin_lines, unlocked,
     },
     pair_output::{
         CLOCK, HAS_PROOF, INVITE_HINT, WAITING, code_notice, pair_refusal, paired_notice,
@@ -55,9 +56,13 @@ use crate::{
     passphrase::{PassphraseError, choose, unlock},
     proof::{
         installed, node_config, own_copy, proof_path, read_text, refuse_proof, revocation,
-        revoked_path,
+        revoked_path, seed_list,
     },
     qr::Matrix,
+    reset::{
+        Asking, OldKey, REVOKE_QUESTION, forgot, no_key, owner, permitted, question, read_line,
+        report, revoke_failed, revoke_hint, revoked_here, settle_old_key,
+    },
 };
 
 #[tokio::main]
@@ -111,6 +116,9 @@ async fn main() -> Result<()> {
         Cmd::Device {
             cmd: DeviceCmd::Revoke { device },
         } => device_revoke(cli.root_dir, key_file(cli.key_file), device).await,
+        Cmd::Device {
+            cmd: DeviceCmd::Reset { yes },
+        } => device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
         Cmd::Devices => devices(cli.root_dir, key_file(cli.key_file)).await,
         Cmd::Pair {
             cmd:
@@ -403,6 +411,53 @@ fn revoke(dir: &Path, key_file: &Path, wanted: &str) -> Result<()> {
     Ok(())
 }
 
+async fn device_reset(root_dir: Option<PathBuf>, key_file: PathBuf, yes: bool) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    tokio::task::spawn_blocking(move || reset_device(&dir, &key_file, yes)).await?
+}
+
+fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
+    if !key_file.try_exists()? {
+        bail!(no_key(key_file));
+    }
+    let (proof_file, list_file) = (proof_path(key_file), revoked_path(key_file));
+    let owner = owner(&proof_file);
+    let terminal = stdin().is_terminal();
+    permitted(yes, terminal, || {
+        eprint!("{}", question(owner));
+        read_line(stdin().lock())
+    })
+    .map_err(|refusal| anyhow!(refusal))?;
+
+    let reset = Identity::reset(key_file, &proof_file, &list_file).map_err(refuse)?;
+    println!("{}", report(&reset));
+    eprintln!("{}", forgot(owner));
+
+    let asking = Asking {
+        interactive: terminal && !yes,
+        revoke: || {
+            eprint!("{REVOKE_QUESTION}");
+            read_line(stdin().lock()).is_some_and(|line| confirmed(&line))
+        },
+        passphrase: |store: &RootStore| unlocked(store, || unlock().map_err(ask_failed)),
+    };
+    let settled = settle_old_key(&RootStore::new(dir), owner, &reset, asking);
+    match (settled, reset.old_node()) {
+        (Ok(OldKey::Revoked(list)), Some(old)) => eprintln!("{}", revoked_here(old, &list)),
+        (Ok(OldKey::NotRevoked { here }), Some(old)) => eprintln!("{}", revoke_hint(old, here)),
+        (Err(error), Some(old)) => {
+            let error = match error.downcast::<Error>() {
+                Ok(error) => refuse(error),
+                Err(error) => error,
+            };
+            bail!(revoke_failed(old, &error));
+        }
+        (Err(error), None) => return Err(error),
+        (Ok(_), _) => {}
+    }
+    Ok(())
+}
+
 async fn pair_invite(
     root_dir: Option<PathBuf>,
     args: NodeArgs,
@@ -441,6 +496,9 @@ fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Pa
     };
     if let Some(proof) = own_proof(&own, || host_name(ROOT_FALLBACK))? {
         eprintln!("{}", self_notice(&proof));
+    }
+    if let Some(list) = seed_list(&store, key_file, identity.id())? {
+        eprintln!("{}", seeded_notice(&list));
     }
     Ok(passphrase)
 }

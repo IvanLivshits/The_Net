@@ -6,6 +6,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use net_core::{
     DeviceProof, Discovery, Error, Identity, NodeConfig, NodeId, RelayAddr, RevocationList,
+    RootStore,
 };
 
 use crate::output::{
@@ -126,6 +127,25 @@ pub fn own_copy(
     Ok(true)
 }
 
+pub fn seed_list(
+    store: &RootStore,
+    key_file: &Path,
+    own: NodeId,
+) -> Result<Option<RevocationList>> {
+    let Some(list) = store.revocation_list()? else {
+        return Ok(None);
+    };
+    let path = std::path::absolute(revoked_path(key_file))?;
+    let stale = match RevocationList::load(&path) {
+        Ok(current) => list.is_newer_than(&current),
+        Err(_) => true,
+    };
+    if stale && own_copy(&list, key_file, &path, own)? {
+        return Ok(Some(list));
+    }
+    Ok(None)
+}
+
 fn refuse_list(path: &Path, error: Error) -> anyhow::Error {
     match revocation_refusal(&error) {
         Some(text) => anyhow!("{}: {text}", path.display()),
@@ -159,7 +179,7 @@ mod tests {
 
     use super::{
         TEXT_LIMIT, installed, node_config, own_copy, proof_path, read_text, refuse_proof,
-        revoked_path,
+        revoked_path, seed_list,
     };
     use crate::{
         output::{THIS_DEVICE_IS_REVOKED, list_without_proof},
@@ -265,6 +285,55 @@ mod tests {
         let absent = bare.dir.file("node.revoked");
         assert!(!own_copy(&first, &bare.key_file(), &absent, bare.identity.id()).unwrap());
         assert!(!absent.exists());
+    }
+
+    #[test]
+    fn the_root_machine_takes_the_list_of_the_root_directory_when_its_own_is_older() {
+        let device = with_proof();
+        let own = device.identity.id();
+        let path = device.dir.file("node.revoked");
+        let root = TempDir::new("seed-root");
+        let store = plain_store(&root);
+
+        assert_eq!(seed_list(&store, &device.key_file(), own).unwrap(), None);
+        assert!(!path.exists());
+
+        let first = store.revoke(stranger().cert().node(), own, None).unwrap();
+        assert_eq!(
+            seed_list(&store, &device.key_file(), own).unwrap().as_ref(),
+            Some(&first)
+        );
+        assert_eq!(RevocationList::load(&path).unwrap(), first);
+        assert_eq!(seed_list(&store, &device.key_file(), own).unwrap(), None);
+
+        let second = store.revoke(stranger().cert().node(), own, None).unwrap();
+        assert_eq!(
+            seed_list(&store, &device.key_file(), own).unwrap().as_ref(),
+            Some(&second)
+        );
+        assert_eq!(RevocationList::load(&path).unwrap(), second);
+
+        std::fs::write(&path, b"broken").unwrap();
+        assert_eq!(
+            seed_list(&store, &device.key_file(), own).unwrap().as_ref(),
+            Some(&second)
+        );
+        assert_eq!(RevocationList::load(&path).unwrap(), second);
+    }
+
+    #[test]
+    fn a_machine_without_its_own_proof_takes_no_list_of_the_root_directory() {
+        let bare = Device::new();
+        let root = TempDir::new("seed-root-bare");
+        let store = plain_store(&root);
+        store
+            .revoke(stranger().cert().node(), bare.identity.id(), None)
+            .unwrap();
+
+        let seeded = seed_list(&store, &bare.key_file(), bare.identity.id()).unwrap();
+
+        assert_eq!(seeded, None);
+        assert!(!bare.dir.file("node.revoked").exists());
     }
 
     #[test]
