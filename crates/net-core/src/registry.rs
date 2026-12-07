@@ -116,6 +116,15 @@ impl Registry {
         Some(closed)
     }
 
+    pub(crate) fn connections(&self) -> Vec<(NodeId, Connection)> {
+        let state = self.state();
+        state
+            .open
+            .values()
+            .map(|open| (open.peer, open.conn.clone()))
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn open(&self) -> usize {
         self.state().open.len()
@@ -180,6 +189,7 @@ mod tests {
             port: None,
             proof,
             revocation,
+            revocation_file: None,
         })
         .await
     }
@@ -344,7 +354,6 @@ mod tests {
         out.ping().await.unwrap();
         back.ping().await.unwrap();
         assert_eq!(with_list.revocation_list(), Some(listed));
-        assert_eq!(plain.revocation_list(), None);
         assert_eq!(with_list.registry_open(), 2);
         assert_eq!(plain.registry_open(), 2);
 

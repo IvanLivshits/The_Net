@@ -30,6 +30,8 @@ mod revocation;
 mod root;
 mod root_store;
 mod sealed;
+mod service;
+mod sync;
 
 pub use access::Access;
 pub use backup::RootSlot;

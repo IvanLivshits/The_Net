@@ -6,7 +6,7 @@ The Net keeps its files in `~/.thenet/`. This page lists each file. `--key-file`
 |---|---|---|---|---|
 | `node.key` | The secret key of this node: 32 bytes, not encrypted | Yes | `0600` | The first `net id`, `net listen`, `net dial` or `net device install` |
 | `node.proof` | The device proof: the inception record of the person and the certificate of this node | No | `0600` | `net device install` |
-| `node.revoked` | The revocation list of the person, as this device knows it. Optional | No | `0600` | `net device revoke` on the machine that holds the root keys. On the other devices the person copies `root/revoked.list` by hand |
+| `node.revoked` | The revocation list of the person, as this device knows it. Optional | No | `0600` | `net device revoke` on the machine that holds the root keys. On each device: a running node, when it takes a newer list from another device |
 | `root/current.key` | The current root key of the person, encrypted with the passphrase | Yes | `0600` | `net root init`, `net root import` |
 | `root/next.key` | The next root key, the recovery key, encrypted with the same passphrase | Yes | `0600` | `net root init`, `net root import` |
 | `root/inception.record` | The inception record: the current root public key and the hash of the next one | No | `0600` | `net root init`, `net root import` |
@@ -16,14 +16,15 @@ The Net keeps its files in `~/.thenet/`. This page lists each file. `--key-file`
 ## Rules
 
 - The proof lies next to the node key. It has the name of the key file with the extension `.proof`: `node.key` gives `node.proof`, and `dev.key` gives `dev.proof`. So two keys in one directory do not share a proof.
-- No command replaces a file that exists. To replace a file, remove it first. There are three exceptions, and each replaces its file in one step: `root/revoked.list` (each revoked device gives a new list), `root/devices.list` (each issued proof adds a device) and `node.revoked` on the machine that holds the root keys (`net device revoke` writes the new list there).
+- No command replaces a file that exists. To replace a file, remove it first. There are three exceptions, and each replaces its file in one step: `root/revoked.list` (each revoked device gives a new list), `root/devices.list` (each issued proof adds a device) and `node.revoked` (`net device revoke` writes the new list there on the machine that holds the root keys, and a running node writes a newer list there when it takes one from another device).
 - While a list is replaced, the file `root/revoked.list.tmp` exists. If it stays after a crash, the next revocation fails and names it. Remove it by hand if no revocation runs.
 - The same rule holds for `root/devices.list.tmp` while a proof is issued, and for `node.revoked.tmp`.
 - `root/devices.list` is local to the machine that holds the root keys. It is not signed: only this machine reads it. A device that got its proof before the registry existed is not in it. Revoke such a device by its full key.
 - A registry that is damaged is an error. It is never read as "no devices", and it is never replaced. No proof is issued until the file is repaired or removed.
 - `net device revoke` writes `node.revoked` only if the machine has its own `node.proof`. A node does not start with a list and no proof.
 - `net listen` and `net dial` read `node.proof` if it is present. They do not start if the file is damaged or holds a proof for another node.
-- The revocation list of a device lies next to the node key, with the extension `.revoked`: `node.key` gives `node.revoked`. It holds the same bytes as `root/revoked.list`. No command writes it yet: copy `root/revoked.list` to the device under this name.
+- The revocation list of a device lies next to the node key, with the extension `.revoked`: `node.key` gives `node.revoked`. It holds the same bytes as `root/revoked.list`.
+- A running node looks at `node.revoked` every 2 seconds and takes a newer list from it. So a `net listen` on the machine that holds the root keys takes the list of `net device revoke` without a new start. An older list or a damaged file is ignored, and `net listen` prints one line.
 - `net listen`, `net dial` and the pairing commands read `node.revoked` if it is present. They do not start if the file is damaged, if it is the list of another person, if the device has no proof, or if the list names the device itself.
 - The Net creates `~/.thenet` and `root` with the mode `0700`. A directory that exists keeps its mode.
 - Only Unix sets these modes. On Windows the files keep the permissions of their directory.

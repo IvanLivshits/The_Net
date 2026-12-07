@@ -756,6 +756,7 @@ mod tests {
             port: None,
             proof,
             revocation: None,
+            revocation_file: None,
         })
         .await
         .unwrap()

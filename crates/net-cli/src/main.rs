@@ -38,10 +38,11 @@ use crate::{
     },
     input::read_backups,
     output::{
-        NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
-        event_line, export_warning, file_exists, identity_exists, import_notice, import_prompt,
-        init_notice, input_refusal, install_notice, issue_notice, passphrase_refusal, peer_line,
-        person_line, ping_line, revoked_line, root_refusal, save_refusal, show_text, status_text,
+        NO_PROOF, THIS_DEVICE_IS_REVOKED, access_line, current_route_text, dial_event_line,
+        dial_hint, dial_refusal, ends_the_node, event_line, export_warning, file_exists,
+        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
+        issue_notice, passphrase_refusal, peer_line, person_line, ping_line, revoked_line,
+        root_refusal, save_refusal, show_text, status_text,
     },
     pair::{
         Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, issuer, not_revoked,
@@ -580,7 +581,7 @@ async fn listen(node: &Node) -> Result<()> {
     println!(" net dial {}\n", node.id());
 
     tokio::select! {
-        _ = print_events(node.events(), event_line) => {}
+        _ = print_events(node.events(), event_line) => bail!(THIS_DEVICE_IS_REVOKED),
         _ = tokio::signal::ctrl_c() => {}
     }
     Ok(())
@@ -637,6 +638,9 @@ async fn print_events(mut events: Events, line_of: fn(&NetEvent) -> Option<Strin
     while let Some(event) = events.next().await {
         if let Some(line) = line_of(&event) {
             println!("{line}");
+        }
+        if ends_the_node(&event) {
+            return;
         }
     }
 }

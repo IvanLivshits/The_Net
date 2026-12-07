@@ -78,7 +78,8 @@ pub fn node_config(
 ) -> Result<NodeConfig> {
     let own = identity.id();
     let proof = installed(&proof_path(key_file), Some(own))?;
-    let revocation = revocation(&revoked_path(key_file), proof.as_ref())?;
+    let revocation_file = std::path::absolute(revoked_path(key_file))?;
+    let revocation = revocation(&revocation_file, proof.as_ref())?;
     if revocation.as_ref().is_some_and(|list| list.contains(&own)) {
         bail!(THIS_DEVICE_IS_REVOKED);
     }
@@ -88,6 +89,7 @@ pub fn node_config(
         port,
         proof,
         revocation,
+        revocation_file: Some(revocation_file),
     })
 }
 
@@ -312,6 +314,17 @@ mod tests {
         let config = device.config().unwrap();
 
         assert_eq!(config.revocation, Some(list));
+    }
+
+    #[test]
+    fn the_configuration_names_the_file_of_the_list_also_when_there_is_none() {
+        let device = with_proof();
+        let path = device.dir.file("node.revoked");
+
+        let config = device.config().unwrap();
+
+        assert_eq!(config.revocation_file, Some(path));
+        assert_eq!(config.revocation, None);
     }
 
     #[test]

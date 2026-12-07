@@ -1,4 +1,4 @@
-use std::{fmt, str::FromStr};
+use std::{fmt, path::PathBuf, str::FromStr};
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, address_lookup::MemoryLookup};
 
@@ -19,6 +19,9 @@ pub struct NodeConfig {
     pub proof: Option<DeviceProof>,
     /// The revocation list of the person of the node. Only a node with a proof takes one.
     pub revocation: Option<RevocationList>,
+    /// The file of the revocation list. The node stores each newer list that it takes
+    /// there, and takes a newer list that appears there. Without it, the node does neither.
+    pub revocation_file: Option<PathBuf>,
 }
 
 /// The service that turns a node key into a way to reach that node.

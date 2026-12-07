@@ -103,7 +103,7 @@ The certificate of a device:
 - `RootStore::issue_device` keeps a registry of the devices that it issued: the file `devices.list` with one `IssuedDevice` for each proof (`NodeId`, name, role, `issued_at`), in the order of issue. `RootStore::devices` returns them. The file has a version byte and a fixed layout, at most 4096 entries, and no signature. The temporary file `devices.list.tmp` is a lock, as for the revocation list: if it exists, the issue fails with `DevicesBusy`.
 - `issue_device` refuses a `NodeId` that is on the revocation list with `DeviceIsRevoked`. It checks the list before it decrypts the root key, so it needs no passphrase to refuse. It checks the list again after it signed. Then it writes the registry, and only then it returns the proof. If the registry cannot be written, no proof is returned.
 - A device that got its proof before the registry existed is not in it. `RootStore::revoke` takes a `NodeId`, so such a device can still be revoked. The CLI finds the `NodeId` for a name.
-- Planned: the way of the list to the other devices comes in 1.7.4.
+- `NodeConfig::revocation_file` is the file of the list of the node. With it, the node stores each newer list that it takes, and takes a newer list that appears in the file. Without it, the node does neither. The section "Revocation sync" gives the rules.
 - `RootStore::issue_device` issues a certificate for a node and returns the proof. It runs the checks of `status` first. Then it decrypts the current root key with the passphrase and checks the key against the inception record. It verifies the proof before it returns it, and it writes nothing. `net device issue` calls it and gives the time of the system clock.
 
 - `DeviceProof::load` reads a proof from a file of at most 16 KiB and verifies it.
@@ -156,6 +156,9 @@ into lines of text:
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
   the route to a peer.
 - `PairRequested`, `Paired`, `PairFailed`: a device asked to join through the invite that this node hosts, got its certificate, or did not get it. The node sends `Paired` and `PairFailed` after the device closed the connection, or 5 seconds after the answer. So the answer has reached the device when the event comes.
+- `RevocationListUpdated`: the node took a newer revocation list. `from` is the peer that gave it, or `None` if the node read it from its file.
+- `RevocationSyncFailed`: the node did not take a list from a peer or from its file, or it took the list and could not store it. The reason is a fixed text.
+- `ThisDeviceRevoked`: the node took a list that names the node itself, and stopped.
 - `EventsMissed`: the reader was too slow and events were dropped.
 
 Both sides of a connection get their events in a fixed order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer` comes next. After `PeerIdentified`, one more event can come if a node rejects the peer later: `PeerRejected` on the node that rejects, and `RejectedByPeer` on the other node. This occurs when a node takes a revocation list that names a connected peer, and when a dialer rejects an acceptor that already admitted it. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
@@ -231,12 +234,54 @@ The commands:
 - The command prints the 6 digits on stderr as two groups of three. After the answer it stores the proof next to the node key and prints the person, the device, the role, the name and the file on stderr, as `net device install` does. Its stdout stays empty.
 - The host name is the first that gives text: the file `/etc/hostname`, the output of the `hostname` command, the variable `COMPUTERNAME`, the variable `HOSTNAME`. The command removes control characters and cuts the name to 64 bytes. The fallback is `root machine` for `net pair invite` and `new device` for `net pair join`.
 
+## Services
+
+After the hello, each side of a connection can open bidirectional streams, and each side accepts them. The first byte of a stream names its service:
+
+| Byte | Service |
+|---|---|
+| `0x01` | Ping |
+| `0x02` | Revocation sync |
+
+- A node resets a stream with a service byte that it does not know, with the error code 2. The connection stays open, and the node emits no event.
+- A node without a device proof does not know the service `0x02`.
+- A node waits at most 5 seconds for the service byte.
+- A node of a version before the service byte cannot ping a node of this version.
+
 ## Ping
 
 After the hello, a node can ping its peer:
 
 - Each ping opens one bidirectional stream.
-- The dialer sends 4 bytes and closes its side of the stream.
+- The node sends the service byte `0x01` and 4 bytes, and closes its side of the stream.
 - The other node sends the same bytes back.
 - A request longer than 64 bytes is rejected.
 - Each side waits at most 5 seconds for the other.
+
+## Revocation sync
+
+Two devices of one person compare their revocation lists, and the device with the newer list gives it to the other. Only a node with a device proof takes part, so both nodes belong to the same person.
+
+The exchange uses one stream with the service byte `0x02`. "Version" is the version of the list of the node as a u64, and 0 if the node has no list.
+
+1. The node that opens the stream sends the service byte and its version.
+2. The other node reads them and sends its version.
+3. Each node now knows both versions. A node with the strictly higher version sends the canonical bytes of its list. Then each node closes its side of the stream.
+4. Each node reads to the end of the stream. A node with the lower version expects a list of at most 41009 bytes, the largest list of [ADR 0006](adr/0006-revocation-list.md). The other node expects nothing.
+
+Each node sends its version before it waits for anything, and the list depends only on the two versions. So the nodes never wait for each other. A node never sends its list to a peer with the same version or a higher one.
+
+- The whole exchange has a limit of 5 seconds.
+- A node opens the stream at two moments: the dialer opens it right after the hello, and a node that took a newer list opens it on each of its open connections, except the connection that the list came from.
+- The node that receives a list handles it as in `Node::update_revocation_list`: it verifies the list with its own inception record, takes it only if it is newer, closes its connections to the devices that the list revokes, and stops if the list names the node itself.
+- A list that the node took is stored in `NodeConfig::revocation_file`, if the configuration has one, with `RevocationList::store`. This holds for a list from a peer and for a list from `update_revocation_list`. If the file cannot be written, the list stays in use and the node emits `RevocationSyncFailed`.
+- A failed exchange ends only its stream. The node emits `RevocationSyncFailed` with one of these reasons: the peer did not answer in time, the peer closed the stream, the peer sent no list, the peer sent a list that the node did not ask for, the list is too large, not well formed, not valid, of another person, or not newer.
+- An honest peer never sends a list that names the receiver: it rejects that device in the hello.
+
+The node also watches the file of its list:
+
+- Every 2 seconds the node reads the modification time and the size of the file. If they changed, it reads the file. The first look always reads the file.
+- A valid list with a higher version is taken like a list from a peer, and the node emits `RevocationListUpdated` with `from: None`. The node does not write the file again.
+- A list with the same version changes nothing and gives no event. The node writes this file itself after it took a list from a peer.
+- A list with a lower version, a list that does not verify and a file that holds no list are ignored. The node emits one `RevocationSyncFailed` for each change of the file.
+- If the file is missing, the node keeps the list that it has.

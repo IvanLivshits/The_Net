@@ -1,32 +1,16 @@
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::broadcast;
 
 use crate::{
-    error::{Error, Result, report},
-    event::NetEvent,
-    id::NodeId,
+    error::{Error, Result},
+    service::PING,
 };
 
 pub(crate) const PEER_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PAYLOAD: usize = 64;
 
-pub(crate) async fn serve(conn: &Connection, peer: NodeId, events: &broadcast::Sender<NetEvent>) {
-    while let Ok((send, recv)) = conn.accept_bi().await {
-        let events = events.clone();
-        tokio::spawn(async move {
-            if let Err(error) = echo(send, recv).await {
-                let _ = events.send(NetEvent::StreamFailed {
-                    peer,
-                    reason: report(&error),
-                });
-            }
-        });
-    }
-}
-
-async fn echo(mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+pub(crate) async fn echo(mut send: SendStream, mut recv: RecvStream) -> Result<()> {
     let payload = tokio::time::timeout(PEER_TIMEOUT, recv.read_to_end(MAX_PAYLOAD))
         .await
         .map_err(|_| Error::PeerTimeout(PEER_TIMEOUT))?
@@ -38,6 +22,7 @@ async fn echo(mut send: SendStream, mut recv: RecvStream) -> Result<()> {
 pub(crate) async fn ping(conn: &Connection, seq: u32) -> Result<()> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(Error::stream)?;
     let msg = seq.to_be_bytes();
+    send.write_all(&[PING]).await.map_err(Error::stream)?;
     send.write_all(&msg).await.map_err(Error::stream)?;
     send.finish().map_err(Error::stream)?;
     let reply = tokio::time::timeout(PEER_TIMEOUT, recv.read_to_end(MAX_PAYLOAD))
@@ -54,7 +39,7 @@ pub(crate) async fn ping(conn: &Connection, seq: u32) -> Result<()> {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use super::{MAX_PAYLOAD, ping};
+    use super::{MAX_PAYLOAD, PING, ping};
     use crate::{
         config::{Discovery, LocalDirectory, NodeConfig},
         error::Error,
@@ -79,6 +64,7 @@ mod tests {
             port: None,
             proof: None,
             revocation: None,
+            revocation_file: None,
         };
         Node::bind(config).await.unwrap()
     }
@@ -106,6 +92,7 @@ mod tests {
         let conn = connect(&dialer, &listener).await;
 
         let (mut send, _recv) = conn.open_bi().await.unwrap();
+        send.write_all(&[PING]).await.unwrap();
         send.write_all(&[0u8; MAX_PAYLOAD + 1]).await.unwrap();
         send.finish().unwrap();
 
@@ -124,7 +111,7 @@ mod tests {
         let conn = connect(&dialer, &listener).await;
 
         let (mut stalled, _recv) = conn.open_bi().await.unwrap();
-        stalled.write_all(b"half").await.unwrap();
+        stalled.write_all(&[PING, b'h', b'a']).await.unwrap();
 
         tokio::time::timeout(Duration::from_secs(2), ping(&conn, 1))
             .await

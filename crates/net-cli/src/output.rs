@@ -140,6 +140,17 @@ const REVOKED_PEER: &str = "the peer is a revoked device";
 pub const THIS_DEVICE_IS_REVOKED: &str = "this device is revoked: the revocation list of its person names it. \
      It does not connect to the devices of the person any more.";
 
+pub fn ends_the_node(event: &NetEvent) -> bool {
+    matches!(event, NetEvent::ThisDeviceRevoked { .. })
+}
+
+fn list_source(peer: Option<NodeId>) -> String {
+    match peer {
+        Some(peer) => peer.short(),
+        None => "file".to_string(),
+    }
+}
+
 pub fn revocation_refusal(error: &Error) -> Option<String> {
     match error {
         Error::InvalidRevocationFile { source, .. } => Some(match source.downcast_ref::<Error>() {
@@ -295,6 +306,18 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         NetEvent::StreamFailed { peer, reason } => {
             format!("  [{}] request failed: {reason}", peer.short())
         }
+        NetEvent::RevocationListUpdated { from, version } => {
+            format!("revocation list v{version} from {}", list_source(*from))
+        }
+        NetEvent::RevocationSyncFailed { peer, reason } => {
+            format!(
+                "[!] revocation list from {} not taken: {reason}",
+                list_source(*peer)
+            )
+        }
+        NetEvent::ThisDeviceRevoked { version } => {
+            format!("[x] revocation list v{version} names this device")
+        }
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
         NetEvent::RouteOpened { peer, route } => {
             format!("  [{}] path opened   {}", peer.short(), route_text(route))
@@ -431,11 +454,11 @@ mod tests {
 
     use super::{
         NO_PROOF, THIS_DEVICE_IS_REVOKED, access_line, current_route_text, dial_event_line,
-        dial_hint, dial_refusal, event_line, export_warning, file_exists, identity_exists,
-        import_notice, import_prompt, init_notice, input_refusal, install_notice, issue_notice,
-        list_without_proof, ms, passphrase_refusal, peer_line, person_line, ping_line,
-        proof_refusal, proof_text, revocation_refusal, revoked_line, root_refusal, route_text,
-        save_refusal, show_text,
+        dial_hint, dial_refusal, ends_the_node, event_line, export_warning, file_exists,
+        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
+        issue_notice, list_without_proof, ms, passphrase_refusal, peer_line, person_line,
+        ping_line, proof_refusal, proof_text, revocation_refusal, revoked_line, root_refusal,
+        route_text, save_refusal, show_text,
     };
 
     #[test]
@@ -1168,6 +1191,60 @@ mod tests {
             refused(ConnectionFailure::Other),
             "[!] incoming connection refused: the handshake failed"
         );
+    }
+
+    #[test]
+    fn the_events_of_the_revocation_list_name_the_version_and_the_source() {
+        assert_eq!(
+            line(NetEvent::RevocationListUpdated {
+                from: Some(peer()),
+                version: 3
+            }),
+            "revocation list v3 from bf585af6f8"
+        );
+        assert_eq!(
+            line(NetEvent::RevocationListUpdated {
+                from: None,
+                version: 12
+            }),
+            "revocation list v12 from file"
+        );
+        assert_eq!(
+            line(NetEvent::RevocationSyncFailed {
+                peer: Some(peer()),
+                reason: "the list is not valid"
+            }),
+            "[!] revocation list from bf585af6f8 not taken: the list is not valid"
+        );
+        assert_eq!(
+            line(NetEvent::RevocationSyncFailed {
+                peer: None,
+                reason: "the file does not hold a revocation list"
+            }),
+            "[!] revocation list from file not taken: the file does not hold a revocation list"
+        );
+        assert_eq!(
+            line(NetEvent::ThisDeviceRevoked { version: 4 }),
+            "[x] revocation list v4 names this device"
+        );
+        assert_eq!(
+            dial_event_line(&NetEvent::RevocationListUpdated {
+                from: Some(peer()),
+                version: 3
+            })
+            .unwrap(),
+            "revocation list v3 from bf585af6f8"
+        );
+    }
+
+    #[test]
+    fn only_a_list_that_names_the_device_ends_the_node() {
+        assert!(ends_the_node(&NetEvent::ThisDeviceRevoked { version: 1 }));
+        assert!(!ends_the_node(&NetEvent::RevocationListUpdated {
+            from: None,
+            version: 1
+        }));
+        assert!(!ends_the_node(&NetEvent::EventsMissed { missed: 1 }));
     }
 
     #[test]
