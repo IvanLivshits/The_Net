@@ -12,7 +12,7 @@ use crate::{
 const VERSION: u8 = 0x01;
 const PREFIX: &str = "tni_";
 const NODE_LENGTH: usize = 32;
-const SECRET_LENGTH: usize = 18;
+pub(crate) const SECRET_LENGTH: usize = 18;
 const CHECKSUM_LENGTH: usize = 4;
 const BODY_LENGTH: usize = 1 + NODE_LENGTH + SECRET_LENGTH;
 const LENGTH: usize = BODY_LENGTH + CHECKSUM_LENGTH;
@@ -39,6 +39,18 @@ impl Invite {
     /// The node that made the invite. The new device dials this node.
     pub fn root(&self) -> NodeId {
         self.root
+    }
+
+    pub(crate) fn secret(&self) -> &[u8; SECRET_LENGTH] {
+        &self.secret
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_secret(root: NodeId, secret: [u8; SECRET_LENGTH]) -> Self {
+        Self {
+            root,
+            secret: Zeroizing::new(secret),
+        }
     }
 
     /// Writes the invite as text that a person can copy: `tni_` and 88 characters of

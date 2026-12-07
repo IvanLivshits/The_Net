@@ -1831,6 +1831,7 @@ dependencies = [
  "ml-dsa",
  "n0-future",
  "sha2",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",
