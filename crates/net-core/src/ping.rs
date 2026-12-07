@@ -52,7 +52,7 @@ pub(crate) async fn ping(conn: &Connection, seq: u32) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use super::{MAX_PAYLOAD, ping};
     use crate::{
@@ -66,7 +66,9 @@ mod tests {
 
     async fn connect(dialer: &Node, listener: &Node) -> iroh::endpoint::Connection {
         let conn = dialer.connect(listener.id()).await.unwrap();
-        greet(&conn, &Hello::new(None)).await.unwrap();
+        greet(&conn, &Hello::new(None, Arc::default()))
+            .await
+            .unwrap();
         conn
     }
 
@@ -76,6 +78,7 @@ mod tests {
             discovery: Discovery::Local(directory.clone()),
             port: None,
             proof: None,
+            revocation: None,
         };
         Node::bind(config).await.unwrap()
     }

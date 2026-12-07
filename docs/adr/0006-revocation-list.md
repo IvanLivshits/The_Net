@@ -28,6 +28,7 @@ A device certificate has no expiry ([ADR 0004](0004-device-certificate.md)), so 
 ## Consequences
 
 - With a hybrid root key, a list with one node has 3455 bytes: 79 bytes of signed fields, 2 bytes of length and a signature of 3374 bytes. Each more node adds 32 bytes.
+- A node checks the list in the hello, after the proof and the person of the peer. A node that takes a newer list closes its open connections to the devices that the list revokes. A node that its own list names stops.
 - A device that has not received the newest list still accepts a revoked device. Task 1.7.3 sends the list between the devices of a person. Until a device hears from a device that has the newest list, it does not know.
 - Revocation does not end. A list only grows, and a node cannot leave it. A device that comes back gets a new key and a new certificate.
 - A person can revoke at most 1024 devices with this format version.

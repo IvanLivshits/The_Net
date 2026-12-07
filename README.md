@@ -118,6 +118,8 @@ Show the proof that is stored on this device.
 net device show
 ```
 
+If a revocation list is stored next to the node key, the command also prints one line for it: `revoked list: version 2 (3 devices)`.
+
 Add a device to your person with an invite. This is the short way: it replaces `net id`, `net device issue` and `net device install`.
 
 On the machine that holds the root keys:
@@ -147,6 +149,8 @@ With `--qr`, the command also draws the invite as a QR code, for a device that h
 After your answer the new device stores its proof next to its node key and prints the person, the device, the role and the name.
 
 `net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Two nodes exchange their proofs when they connect, and each prints a line for the other: `peer <key> person <id>`. A node with a proof talks only to the devices of its person and rejects every other node. A node without a proof is open: it talks to every node, and the person of such a peer is `none`. `net listen` prints its policy in the `access` line.
+
+A node also reads the revocation list of its person, if the file `~/.thenet/node.revoked` exists. The file is a copy of `root/revoked.list` from the machine that holds the root keys. No command makes or sends the list yet: copy the file by hand. A node with the list rejects each device on it, and `net listen` prints `[x] <key> rejected: the peer is a revoked device`. A node does not start if the list is damaged, belongs to another person, or names the node itself.
 
 ### Global flags
 

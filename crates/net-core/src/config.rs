@@ -2,7 +2,9 @@ use std::{fmt, str::FromStr};
 
 use iroh::{EndpointAddr, EndpointId, RelayUrl, address_lookup::MemoryLookup};
 
-use crate::{device_proof::DeviceProof, error::Error, identity::Identity};
+use crate::{
+    device_proof::DeviceProof, error::Error, identity::Identity, revocation::RevocationList,
+};
 
 /// What a node needs to start.
 #[derive(Debug)]
@@ -15,6 +17,8 @@ pub struct NodeConfig {
     pub port: Option<u16>,
     /// The proof that this node is a device of a person. It must be a proof for this node.
     pub proof: Option<DeviceProof>,
+    /// The revocation list of the person of the node. Only a node with a proof takes one.
+    pub revocation: Option<RevocationList>,
 }
 
 /// The service that turns a node key into a way to reach that node.

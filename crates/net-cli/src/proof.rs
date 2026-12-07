@@ -4,25 +4,38 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use net_core::{DeviceProof, Discovery, Error, Identity, NodeConfig, NodeId, RelayAddr};
+use net_core::{
+    DeviceProof, Discovery, Error, Identity, NodeConfig, NodeId, RelayAddr, RevocationList,
+};
 
-use crate::output::proof_refusal;
+use crate::output::{
+    THIS_DEVICE_IS_REVOKED, list_without_proof, proof_refusal, revocation_refusal,
+};
 
 pub const TEXT_LIMIT: usize = 32 * 1024;
 
 const EXTENSION: &str = "proof";
+const REVOKED_EXTENSION: &str = "revoked";
 
 pub fn proof_path(key_file: &Path) -> PathBuf {
-    if key_file
+    beside(key_file, EXTENSION)
+}
+
+pub fn revoked_path(key_file: &Path) -> PathBuf {
+    beside(key_file, REVOKED_EXTENSION)
+}
+
+fn beside(key_file: &Path, wanted: &str) -> PathBuf {
+    let taken = key_file
         .extension()
-        .is_some_and(|extension| extension == EXTENSION)
-    {
+        .is_some_and(|extension| extension == EXTENSION || extension == REVOKED_EXTENSION);
+    if taken {
         let mut name = key_file.as_os_str().to_owned();
         name.push(".");
-        name.push(EXTENSION);
+        name.push(wanted);
         PathBuf::from(name)
     } else {
-        key_file.with_extension(EXTENSION)
+        key_file.with_extension(wanted)
     }
 }
 
@@ -63,13 +76,40 @@ pub fn node_config(
     relay: Option<RelayAddr>,
     port: Option<u16>,
 ) -> Result<NodeConfig> {
-    let proof = installed(&proof_path(key_file), Some(identity.id()))?;
+    let own = identity.id();
+    let proof = installed(&proof_path(key_file), Some(own))?;
+    let revocation = revocation(&revoked_path(key_file), proof.as_ref())?;
+    if revocation.as_ref().is_some_and(|list| list.contains(&own)) {
+        bail!(THIS_DEVICE_IS_REVOKED);
+    }
     Ok(NodeConfig {
         identity,
         discovery: Discovery::Public { relay },
         port,
         proof,
+        revocation,
     })
+}
+
+pub fn revocation(path: &Path, proof: Option<&DeviceProof>) -> Result<Option<RevocationList>> {
+    let list = match RevocationList::load(path) {
+        Ok(list) => list,
+        Err(Error::RevocationListMissing { .. }) => return Ok(None),
+        Err(error) => return Err(refuse_list(path, error)),
+    };
+    let Some(proof) = proof else {
+        bail!(list_without_proof(path));
+    };
+    list.verify(proof.record())
+        .map_err(|error| refuse_list(path, error))?;
+    Ok(Some(list))
+}
+
+fn refuse_list(path: &Path, error: Error) -> anyhow::Error {
+    match revocation_refusal(&error) {
+        Some(text) => anyhow!("{}: {text}", path.display()),
+        None => error.into(),
+    }
 }
 
 pub fn refuse_proof(error: Error) -> anyhow::Error {
@@ -94,10 +134,15 @@ mod tests {
         path::Path,
     };
 
-    use net_core::{DeviceProof, DeviceRole, Discovery, Identity};
+    use net_core::{DeviceProof, DeviceRole, Discovery, Identity, RevocationList};
 
-    use super::{TEXT_LIMIT, installed, node_config, proof_path, read_text, refuse_proof};
-    use crate::testing::{TempDir, proof_for};
+    use super::{
+        TEXT_LIMIT, installed, node_config, proof_path, read_text, refuse_proof, revoked_path,
+    };
+    use crate::{
+        output::{THIS_DEVICE_IS_REVOKED, list_without_proof},
+        testing::{TempDir, plain_store, proof_for},
+    };
 
     struct Device {
         dir: TempDir,
@@ -155,6 +200,144 @@ mod tests {
             proof_path(Path::new("/h/node.proof")),
             Path::new("/h/node.proof.proof")
         );
+    }
+
+    fn revoked(nodes: &[net_core::NodeId]) -> RevocationList {
+        let dir = TempDir::new("root");
+        let store = plain_store(&dir);
+        let own = Identity::generate().id();
+        nodes
+            .iter()
+            .map(|node| store.revoke(*node, own, None).unwrap())
+            .next_back()
+            .unwrap()
+    }
+
+    fn with_proof() -> Device {
+        let device = Device::new();
+        device
+            .proof
+            .install(&device.dir.file("node.proof"), &device.identity.id())
+            .unwrap();
+        device
+    }
+
+    #[test]
+    fn the_list_lies_next_to_the_key_under_the_same_name() {
+        for (key, list) in [
+            ("/h/.thenet/node.key", "/h/.thenet/node.revoked"),
+            ("/h/.thenet/dev.key", "/h/.thenet/dev.revoked"),
+            ("/h/.thenet/node", "/h/.thenet/node.revoked"),
+            ("/h/node.revoked", "/h/node.revoked.revoked"),
+            ("/h/node.proof", "/h/node.proof.revoked"),
+        ] {
+            assert_eq!(revoked_path(Path::new(key)), Path::new(list));
+        }
+        assert_eq!(
+            proof_path(Path::new("/h/node.revoked")),
+            Path::new("/h/node.revoked.proof")
+        );
+    }
+
+    #[test]
+    fn a_node_with_the_list_of_its_person_gets_it_in_the_configuration() {
+        let device = with_proof();
+        let list = revoked(&[stranger().cert().node(), stranger().cert().node()]);
+        write(device.dir.file("node.revoked"), list.to_canonical_bytes()).unwrap();
+
+        let config = device.config().unwrap();
+
+        assert_eq!(config.revocation, Some(list));
+    }
+
+    #[test]
+    fn a_node_without_a_list_file_gets_a_configuration_without_a_list() {
+        let config = with_proof().config().unwrap();
+
+        assert!(config.proof.is_some());
+        assert_eq!(config.revocation, None);
+    }
+
+    #[test]
+    fn a_list_file_that_is_broken_is_refused() {
+        let device = with_proof();
+        let path = device.dir.file("node.revoked");
+        write(&path, b"not a list").unwrap();
+
+        let text = device.config().unwrap_err().to_string();
+
+        assert!(
+            text.starts_with(&format!(
+                "{}: this is not a revocation list: ",
+                path.display()
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_list_with_a_changed_signature_is_refused() {
+        let device = with_proof();
+        let path = device.dir.file("node.revoked");
+        let mut bytes = revoked(&[stranger().cert().node()]).to_canonical_bytes();
+        *bytes.last_mut().unwrap() ^= 0x01;
+        write(&path, bytes).unwrap();
+
+        let text = device.config().unwrap_err().to_string();
+
+        assert!(
+            text.starts_with(&format!(
+                "{}: the revocation list is not valid: ",
+                path.display()
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_list_of_another_person_is_refused() {
+        let device = with_proof();
+        let own = device.proof.cert().person_id();
+        let path = device.dir.file("node.revoked");
+        let mut bytes = revoked(&[stranger().cert().node()]).to_canonical_bytes();
+        bytes[1] ^= 0x01;
+        let foreign = RevocationList::from_canonical_bytes(&bytes).unwrap();
+        write(&path, bytes).unwrap();
+
+        let text = device.config().unwrap_err().to_string();
+
+        assert_ne!(foreign.person_id(), own);
+        assert_eq!(
+            text,
+            format!(
+                "{}: this revocation list belongs to {}, this device belongs to {own}.",
+                path.display(),
+                foreign.person_id()
+            )
+        );
+    }
+
+    #[test]
+    fn a_list_on_a_device_without_a_proof_is_refused() {
+        let device = Device::new();
+        let path = device.dir.file("node.revoked");
+        let list = revoked(&[stranger().cert().node()]);
+        write(&path, list.to_canonical_bytes()).unwrap();
+
+        let text = device.config().unwrap_err().to_string();
+
+        assert_eq!(text, list_without_proof(&path));
+    }
+
+    #[test]
+    fn a_device_that_its_list_names_does_not_get_a_configuration() {
+        let device = with_proof();
+        let list = revoked(&[stranger().cert().node(), device.identity.id()]);
+        write(device.dir.file("node.revoked"), list.to_canonical_bytes()).unwrap();
+
+        let text = device.config().unwrap_err().to_string();
+
+        assert_eq!(text, THIS_DEVICE_IS_REVOKED);
     }
 
     #[test]

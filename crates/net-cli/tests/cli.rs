@@ -1589,6 +1589,50 @@ fn device_install_takes_exactly_one_source() {
 }
 
 #[test]
+fn device_show_prints_the_line_of_the_revocation_list() {
+    let issued = issued("revoked");
+    let key_file = issued.dir.file("device.key");
+    let install = device(&key_file, &["install", &issued.proof]);
+    assert!(install.status.success(), "{}", stderr(&install));
+    let before = device(&key_file, &["show"]);
+    let passphrase = net_core::Passphrase::new(PASSPHRASE.to_string());
+    let store = net_core::RootStore::new(&issued.dir.file("root"));
+    let own: net_core::NodeId = issued.node.parse().unwrap();
+    for _ in 0..2 {
+        let other = net_core::Identity::generate().id();
+        store.revoke(other, own, Some(&passphrase)).unwrap();
+    }
+    std::fs::copy(
+        issued.dir.file("root").join("revoked.list"),
+        issued.dir.file("device.revoked"),
+    )
+    .unwrap();
+
+    let show = device(&key_file, &["show"]);
+
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert!(!stdout(&before).contains("revoked list"));
+    assert_eq!(
+        stdout(&show).lines().last(),
+        Some("revoked list: version 2 (2 devices)")
+    );
+    assert_eq!(
+        stdout(&show).lines().count(),
+        stdout(&before).lines().count() + 1
+    );
+
+    std::fs::write(issued.dir.file("device.revoked"), b"broken").unwrap();
+    let broken = device(&key_file, &["show"]);
+
+    assert!(!broken.status.success());
+    assert!(
+        stderr(&broken).contains("this is not a revocation list"),
+        "{}",
+        stderr(&broken)
+    );
+}
+
+#[test]
 fn device_show_without_a_proof_points_to_device_issue_and_creates_nothing() {
     let dir = TempDir::new("show-none");
     let key_file = dir.file("device.key");

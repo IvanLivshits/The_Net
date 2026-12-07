@@ -11,6 +11,7 @@ async fn node(directory: &LocalDirectory) -> Node {
         discovery: Discovery::Local(directory.clone()),
         port: None,
         proof: None,
+        revocation: None,
     };
     Node::bind(config).await.unwrap()
 }
@@ -39,6 +40,7 @@ async fn a_node_has_the_id_of_its_identity() {
         discovery: Discovery::Local(LocalDirectory::new()),
         port: None,
         proof: None,
+        revocation: None,
     })
     .await
     .unwrap();
@@ -185,6 +187,7 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
         discovery: Discovery::Local(directory.clone()),
         port: None,
         proof: Some(own),
+        revocation: None,
     })
     .await
     .unwrap();

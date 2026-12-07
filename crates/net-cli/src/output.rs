@@ -1,8 +1,8 @@
 use std::{io, path::Path, time::Duration};
 
 use net_core::{
-    Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId, RootSlot,
-    RootStatus, Route,
+    Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId,
+    RevocationList, RootSlot, RootStatus, Route,
 };
 
 use crate::{
@@ -133,6 +133,46 @@ pub fn proof_refusal(error: &Error) -> Option<String> {
         }
         _ => save_refusal(error),
     }
+}
+
+const REVOKED_PEER: &str = "the peer is a revoked device";
+
+pub const THIS_DEVICE_IS_REVOKED: &str = "this device is revoked: the revocation list of its person names it. \
+     It does not connect to the devices of the person any more.";
+
+pub fn revocation_refusal(error: &Error) -> Option<String> {
+    match error {
+        Error::InvalidRevocationFile { source, .. } => Some(match source.downcast_ref::<Error>() {
+            Some(Error::InvalidRevocationList(reason)) => {
+                format!("this is not a revocation list: {reason}.")
+            }
+            _ => format!("this is not a revocation list: {source}."),
+        }),
+        Error::RevocationPersonMismatch { expected, found } => Some(format!(
+            "this revocation list belongs to {found}, this device belongs to {expected}."
+        )),
+        Error::BadSignature | Error::UnknownRootSeq(_) => {
+            Some(format!("the revocation list is not valid: {error}."))
+        }
+        _ => None,
+    }
+}
+
+pub fn list_without_proof(path: &Path) -> String {
+    format!(
+        "{} is a revocation list, and this device has no device proof to check it with. \
+         Install the proof, or remove the file.",
+        path.display()
+    )
+}
+
+pub fn revoked_line(list: &RevocationList) -> String {
+    let count = list.nodes().len();
+    let devices = if count == 1 { "device" } else { "devices" };
+    format!(
+        "revoked list: version {} ({count} {devices})",
+        list.version()
+    )
 }
 
 pub fn proof_text(proof: &DeviceProof) -> String {
@@ -328,11 +368,15 @@ pub fn dial_event_line(event: &NetEvent) -> Option<String> {
 pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<String> {
     match error {
         Error::RejectedByPeer if has_proof => Some(format!(
-            "this device does not belong to the person of {}",
+            "{} rejected this device: it belongs to another person, or this device is revoked",
             peer.short()
         )),
         Error::RejectedByPeer => Some(format!(
             "this device has no device proof; {} accepts only devices of its person",
+            peer.short()
+        )),
+        Error::PeerRejected(REVOKED_PEER) => Some(format!(
+            "{} is a revoked device of your person",
             peer.short()
         )),
         Error::PeerRejected(reason) => Some(format!(
@@ -382,14 +426,15 @@ mod tests {
     use crate::{
         input::InputError,
         passphrase::PassphraseError,
-        testing::{OLD_PERSON, proof_for},
+        testing::{OLD_PERSON, TempDir, plain_store, proof_for},
     };
 
     use super::{
-        NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
-        event_line, export_warning, file_exists, identity_exists, import_notice, import_prompt,
-        init_notice, input_refusal, install_notice, issue_notice, ms, passphrase_refusal,
-        peer_line, person_line, ping_line, proof_refusal, proof_text, root_refusal, route_text,
+        NO_PROOF, THIS_DEVICE_IS_REVOKED, access_line, current_route_text, dial_event_line,
+        dial_hint, dial_refusal, event_line, export_warning, file_exists, identity_exists,
+        import_notice, import_prompt, init_notice, input_refusal, install_notice, issue_notice,
+        list_without_proof, ms, passphrase_refusal, peer_line, person_line, ping_line,
+        proof_refusal, proof_text, revocation_refusal, revoked_line, root_refusal, route_text,
         save_refusal, show_text,
     };
 
@@ -478,16 +523,110 @@ mod tests {
     }
 
     #[test]
+    fn a_revoked_peer_is_shown_in_the_format_of_a_rejection() {
+        let peer: NodeId = NODE.parse().unwrap();
+
+        assert_eq!(
+            event_line(&NetEvent::PeerRejected {
+                peer,
+                person: Some(OLD_PERSON.parse().unwrap()),
+                reason: "the peer is a revoked device",
+                direction: Direction::Incoming
+            })
+            .unwrap(),
+            "[x] bf585af6f8 rejected: the peer is a revoked device"
+        );
+    }
+
+    #[test]
+    fn the_line_of_the_list_gives_its_version_and_counts_its_devices() {
+        let own: NodeId = NODE.parse().unwrap();
+        let dir = TempDir::new("line");
+        let store = plain_store(&dir);
+        let one = store
+            .revoke(net_core::Identity::generate().id(), own, None)
+            .unwrap();
+        let two = store
+            .revoke(net_core::Identity::generate().id(), own, None)
+            .unwrap();
+
+        assert_eq!(revoked_line(&one), "revoked list: version 1 (1 device)");
+        assert_eq!(revoked_line(&two), "revoked list: version 2 (2 devices)");
+    }
+
+    #[test]
+    fn a_list_that_is_refused_is_explained() {
+        let found: PersonId = OLD_PERSON.parse().unwrap();
+        let invalid = Error::InvalidRevocationFile {
+            path: PathBuf::from("/h/node.revoked"),
+            source: Box::new(Error::InvalidRevocationList("the version is not known")),
+        };
+
+        assert_eq!(
+            revocation_refusal(&invalid).unwrap(),
+            "this is not a revocation list: the version is not known."
+        );
+        assert_eq!(
+            revocation_refusal(&Error::InvalidRevocationFile {
+                path: PathBuf::from("/h/node.revoked"),
+                source: Box::new(Error::BadSignature),
+            })
+            .unwrap(),
+            format!("this is not a revocation list: {}.", Error::BadSignature)
+        );
+        assert_eq!(
+            revocation_refusal(&Error::RevocationPersonMismatch {
+                expected: found,
+                found
+            })
+            .unwrap(),
+            format!(
+                "this revocation list belongs to {OLD_PERSON}, this device belongs to {OLD_PERSON}."
+            )
+        );
+        assert!(
+            revocation_refusal(&Error::BadSignature)
+                .unwrap()
+                .starts_with("the revocation list is not valid: ")
+        );
+        assert!(
+            revocation_refusal(&Error::UnknownRootSeq(4))
+                .unwrap()
+                .starts_with("the revocation list is not valid: ")
+        );
+        assert_eq!(revocation_refusal(&Error::ConnectTimeout), None);
+        assert_eq!(
+            list_without_proof(Path::new("/h/node.revoked")),
+            "/h/node.revoked is a revocation list, and this device has no device proof to check it with. \
+             Install the proof, or remove the file."
+        );
+        assert_eq!(
+            THIS_DEVICE_IS_REVOKED,
+            "this device is revoked: the revocation list of its person names it. \
+             It does not connect to the devices of the person any more."
+        );
+    }
+
+    #[test]
     fn a_rejected_dial_is_explained() {
         let peer: NodeId = NODE.parse().unwrap();
 
         assert_eq!(
             dial_refusal(&Error::RejectedByPeer, peer, true).unwrap(),
-            "this device does not belong to the person of bf585af6f8"
+            "bf585af6f8 rejected this device: it belongs to another person, or this device is revoked"
         );
         assert_eq!(
             dial_refusal(&Error::RejectedByPeer, peer, false).unwrap(),
             "this device has no device proof; bf585af6f8 accepts only devices of its person"
+        );
+        assert_eq!(
+            dial_refusal(
+                &Error::PeerRejected("the peer is a revoked device"),
+                peer,
+                true
+            )
+            .unwrap(),
+            "bf585af6f8 is a revoked device of your person"
         );
         for has_proof in [true, false] {
             assert_eq!(

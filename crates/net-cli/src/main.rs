@@ -36,7 +36,7 @@ use crate::{
         NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
         event_line, export_warning, file_exists, identity_exists, import_notice, import_prompt,
         init_notice, input_refusal, install_notice, issue_notice, passphrase_refusal, peer_line,
-        person_line, ping_line, root_refusal, save_refusal, show_text, status_text,
+        person_line, ping_line, revoked_line, root_refusal, save_refusal, show_text, status_text,
     },
     pair::{
         Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, issuer, own_proof,
@@ -47,7 +47,9 @@ use crate::{
         self_notice,
     },
     passphrase::{PassphraseError, choose, unlock},
-    proof::{installed, node_config, proof_path, read_text, refuse_proof},
+    proof::{
+        installed, node_config, proof_path, read_text, refuse_proof, revocation, revoked_path,
+    },
     qr::Matrix,
 };
 
@@ -320,18 +322,23 @@ async fn device_show(key_file: PathBuf) -> Result<()> {
     let path = std::path::absolute(proof_path(&key_file))?;
     let target = path.clone();
 
-    let proof = tokio::task::spawn_blocking(move || {
+    let (proof, list) = tokio::task::spawn_blocking(move || {
         let own = if key_file.try_exists()? {
             Some(Identity::load_or_create(&key_file)?.id())
         } else {
             None
         };
-        installed(&target, own)
+        let proof = installed(&target, own)?;
+        let list = revocation(&revoked_path(&key_file), proof.as_ref())?;
+        anyhow::Ok((proof, list))
     })
     .await??;
     match proof {
         Some(proof) => {
             println!("{}", show_text(&proof, &path));
+            if let Some(list) = list {
+                println!("{}", revoked_line(&list));
+            }
             Ok(())
         }
         None => bail!(NO_PROOF),

@@ -18,12 +18,14 @@ use crate::{
     device_proof::DeviceProof,
     error::{Error, Result, report},
     event::{ConnectionFailure, Direction, Events, NetEvent},
-    hello::{ALPN, Hello, Refusal, answer, greet},
+    hello::{ALPN, Hello, Refusal, answer, greet, rejected_by_peer},
     id::NodeId,
     invite::Invite,
     pair::{self, Hosting, LIFETIME, PairCode, PairFailure, Pairing, join, serve as serve_pairing},
     paths::watch_paths,
     ping::serve,
+    registry::{Entry, REVOKED, Registry},
+    revocation::RevocationList,
 };
 
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,18 +44,30 @@ pub struct Node {
     proof: Option<DeviceProof>,
     hello: Arc<Hello>,
     pairing: Arc<Pairing>,
+    registry: Arc<Registry>,
 }
 
 impl Node {
     /// Starts a node with the given configuration.
     ///
     /// A proof in the configuration is verified first. The node does not start with a proof
-    /// that is not valid or that was issued for another node.
+    /// that is not valid or that was issued for another node. A revocation list is verified
+    /// with the record of the proof. The node does not start with a list that is not valid,
+    /// with a list and no proof, or with a list that names the node.
     pub async fn bind(config: NodeConfig) -> Result<Self> {
+        let own = config.identity.id();
         if let Some(proof) = &config.proof {
-            proof.belongs_to(&config.identity.id())?;
+            proof.belongs_to(&own)?;
         }
-        let hello = Arc::new(Hello::new(config.proof.as_ref()));
+        if let Some(list) = &config.revocation {
+            let proof = config.proof.as_ref().ok_or(Error::RevocationNeedsProof)?;
+            list.verify(proof.record())?;
+            if list.contains(&own) {
+                return Err(Error::ThisDeviceIsRevoked);
+            }
+        }
+        let registry = Arc::new(Registry::new(config.revocation));
+        let hello = Arc::new(Hello::new(config.proof.as_ref(), registry.clone()));
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
@@ -88,6 +102,7 @@ impl Node {
             proof: config.proof,
             hello,
             pairing,
+            registry,
         })
     }
 
@@ -102,6 +117,50 @@ impl Node {
     /// The proof that this node is a device of a person, if the node has one.
     pub fn proof(&self) -> Option<&DeviceProof> {
         self.proof.as_ref()
+    }
+
+    /// The revocation list that this node checks its peers against, if it has one.
+    pub fn revocation_list(&self) -> Option<RevocationList> {
+        self.registry.list().map(|list| (*list).clone())
+    }
+
+    /// Gives the node a newer revocation list of its person.
+    ///
+    /// The list is verified with the record of the proof of the node. Returns `false`, and
+    /// changes nothing, if the node already has a list with that version or a higher one.
+    /// The node then closes its open connections to the devices that the new list revokes.
+    /// If the list names this node, the node takes the list, closes all its connections,
+    /// accepts and dials no more, and returns [`Error::ThisDeviceIsRevoked`].
+    pub async fn update_revocation_list(&self, list: RevocationList) -> Result<bool> {
+        let proof = self.proof.as_ref().ok_or(Error::RevocationNeedsProof)?;
+        let record = proof.record().clone();
+        let list = tokio::task::spawn_blocking(move || list.verify(&record).map(|()| list))
+            .await
+            .map_err(|_| Error::RevocationNotChecked)??;
+
+        let names_this_node = list.contains(&self.id());
+        let Some(revoked) = self.registry.replace(list) else {
+            return Ok(false);
+        };
+        for open in revoked {
+            open.reject();
+            let _ = self.events.send(NetEvent::PeerRejected {
+                peer: open.peer,
+                person: open.person,
+                reason: REVOKED,
+                direction: open.direction,
+            });
+        }
+        if names_this_node {
+            self.stop().await;
+            return Err(Error::ThisDeviceIsRevoked);
+        }
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn registry_open(&self) -> usize {
+        self.registry.open()
     }
 
     /// The key other nodes use to reach this one.
@@ -125,13 +184,13 @@ impl Node {
         watch_paths(&conn, id, events.clone());
 
         match greet(&conn, &self.hello).await {
-            Ok(peer) => {
+            Ok((peer, entry)) => {
                 let _ = events.send(NetEvent::PeerIdentified {
                     peer: id,
                     person: peer.person(),
                     direction,
                 });
-                tokio::spawn(watch_close(conn.clone(), id, events.clone()));
+                tokio::spawn(watch_close(conn.clone(), id, entry, events.clone()));
                 Ok(Connection::new(conn, peer))
             }
             Err(refusal) => {
@@ -219,6 +278,10 @@ impl Node {
 
     /// Stops the node and closes its connections.
     pub async fn close(self) {
+        self.stop().await;
+    }
+
+    async fn stop(&self) {
         if let Some(directory) = &self.directory {
             directory.remove(self.endpoint.id());
         }
@@ -346,13 +409,17 @@ async fn welcome(
     watch_paths(&conn, peer, events.clone());
 
     match answer(&conn, hello).await {
-        Ok(identified) => {
+        Ok((identified, entry)) => {
             let _ = events.send(NetEvent::PeerIdentified {
                 peer,
                 person: identified.person(),
                 direction,
             });
             serve(&conn, peer, &events).await;
+            drop(entry);
+            if rejected_by_peer(&conn) {
+                let _ = events.send(NetEvent::RejectedByPeer { peer, direction });
+            }
         }
         Err(refusal) => {
             let _ = events.send(refused(peer, direction, &refusal));
@@ -364,13 +431,16 @@ async fn welcome(
 async fn watch_close(
     conn: iroh::endpoint::Connection,
     peer: NodeId,
+    entry: Entry,
     events: broadcast::Sender<NetEvent>,
 ) {
+    let direction = Direction::Outgoing;
     conn.closed().await;
-    let _ = events.send(NetEvent::Disconnected {
-        peer,
-        direction: Direction::Outgoing,
-    });
+    drop(entry);
+    if rejected_by_peer(&conn) {
+        let _ = events.send(NetEvent::RejectedByPeer { peer, direction });
+    }
+    let _ = events.send(NetEvent::Disconnected { peer, direction });
 }
 
 fn refused(peer: NodeId, direction: Direction, refusal: &Refusal) -> NetEvent {
@@ -406,6 +476,7 @@ mod tests {
             discovery: Discovery::Local(LocalDirectory::new()),
             port: None,
             proof,
+            revocation: None,
         }
     }
 

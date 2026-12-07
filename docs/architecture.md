@@ -93,7 +93,13 @@ The certificate of a device:
 - `RevocationList` is the list of the devices that a person revoked, signed by the root key. [ADR 0006](adr/0006-revocation-list.md) decides the format. It has a version that starts at 1, and at most 1024 nodes. `verify(record)` checks the person, `root_seq` and the signature. `contains(node)` tells if a node is revoked. `is_newer_than(other)` is true only for a higher version of the same person.
 - `RootStore::revoke(node, own, passphrase)` adds a node to the stored list, signs the list with the next version and replaces the file `revoked.list` in one step. `own` is the node of the machine that holds the store: it cannot revoke itself. A node that is already revoked is an error. On an error nothing is written. The temporary file `revoked.list.tmp` is a lock: if it exists, the call fails with `RevocationBusy`.
 - `RootStore::revocation_list` returns the stored list after it verified it, or `None` if the file does not exist. A file that is damaged is an error.
-- Planned: nodes check the list in the hello (1.7.2). The commands and the way to the other devices come in 1.7.3.
+- `RevocationList::load(path)` reads a list from a file that holds its canonical bytes. It checks the layout only: the caller verifies the list.
+- `NodeConfig::revocation` gives a node the list of its person. `Node::bind` verifies the list with the record of the proof of the node. The node does not start with a list and no proof (`RevocationNeedsProof`), or with a list that names the node (`ThisDeviceIsRevoked`).
+- `Node::revocation_list` returns the list that the node uses now.
+- `Node::update_revocation_list(list)` verifies a list and takes it only if its version is higher than the version of the current list. For an equal or older list it returns `false` and changes nothing. After it took the list, the node closes its open connections to the devices that the list revokes.
+- If the new list names the node itself, the node takes the list and stops: it closes all its connections, and it accepts and dials no more. The call returns `ThisDeviceIsRevoked`. The caller then calls `close`.
+- The node keeps the current list and a table of its open connections behind one lock. A connection enters the table after a good hello, and leaves it when it closes. The check of a peer and its entry into the table are one step under the lock. A change of the list is also one step under the lock. So a hello and a change of the list never leave a revoked peer connected.
+- Planned: the commands and the way to the other devices come in 1.7.3.
 - `RootStore::issue_device` issues a certificate for a node and returns the proof. It runs the checks of `status` first. Then it decrypts the current root key with the passphrase and checks the key against the inception record. It verifies the proof before it returns it, and it writes nothing. `net device issue` calls it and gives the time of the system clock.
 
 - `DeviceProof::load` reads a proof from a file of at most 16 KiB and verifies it.
@@ -148,7 +154,7 @@ into lines of text:
 - `PairRequested`, `Paired`, `PairFailed`: a device asked to join through the invite that this node hosts, got its certificate, or did not get it. The node sends `Paired` and `PairFailed` after the device closed the connection, or 5 seconds after the answer. So the answer has reached the device when the event comes.
 - `EventsMissed`: the reader was too slow and events were dropped.
 
-Both sides of a connection get the same events in the same order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer` comes next. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
+Both sides of a connection get their events in a fixed order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer` comes next. After `PeerIdentified`, one more event can come if a node rejects the peer later: `PeerRejected` on the node that rejects, and `RejectedByPeer` on the other node. This occurs when a node takes a revocation list that names a connected peer, and when a dialer rejects an acceptor that already admitted it. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
 
 ## Boundary with iroh
 
@@ -180,8 +186,9 @@ The access policy follows the proof of the node:
 - A node with a proof admits only the devices of its person. The peer must send a valid proof, and the `PersonId` of that proof must be the `PersonId` of the node.
 - A node without a proof is open and admits every peer.
 - A node checks the proof first and applies the policy second. A proof that is not valid is always a failed hello with the code 1, also when it names another person.
-- A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof" or "the peer is a device of another person".
-- The acceptor sends its proof only after it admits the dialer, so it never shows its `PersonId` or its device name to a peer that it rejects.
+- A node with a revocation list also rejects a peer whose `NodeId` is on the list. It checks this last: after the proof and after the person. So a device of another person gets the reason of another person, also when the list names it.
+- A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof", "the peer is a device of another person" or "the peer is a revoked device".
+- The acceptor sends its proof only after it admits the dialer, so it never shows its `PersonId` or its device name to a peer that it rejects. The acceptor checks the revocation list and puts the connection into its table in one step, before it sends its proof. So it never sends its proof to a device that its list revokes at that moment.
 - The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer` from `dial` and emits `NetEvent::RejectedByPeer`.
 
 ## Pairing
