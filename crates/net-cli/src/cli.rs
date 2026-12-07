@@ -114,6 +114,18 @@ pub enum PairCmd {
             help = "Name of this device, for people to read: at most 64 bytes [default: the host name]"
         )]
         name: Option<DeviceName>,
+        #[arg(
+            long,
+            help = "If this device has a proof, reset it first: it forgets the proof and gets a new key. \
+                    Use this to give the device to another person"
+        )]
+        reset: bool,
+        #[arg(
+            long,
+            requires = "reset",
+            help = "With `--reset`: do not ask for the confirmation"
+        )]
+        yes: bool,
     },
 }
 
@@ -681,15 +693,43 @@ mod tests {
             ),
         ] {
             let Cmd::Pair {
-                cmd: PairCmd::Join { invite, name },
+                cmd:
+                    PairCmd::Join {
+                        invite,
+                        name,
+                        reset,
+                        yes,
+                    },
             } = Cli::try_parse_from(args).unwrap().cmd
             else {
                 panic!("expected pair join");
             };
 
             assert_eq!(invite, text);
+            assert!(!reset && !yes);
             assert_eq!(name.as_ref().map(|name| name.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn pair_join_takes_yes_only_together_with_reset() {
+        let flags = |args: &[&str]| {
+            let all = [&["net", "pair", "join", "-"], args].concat();
+            Cli::try_parse_from(all).map(|cli| match cli.cmd {
+                Cmd::Pair {
+                    cmd: PairCmd::Join { reset, yes, .. },
+                } => (reset, yes),
+                _ => panic!("expected pair join"),
+            })
+        };
+
+        assert_eq!(flags(&["--reset"]).unwrap(), (true, false));
+        assert_eq!(flags(&["--reset", "--yes"]).unwrap(), (true, true));
+        assert_eq!(flags(&["--yes", "--reset"]).unwrap(), (true, true));
+        assert_eq!(
+            flags(&["--yes"]).unwrap_err().kind(),
+            ErrorKind::MissingRequiredArgument
+        );
     }
 
     #[test]

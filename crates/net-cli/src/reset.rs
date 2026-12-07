@@ -1,13 +1,18 @@
 use std::{io::BufRead, path::Path};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow, bail};
 use net_core::{
-    DeviceProof, DeviceReset, Error, NodeId, Passphrase, PersonId, RevocationList, RootStore,
+    DeviceProof, DeviceReset, Error, Identity, NodeId, Passphrase, PersonId, RevocationList,
+    RootStore,
 };
 
 pub const NEEDS_TERMINAL: &str = "a reset needs your answer, and standard input is not a terminal. \
      Nothing was changed. Use `--yes` to reset without the question.";
 pub const NOT_CONFIRMED: &str = "Nothing was changed.";
+pub const HOLDS_ROOT_KEYS: &str = "This machine holds root keys. Giving it away would hand them over. \
+     First move them to another device (`net root export`, then `net root import` there) \
+     and remove the root directory. Nothing was changed.";
+pub const ROOT_KEYS_STAY: &str = "The root keys stay on this machine.";
 pub const REVOKE_QUESTION: &str = "Revoke the old key now? [y/N] ";
 
 const CONFIRMATION: &str = "reset";
@@ -89,11 +94,67 @@ pub fn forgot(owner: Owner) -> String {
     }
 }
 
+pub struct Files<'a> {
+    pub key: &'a Path,
+    pub proof: &'a Path,
+    pub list: &'a Path,
+    pub root: &'a Path,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub owner: Owner,
+    pub reset: DeviceReset,
+}
+
+pub fn reset_for_join(
+    files: &Files<'_>,
+    yes: bool,
+    terminal: bool,
+    ask: impl FnOnce(Owner) -> Option<String>,
+) -> Result<Option<Moved>> {
+    if files.root.try_exists()? {
+        bail!(HOLDS_ROOT_KEYS);
+    }
+    if !files.proof.try_exists()? {
+        return Ok(None);
+    }
+    let owner = owner(files.proof);
+    permitted(yes, terminal, || ask(owner)).map_err(|refusal| anyhow!(refusal))?;
+    let reset = Identity::reset(files.key, files.proof, files.list)?;
+    Ok(Some(Moved { owner, reset }))
+}
+
+pub fn previous_owner_hint(moved: &Moved) -> Option<String> {
+    moved.reset.old_node().map(|old| {
+        format!(
+            "The previous owner now revokes the old key of this device, \
+             on the machine that holds their root keys:\n  net device revoke {old}"
+        )
+    })
+}
+
+pub fn join_failed(reason: &anyhow::Error, moved: &Moved) -> String {
+    let mut text = format!(
+        "{reason:#}\nThis device is reset: it has a new key and no proof. \
+         To try again, get a new invite and run:\n  net pair join <new invite>"
+    );
+    if let Some(hint) = previous_owner_hint(moved) {
+        text.push('\n');
+        text.push_str(&hint);
+    }
+    text
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum OldKey {
     Revoked(RevocationList),
     NotRevoked { here: bool },
     Nothing,
+}
+
+pub fn offers_to_revoke(terminal: bool, yes: bool) -> bool {
+    terminal && !yes
 }
 
 pub struct Asking<R, P> {
@@ -157,8 +218,10 @@ mod tests {
     use net_core::{DeviceRole, Identity, RootStore};
 
     use super::{
-        Asking, NEEDS_TERMINAL, NOT_CONFIRMED, OldKey, Owner, forgot, no_key, owner, permitted,
-        question, read_line, report, revoke_failed, revoke_hint, revoked_here, settle_old_key,
+        Asking, Files, HOLDS_ROOT_KEYS, Moved, NEEDS_TERMINAL, NOT_CONFIRMED, OldKey, Owner,
+        ROOT_KEYS_STAY, forgot, join_failed, no_key, offers_to_revoke, owner, permitted,
+        previous_owner_hint, question, read_line, report, reset_for_join, revoke_failed,
+        revoke_hint, revoked_here, settle_old_key,
     };
     use crate::{
         proof::{proof_path, revoked_path},
@@ -316,6 +379,181 @@ mod tests {
             revoke: move || revoke,
             passphrase: |_: &RootStore| Ok(None),
         }
+    }
+
+    impl Machine {
+        fn device() -> Self {
+            let machine = Self::new();
+            std::fs::rename(machine.dir.file("root"), machine.dir.file("issuer")).unwrap();
+            Self {
+                store: RootStore::new(&machine.dir.file("issuer")),
+                dir: machine.dir,
+            }
+        }
+
+        fn join(
+            &self,
+            yes: bool,
+            terminal: bool,
+            typed: Option<&str>,
+        ) -> (anyhow::Result<Option<Moved>>, Option<Owner>) {
+            let (key, proof, list, root) = (
+                self.key(),
+                proof_path(&self.key()),
+                revoked_path(&self.key()),
+                self.dir.file("root"),
+            );
+            let files = Files {
+                key: &key,
+                proof: &proof,
+                list: &list,
+                root: &root,
+            };
+            let mut asked = None;
+            let result = reset_for_join(&files, yes, terminal, |owner| {
+                asked = Some(owner);
+                typed.map(str::to_string)
+            });
+            (result, asked)
+        }
+
+        fn id(&self) -> net_core::NodeId {
+            Identity::load_or_create(&self.key()).unwrap().id()
+        }
+    }
+
+    #[test]
+    fn a_join_with_reset_asks_and_then_resets_a_device_that_has_a_proof() {
+        let person = Owner::Person(OLD_PERSON.parse().unwrap());
+        for (yes, terminal, typed, asks) in [
+            (false, true, Some("reset\n"), true),
+            (true, true, None, false),
+            (true, false, None, false),
+        ] {
+            let machine = Machine::device();
+            let old = machine.pair();
+            std::fs::write(revoked_path(&machine.key()), b"a list").unwrap();
+
+            let (result, asked) = machine.join(yes, terminal, typed);
+
+            let moved = result.unwrap().unwrap();
+            assert_eq!(asked, asks.then_some(person));
+            assert_eq!(moved.owner, person);
+            assert_eq!(moved.reset.old_node(), Some(old));
+            assert_eq!(moved.reset.new_node(), machine.id());
+            assert_ne!(machine.id(), old);
+            assert!(!proof_path(&machine.key()).exists());
+            assert!(!revoked_path(&machine.key()).exists());
+        }
+    }
+
+    #[test]
+    fn a_join_with_reset_that_is_not_confirmed_changes_nothing() {
+        for (terminal, typed, refusal, asks) in [
+            (true, Some("yes\n"), NOT_CONFIRMED, true),
+            (true, None, NOT_CONFIRMED, true),
+            (false, Some("reset\n"), NEEDS_TERMINAL, false),
+        ] {
+            let machine = Machine::device();
+            let old = machine.pair();
+
+            let (result, asked) = machine.join(false, terminal, typed);
+
+            assert_eq!(result.unwrap_err().to_string(), refusal);
+            assert_eq!(asked.is_some(), asks);
+            assert_eq!(machine.id(), old);
+            assert!(proof_path(&machine.key()).exists());
+        }
+    }
+
+    #[test]
+    fn a_join_with_reset_on_a_device_without_a_proof_asks_nothing_and_keeps_the_key() {
+        let machine = Machine::device();
+        let old = machine.id();
+
+        let (result, asked) = machine.join(false, false, None);
+
+        assert_eq!(result.unwrap(), None);
+        assert_eq!(asked, None);
+        assert_eq!(machine.id(), old);
+    }
+
+    #[test]
+    fn a_join_with_reset_takes_a_proof_that_cannot_be_read() {
+        let machine = Machine::device();
+        let old = machine.id();
+        std::fs::write(proof_path(&machine.key()), b"broken").unwrap();
+
+        let (result, asked) = machine.join(false, true, Some("reset"));
+
+        let moved = result.unwrap().unwrap();
+        assert_eq!(asked, Some(Owner::Unreadable));
+        assert_eq!(moved.owner, Owner::Unreadable);
+        assert_eq!(moved.reset.old_node(), Some(old));
+        assert!(!proof_path(&machine.key()).exists());
+    }
+
+    #[test]
+    fn a_join_with_reset_refuses_a_machine_that_holds_root_keys() {
+        for paired in [true, false] {
+            let machine = Machine::new();
+            let old = if paired { machine.pair() } else { machine.id() };
+
+            let (result, asked) = machine.join(true, true, Some("reset"));
+
+            assert_eq!(result.unwrap_err().to_string(), HOLDS_ROOT_KEYS);
+            assert_eq!(asked, None);
+            assert_eq!(machine.id(), old);
+            assert_eq!(proof_path(&machine.key()).exists(), paired);
+        }
+        assert_eq!(
+            HOLDS_ROOT_KEYS,
+            "This machine holds root keys. Giving it away would hand them over. \
+             First move them to another device (`net root export`, then `net root import` there) \
+             and remove the root directory. Nothing was changed."
+        );
+        assert_eq!(ROOT_KEYS_STAY, "The root keys stay on this machine.");
+    }
+
+    #[test]
+    fn the_texts_after_a_join_with_reset_name_the_old_key_and_the_next_command() {
+        let machine = Machine::device();
+        let old = machine.pair();
+        let (result, _) = machine.join(true, false, None);
+        let moved = result.unwrap().unwrap();
+        let hint = format!(
+            "The previous owner now revokes the old key of this device, \
+             on the machine that holds their root keys:\n  net device revoke {old}"
+        );
+
+        assert_eq!(previous_owner_hint(&moved), Some(hint.clone()));
+        assert_eq!(
+            join_failed(&anyhow!("The digits did not match."), &moved),
+            format!(
+                "The digits did not match.\n\
+                 This device is reset: it has a new key and no proof. \
+                 To try again, get a new invite and run:\n  net pair join <new invite>\n{hint}"
+            )
+        );
+
+        std::fs::write(machine.key(), b"broken").unwrap();
+        std::fs::write(proof_path(&machine.key()), b"broken").unwrap();
+        let (result, _) = machine.join(true, false, None);
+        let unknown = result.unwrap().unwrap();
+        assert_eq!(previous_owner_hint(&unknown), None);
+        assert_eq!(
+            join_failed(&anyhow!("No answer."), &unknown),
+            "No answer.\nThis device is reset: it has a new key and no proof. \
+             To try again, get a new invite and run:\n  net pair join <new invite>"
+        );
+    }
+
+    #[test]
+    fn the_revocation_is_offered_only_in_a_terminal_and_without_yes() {
+        assert!(offers_to_revoke(true, false));
+        assert!(!offers_to_revoke(true, true));
+        assert!(!offers_to_revoke(false, false));
+        assert!(!offers_to_revoke(false, true));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -214,13 +215,13 @@ impl Syncer {
         if self.record.is_none() {
             return;
         }
-        let mut seen = Stamp::Unknown;
+        let mut seen = None;
         while !self.endpoint.is_closed() {
             let target = path.clone();
             let stamp = tokio::task::spawn_blocking(move || Stamp::of(&target))
                 .await
-                .unwrap_or(Stamp::Unknown);
-            if stamp != seen || seen == Stamp::Unknown {
+                .ok();
+            if stamp != seen {
                 seen = stamp;
                 if let Err(reason) = self.read_file(&path).await {
                     let _ = self
@@ -242,16 +243,13 @@ impl Syncer {
             Err(Error::RevocationListMissing { .. }) => return Ok(()),
             Err(_) => return Err(FILE_BROKEN),
         };
-        let current = self.version();
-        if list.version() == current {
-            return Ok(());
-        }
-        if list.version() < current {
-            return Err(FILE_OLDER);
-        }
-        match self.apply(list, Source::File).await {
-            Ok(_) | Err(Error::ThisDeviceIsRevoked) => Ok(()),
-            Err(error) => Err(refusal(&error)),
+        match list.version().cmp(&self.version()) {
+            Ordering::Equal => Ok(()),
+            Ordering::Less => Err(FILE_OLDER),
+            Ordering::Greater => match self.apply(list, Source::File).await {
+                Ok(_) | Err(Error::ThisDeviceIsRevoked) => Ok(()),
+                Err(error) => Err(refusal(&error)),
+            },
         }
     }
 }
@@ -274,22 +272,15 @@ fn refusal(error: &Error) -> &'static str {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stamp {
-    Unknown,
-    Missing,
-    Present(SystemTime, u64),
-}
+struct Stamp(Option<(Option<SystemTime>, u64)>);
 
 impl Stamp {
     fn of(path: &Path) -> Self {
-        match std::fs::metadata(path) {
-            Ok(file) => match file.modified() {
-                Ok(modified) => Self::Present(modified, file.len()),
-                Err(_) => Self::Unknown,
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::Missing,
-            Err(_) => Self::Unknown,
-        }
+        Self(
+            std::fs::metadata(path)
+                .ok()
+                .map(|file| (file.modified().ok(), file.len())),
+        )
     }
 }
 

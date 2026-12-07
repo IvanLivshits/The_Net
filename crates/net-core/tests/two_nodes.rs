@@ -273,6 +273,123 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
 }
 
 #[tokio::test]
+async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
+    let dir = std::env::temp_dir().join(format!("the-net-move-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("device")).unwrap();
+    let (key, stored, listed) = (
+        dir.join("device/node.key"),
+        dir.join("device/node.proof"),
+        dir.join("device/node.revoked"),
+    );
+    let directory = LocalDirectory::new();
+    let owner = async |name: &str| {
+        let store = RootStore::new(&dir.join(name));
+        let passphrase = Passphrase::new("correct horse battery".to_string());
+        let person = store.init(&passphrase).unwrap();
+        let identity = Identity::generate();
+        let own = store
+            .issue_device(
+                identity.id(),
+                DeviceRole::Full,
+                "desktop".parse().unwrap(),
+                1_765_000_000,
+                Some(&passphrase),
+            )
+            .unwrap();
+        let node = Node::bind(NodeConfig {
+            identity,
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+            proof: Some(own),
+            revocation: None,
+            revocation_file: None,
+        })
+        .await
+        .unwrap();
+        (node, person)
+    };
+    let pair = async |root: &Node, name: &str, approve: bool| {
+        let device = Node::bind(NodeConfig {
+            identity: Identity::load_or_create(&key).unwrap(),
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+            proof: None,
+            revocation: None,
+            revocation_file: None,
+        })
+        .await
+        .unwrap();
+        let issuing = RootStore::new(&dir.join(name));
+        let secret = Passphrase::new("correct horse battery".to_string());
+        let mut hosting = root
+            .host_invite(
+                DeviceRole::Full,
+                |_| Ok(()),
+                move |node, role, name| {
+                    issuing.issue_device(node, role, name, 1_765_000_001, Some(&secret))
+                },
+            )
+            .unwrap();
+        let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+        let joining = device.join(&invite, "tablet".parse().unwrap(), |_| {});
+        let answering = async {
+            if let Ok(request) = hosting.request().await {
+                if approve {
+                    let name = request.name().clone();
+                    request.approve(name);
+                } else {
+                    request.reject();
+                }
+            }
+        };
+        let (proof, ()) = tokio::join!(joining, answering);
+        let id = device.id();
+        device.close().await;
+        (id, proof)
+    };
+    let (first, alice) = owner("alice").await;
+    let (second, bob) = owner("bob").await;
+
+    let (old, proof) = pair(&first, "alice", true).await;
+    proof.unwrap().install(&stored, &old).unwrap();
+    std::fs::write(&listed, b"a list").unwrap();
+    let reset = Identity::reset(&key, &stored, &listed).unwrap();
+    let (rejected, refused) = pair(&second, "bob", false).await;
+
+    assert!(refused.is_err());
+    assert_eq!(rejected, reset.new_node());
+    assert_eq!(Identity::load_or_create(&key).unwrap().id(), rejected);
+    assert!(!stored.exists() && !listed.exists());
+
+    let (new, proof) = pair(&second, "bob", true).await;
+    let proof = proof.unwrap();
+
+    assert_eq!(reset.old_node(), Some(old));
+    assert_eq!(new, reset.new_node());
+    assert_ne!(new, old);
+    assert_ne!(alice, bob);
+    proof.verify().unwrap();
+    assert_eq!(proof.cert().person_id(), bob);
+    assert_eq!(proof.cert().node(), new);
+    proof.install(&stored, &new).unwrap();
+    let names = |name: &str| -> Vec<net_core::NodeId> {
+        RootStore::new(&dir.join(name))
+            .devices()
+            .unwrap()
+            .iter()
+            .map(|device| device.node())
+            .collect()
+    };
+    assert_eq!(names("alice"), [first.id(), old]);
+    assert_eq!(names("bob"), [second.id(), new]);
+
+    first.close().await;
+    second.close().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
     let dir = std::env::temp_dir().join(format!("the-net-pairing-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
