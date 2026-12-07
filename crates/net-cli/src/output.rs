@@ -1,7 +1,8 @@
 use std::{io, path::Path, time::Duration};
 
 use net_core::{
-    Access, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId, RootSlot, RootStatus, Route,
+    Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId, RootSlot,
+    RootStatus, Route,
 };
 
 use crate::{
@@ -245,7 +246,12 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         NetEvent::PeerRejected { peer, reason, .. } => {
             format!("[x] {} rejected: {reason}", peer.short())
         }
-        NetEvent::ConnectionFailed { reason } => format!("connection error: {reason}"),
+        NetEvent::ConnectionFailed { failure, .. } => {
+            format!(
+                "[!] incoming connection refused: {}",
+                failure_text(*failure)
+            )
+        }
         NetEvent::StreamFailed { peer, reason } => {
             format!("  [{}] request failed: {reason}", peer.short())
         }
@@ -288,6 +294,16 @@ pub fn access_line(access: Access) -> String {
         ""
     };
     format!("access   : {access}{note}")
+}
+
+fn failure_text(failure: ConnectionFailure) -> &'static str {
+    match failure {
+        ConnectionFailure::NoProtocol => {
+            "the peer asked for a protocol that this node does not accept now"
+        }
+        ConnectionFailure::TimedOut => "the peer did not answer in time",
+        _ => "the handshake failed",
+    }
 }
 
 fn side(direction: Direction) -> &'static str {
@@ -359,8 +375,8 @@ mod tests {
     };
 
     use net_core::{
-        Access, DeviceActions, DeviceProof, DeviceRole, Direction, Error, NetEvent, NodeId,
-        PersonId, RootSlot, Route,
+        Access, ConnectionFailure, DeviceActions, DeviceProof, DeviceRole, Direction, Error,
+        NetEvent, NodeId, PersonId, RootSlot, Route,
     };
 
     use crate::{
@@ -990,12 +1006,29 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_connection_shows_the_reason() {
-        let event = NetEvent::ConnectionFailed {
-            reason: "stream failed".into(),
+    fn a_failed_incoming_connection_is_one_short_line_without_the_raw_error() {
+        let raw = "the cryptographic handshake failed: error 120: peer doesn't support any \
+                   known protocol";
+        let refused = |failure| {
+            line(NetEvent::ConnectionFailed {
+                failure,
+                reason: raw.into(),
+            })
         };
 
-        assert_eq!(line(event), "connection error: stream failed");
+        assert_eq!(
+            refused(ConnectionFailure::NoProtocol),
+            "[!] incoming connection refused: the peer asked for a protocol that this node \
+             does not accept now"
+        );
+        assert_eq!(
+            refused(ConnectionFailure::TimedOut),
+            "[!] incoming connection refused: the peer did not answer in time"
+        );
+        assert_eq!(
+            refused(ConnectionFailure::Other),
+            "[!] incoming connection refused: the handshake failed"
+        );
     }
 
     #[test]

@@ -6,10 +6,7 @@ use std::{
 
 use iroh::{
     Endpoint,
-    endpoint::{
-        ConnectError, ConnectingError, Connection, ConnectionError, RecvStream, SendStream,
-        TransportErrorCode,
-    },
+    endpoint::{ConnectError, ConnectingError, Connection, RecvStream, SendStream},
 };
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -24,7 +21,7 @@ use crate::{
     device_proof::DeviceProof,
     domain::{PAIR_CODE, PAIR_PROOF, hash},
     error::{Error, Result},
-    event::NetEvent,
+    event::{ConnectionFailure, NetEvent},
     hello,
     id::NodeId,
     invite::{Invite, SECRET_LENGTH},
@@ -46,7 +43,6 @@ const MAX_REQUEST: usize = 2 + PROOF_LENGTH + 1 + MAX_NAME;
 const MAX_DEVICE_PROOF: usize = 16 * 1024;
 const MAX_REPLY: usize = 2 + 2 * (2 + MAX_DEVICE_PROOF);
 const CODE_MODULUS: u64 = 1_000_000;
-const NO_APPLICATION_PROTOCOL: u8 = 120;
 
 const NO_INVITE: u8 = 0x01;
 const WRONG_SECRET: u8 = 0x02;
@@ -609,11 +605,7 @@ fn no_protocol(error: &ConnectError) -> bool {
     let ConnectingError::ConnectionError { source, .. } = source else {
         return false;
     };
-    matches!(
-        source,
-        ConnectionError::ConnectionClosed(close)
-            if close.error_code == TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL)
-    )
+    ConnectionFailure::of(source) == ConnectionFailure::NoProtocol
 }
 
 async fn ask(
@@ -709,7 +701,7 @@ mod tests {
         device_cert::{DeviceActions, DeviceCert, DeviceName, DeviceRole},
         device_proof::{DeviceProof, testing::proof_of},
         error::{Error, Result},
-        event::{Events, NetEvent},
+        event::{ConnectionFailure, Events, NetEvent},
         id::NodeId,
         identity::Identity,
         invite::Invite,
@@ -1420,6 +1412,18 @@ mod tests {
 
         failed(&error, PairFailure::NotWaiting);
         assert!(started.elapsed() < Duration::from_secs(5));
+        let mut events = root.events();
+        let refused = loop {
+            let event = tokio::time::timeout(Duration::from_secs(8), events.next())
+                .await
+                .expect("no event within 8 s")
+                .expect("the node closed");
+            if let NetEvent::ConnectionFailed { failure, reason } = event {
+                break (failure, reason);
+            }
+        };
+        assert_eq!(refused.0, ConnectionFailure::NoProtocol);
+        assert!(refused.1.contains("error 120"), "{}", refused.1);
 
         let hosting = root
             .host_invite(DeviceRole::Full, issuer(ALICE, &token))

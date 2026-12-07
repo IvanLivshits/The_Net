@@ -6,6 +6,7 @@ mod pair;
 mod pair_output;
 mod passphrase;
 mod proof;
+mod qr;
 #[cfg(test)]
 mod testing;
 
@@ -35,18 +36,19 @@ use crate::{
         NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
         event_line, export_warning, file_exists, identity_exists, import_notice, import_prompt,
         init_notice, input_refusal, install_notice, issue_notice, passphrase_refusal, peer_line,
-        person_line, ping_line, proof_text, root_refusal, save_refusal, show_text, status_text,
+        person_line, ping_line, root_refusal, save_refusal, show_text, status_text,
     },
     pair::{
-        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, own_proof,
+        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, issuer, own_proof,
         stdin_lines, unlocked,
     },
     pair_output::{
         CLOCK, HAS_PROOF, INVITE_HINT, WAITING, code_notice, pair_refusal, paired_notice,
-        self_notice, stored_notice,
+        self_notice,
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{installed, node_config, proof_path, read_text, refuse_proof},
+    qr::Matrix,
 };
 
 #[tokio::main]
@@ -98,14 +100,20 @@ async fn main() -> Result<()> {
             cmd: DeviceCmd::Show,
         } => device_show(key_file(cli.key_file)).await,
         Cmd::Pair {
-            cmd: PairCmd::Invite { limited },
+            cmd:
+                PairCmd::Invite {
+                    limited,
+                    qr,
+                    qr_invert,
+                },
         } => {
             let node = NodeArgs {
                 key_file: key_file(cli.key_file),
                 relay: cli.relay,
                 port: cli.port,
             };
-            pair_invite(cli.root_dir, node, device_role(limited)).await
+            let qr = qr.then_some(qr_invert);
+            pair_invite(cli.root_dir, node, device_role(limited), qr).await
         }
         Cmd::Pair {
             cmd: PairCmd::Join { invite, name },
@@ -330,7 +338,12 @@ async fn device_show(key_file: PathBuf) -> Result<()> {
     }
 }
 
-async fn pair_invite(root_dir: Option<PathBuf>, args: NodeArgs, role: DeviceRole) -> Result<()> {
+async fn pair_invite(
+    root_dir: Option<PathBuf>,
+    args: NodeArgs,
+    role: DeviceRole,
+    qr: Option<bool>,
+) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
     let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
     let (root, key) = (dir.clone(), args.key_file.clone());
@@ -338,7 +351,8 @@ async fn pair_invite(root_dir: Option<PathBuf>, args: NodeArgs, role: DeviceRole
         tokio::task::spawn_blocking(move || prepare_root(&root, &key, issued_at)).await??;
 
     let node = bind(args.key_file, args.relay, args.port).await?;
-    let result = invite(&node, RootStore::new(&dir), passphrase, role, issued_at).await;
+    let issuer = issuer(RootStore::new(&dir), passphrase, issued_at, SystemTime::now);
+    let result = invite(&node, role, issuer, qr).await;
     node.close().await;
     eprintln!("{}", paired_notice(&result?));
     Ok(())
@@ -368,19 +382,23 @@ fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Pa
 
 async fn invite(
     node: &Node,
-    store: RootStore,
-    passphrase: Option<Passphrase>,
     role: DeviceRole,
-    issued_at: u64,
+    issuer: impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error>
+    + Send
+    + Sync
+    + 'static,
+    qr: Option<bool>,
 ) -> Result<DeviceName> {
     let events = node.events();
     let until = deadline(tokio::time::Instant::now());
-    let hosting = node
-        .host_invite(role, move |device, role, name| {
-            store.issue_device(device, role, name, issued_at, passphrase.as_ref())
-        })
-        .map_err(refuse_pair)?;
-    println!("{}", *hosting.invite().to_text());
+    let hosting = node.host_invite(role, issuer).map_err(refuse_pair)?;
+    let text = hosting.invite().to_text();
+    let code = match qr {
+        Some(invert) => Zeroizing::new(Matrix::of(&text)?.draw(invert)),
+        None => Zeroizing::new(String::new()),
+    };
+    println!("{}", *text);
+    eprint!("{}", *code);
     eprintln!("{INVITE_HINT}\n{WAITING}");
 
     let mut lines = stdin_lines();
@@ -416,8 +434,7 @@ async fn pair_join(
         anyhow::Ok(proof)
     })
     .await??;
-    println!("{}", proof_text(&proof));
-    eprintln!("{}", stored_notice(&path));
+    eprintln!("{}", install_notice(&proof, &path));
     Ok(())
 }
 

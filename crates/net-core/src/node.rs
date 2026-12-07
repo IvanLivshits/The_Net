@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
-use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr, endpoint::presets};
+use iroh::{
+    Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr,
+    endpoint::{ConnectingError, presets},
+};
 use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
@@ -14,7 +17,7 @@ use crate::{
     device_cert::{DeviceName, DeviceRole},
     device_proof::DeviceProof,
     error::{Error, Result, report},
-    event::{Direction, Events, NetEvent},
+    event::{ConnectionFailure, Direction, Events, NetEvent},
     hello::{ALPN, Hello, Refusal, answer, greet},
     id::NodeId,
     invite::Invite,
@@ -302,6 +305,13 @@ async fn announce(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
     let _ = events.send(event);
 }
 
+fn handshake_failure(error: &ConnectingError) -> ConnectionFailure {
+    match error {
+        ConnectingError::ConnectionError { source, .. } => ConnectionFailure::of(source),
+        _ => ConnectionFailure::Other,
+    }
+}
+
 async fn accept(
     endpoint: Endpoint,
     hello: Arc<Hello>,
@@ -316,6 +326,7 @@ async fn accept(
                 Ok(conn) => welcome(conn, &hello, events).await,
                 Err(error) => {
                     let _ = events.send(NetEvent::ConnectionFailed {
+                        failure: handshake_failure(&error),
                         reason: report(&error),
                     });
                 }

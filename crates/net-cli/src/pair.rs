@@ -2,7 +2,7 @@ use std::{
     io::BufRead,
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{Result, anyhow, bail};
@@ -16,6 +16,7 @@ use tokio::{
 };
 
 use crate::{
+    clock::issue_time,
     pair_output::{
         BAD_NAME, NO_OUTCOME, TOO_LATE, host_refusal, match_question, other_person,
         rename_question, request_text,
@@ -281,13 +282,32 @@ fn verdict(event: NetEvent, peer: NodeId) -> Option<Result<DeviceName, PairFailu
     }
 }
 
+pub fn issuer(
+    store: RootStore,
+    passphrase: Option<Passphrase>,
+    started: u64,
+    clock: impl Fn() -> SystemTime + Send + Sync + 'static,
+) -> impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error> + Send + Sync + 'static {
+    move |device, role, name| {
+        let issued_at = issue_time(clock(), started);
+        store.issue_device(device, role, name, issued_at, passphrase.as_ref())
+    }
+}
+
 pub fn deadline(from: Instant) -> Instant {
     from + LIFETIME
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Cursor, time::Duration};
+    use std::{
+        io::Cursor,
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
+        time::{Duration, UNIX_EPOCH},
+    };
 
     use net_core::{
         DeviceName, DeviceProof, DeviceRole, Discovery, Error, Identity, Invite, LocalDirectory,
@@ -297,7 +317,8 @@ mod tests {
 
     use super::{
         Answer, Console, Decision, Own, Question, clean_name, command_output, confirmed, deadline,
-        decide, forward, host, host_name, name_from, own_proof, parse_answer, unlocked, verdict,
+        decide, forward, host, host_name, issuer, name_from, own_proof, parse_answer, unlocked,
+        verdict,
     };
     use crate::{
         pair_output::{BAD_NAME, TOO_LATE},
@@ -306,6 +327,7 @@ mod tests {
     };
 
     const ISSUED_AT: u64 = 1_765_000_000;
+    const ASKED_AT: u64 = ISSUED_AT + 300;
 
     const PASSPHRASE: &str = "correct horse battery";
 
@@ -735,11 +757,12 @@ mod tests {
         let joiner = node(&directory, None).await;
 
         let events = root.events();
-        let hosting = root
-            .host_invite(DeviceRole::Full, move |device, role, name| {
-                store.issue_device(device, role, name, ISSUED_AT, None)
-            })
-            .unwrap();
+        let seconds = Arc::new(AtomicU64::new(ISSUED_AT));
+        let clock = seconds.clone();
+        let issuer = issuer(store, None, ISSUED_AT, move || {
+            UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst))
+        });
+        let hosting = root.host_invite(DeviceRole::Full, issuer).unwrap();
         let invite = if setup.wrong_secret {
             Invite::generate(root.id()).unwrap()
         } else {
@@ -757,6 +780,9 @@ mod tests {
             discard_early: setup.discard_early,
             say: |text: &str| {
                 said.push_str(text);
+                if text.starts_with("Do the 6 digits") {
+                    seconds.store(ASKED_AT, Ordering::SeqCst);
+                }
                 if let Some(line) = setup.at_the_question
                     && text.starts_with("Do the 6 digits")
                 {
@@ -791,6 +817,7 @@ mod tests {
         let proof = run.joined.unwrap();
         assert_eq!(run.result.unwrap(), name("tablet"));
         assert_eq!(proof.cert().name().as_str(), "tablet");
+        assert_eq!(proof.cert().issued_at(), ASKED_AT);
         assert_eq!(run.code.len(), 6);
         let digits = format!("digits : {} {}\n", &run.code[..3], &run.code[3..]);
         assert!(
@@ -938,5 +965,30 @@ mod tests {
         let now = Instant::now();
 
         assert_eq!(deadline(now) - now, Duration::from_secs(600));
+    }
+
+    #[test]
+    fn the_issuer_reads_the_clock_at_each_call_and_falls_back_to_the_start_time() {
+        let dir = TempDir::new("issuer");
+        let device = Identity::generate().id();
+        let seconds = Arc::new(AtomicU64::new(ISSUED_AT + 7));
+        let clock = seconds.clone();
+        let ticking = issuer(plain_store(&dir), None, ISSUED_AT, move || {
+            UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst))
+        });
+        let broken = issuer(plain_store(&dir), None, ISSUED_AT, || {
+            UNIX_EPOCH - Duration::from_secs(1)
+        });
+        let issued_at = |issue: &dyn Fn(_, _, _) -> Result<DeviceProof, Error>| {
+            issue(device, DeviceRole::Full, name("tablet"))
+                .unwrap()
+                .cert()
+                .issued_at()
+        };
+
+        assert_eq!(issued_at(&ticking), ISSUED_AT + 7);
+        seconds.store(ASKED_AT, Ordering::SeqCst);
+        assert_eq!(issued_at(&ticking), ASKED_AT);
+        assert_eq!(issued_at(&broken), ISSUED_AT);
     }
 }

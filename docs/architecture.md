@@ -109,7 +109,6 @@ Pairing:
 - `PairFailure` is the reason in `Error::PairRefused`, in `Error::PairFailed` and in the event `PairFailed`. Its text holds nothing that the peer sent.
 - `node.join(invite, name, on_code)` runs on the new device, which must have no proof. It gives the 6 digits to `on_code` and returns the new `DeviceProof`. The caller stores it.
 - The commands `net pair invite` and `net pair join` use this API. The section [Pairing](#pairing) describes them.
-- Planned: a QR code (1.6.5).
 
 ## Discovery
 
@@ -138,7 +137,7 @@ into lines of text:
 - `HelloFailed`: the hello failed and the connection closed.
 - `PeerRejected`: the hello was good, but the access policy of this node does not admit the peer. The node closed the connection.
 - `RejectedByPeer`: the access policy of the peer does not admit this node. The peer closed the connection.
-- `ConnectionFailed`: an incoming connection failed before it was established.
+- `ConnectionFailed`: an incoming connection failed before it was established. The key of the peer is not known then. The event holds the kind of the failure as a `ConnectionFailure` (`NoProtocol`, `TimedOut` or `Other`) and the full text of the error. `net listen` prints one short line from the kind.
 - `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
   the route to a peer.
@@ -210,8 +209,11 @@ The commands:
 - When a device asks, the command shows the short id of the device, the name and the 6 digits, and reads one line from standard input. `y` or `yes` approves. An empty line, `n`, `no` and the end of the input reject. Any other text is a new name, and the command asks one more time before it approves with that name. A new name that is not valid rejects.
 - On a terminal, the command discards the lines that the person typed before the question. So a line that was typed too early does not approve a device.
 - A thread reads standard input, not a blocking task of the runtime. So the command can end when the invite ends while the person thinks.
+- With `--qr`, `net pair invite` also draws the invite as a QR code on stderr. The code holds the text without `-`: 92 bytes, version 6, error correction level M. The `qrcode` crate makes the matrix, and the CLI draws it: two rows of modules in each line of text, with a quiet zone of 4 modules. So the drawing has 49 columns and 25 lines. It uses no escape codes.
+- The drawing is for a terminal with a dark background: the blocks are the light modules. `--qr-invert` draws the dark modules as blocks, for a terminal with a light background.
+- The certificate of the new device gets the time of the moment when the root machine issues it. If the clock is before 1970 at that moment, it gets the time when the command started.
 - `net pair join <INVITE>` runs on the new device. It reads the invite from the argument, or from standard input with `-`. It checks the invite and that the device has no proof before it binds a node. The name is `--name`, or the host name.
-- The command prints the 6 digits on stderr as two groups of three. After the answer it stores the proof next to the node key and prints the person, the device, the role and the name on stdout.
+- The command prints the 6 digits on stderr as two groups of three. After the answer it stores the proof next to the node key and prints the person, the device, the role, the name and the file on stderr, as `net device install` does. Its stdout stays empty.
 - The host name is the first that gives text: the file `/etc/hostname`, the output of the `hostname` command, the variable `COMPUTERNAME`, the variable `HOSTNAME`. The command removes control characters and cuts the name to 64 bytes. The fallback is `root machine` for `net pair invite` and `new device` for `net pair join`.
 
 ## Ping

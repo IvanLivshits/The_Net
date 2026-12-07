@@ -74,10 +74,6 @@ pub fn paired_notice(name: &DeviceName) -> String {
     format!("{name} is now your device.")
 }
 
-pub fn stored_notice(path: &Path) -> String {
-    format!("Proof stored in {}", path.display())
-}
-
 pub fn host_refusal(reason: PairFailure) -> String {
     match reason {
         PairFailure::WrongSecret => {
@@ -178,7 +174,7 @@ mod tests {
     use super::{
         HAS_PROOF, INVITE_HINT, NOT_WAITING, code_notice, host_refusal, match_question,
         other_person, pair_refusal, paired_notice, rename_question, request_text, self_notice,
-        spaced, stored_notice,
+        spaced,
     };
     use crate::testing::{OLD_PERSON, proof_for};
 
@@ -237,14 +233,10 @@ mod tests {
     }
 
     #[test]
-    fn the_notices_of_success_name_the_device_and_the_file() {
+    fn the_notice_of_success_names_the_device() {
         assert_eq!(
             paired_notice(&name("kitchen tablet")),
             "kitchen tablet is now your device."
-        );
-        assert_eq!(
-            stored_notice(Path::new("/home/me/.thenet/node.proof")),
-            "Proof stored in /home/me/.thenet/node.proof"
         );
     }
 

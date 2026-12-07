@@ -35,7 +35,7 @@ pub use connection::Connection;
 pub use device_cert::{DeviceActions, DeviceCert, DeviceName, DeviceRole};
 pub use device_proof::DeviceProof;
 pub use error::Error;
-pub use event::{Direction, Events, NetEvent, Route};
+pub use event::{ConnectionFailure, Direction, Events, NetEvent, Route};
 pub use id::NodeId;
 pub use identity::Identity;
 pub use invite::Invite;
