@@ -12,6 +12,9 @@ pub const BAD_NAME: &str =
 pub const TOO_LATE: &str = "\nThe invite ended before you answered.";
 pub const HAS_PROOF: &str = "This device already has a device proof. See it with `net device show`. \
                              Nothing was changed.";
+pub const HAS_PROOF_HERE: &str = "This device already has a device proof. See it with `net device show`. \
+                                  Nothing was changed.\n\
+                                  To give this device to the person of the invite, add `--reset`.";
 pub const NOT_WAITING: &str =
     "The root machine is not waiting for an invite. It may have been used or have expired.";
 pub const CLOCK: &str = "the system clock is before 1970. Nothing was issued.";

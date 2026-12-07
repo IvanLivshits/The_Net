@@ -1438,6 +1438,7 @@ fn device_reset_forgets_the_proof_and_the_list_and_prints_both_keys() {
         )),
         "{err}"
     );
+    assert!(err.contains("The root keys stay on this machine."), "{err}");
     assert!(!err.contains("Revoke the old key now?"), "{err}");
     assert!(!err.contains("continue"), "{err}");
     assert!(!machine.dir.file("node.proof").exists());
@@ -1551,6 +1552,15 @@ fn device_reset_help_warns_about_running_nodes_and_the_disk() {
         "the old key can stay readable on the disk until it is overwritten",
         "Do not ask for the confirmation",
     ] {
+        assert!(help.contains(text), "missing `{text}` in:\n{help}");
+    }
+    let join = stdout(&net(&key).args(["pair", "join", "--help"]).output().unwrap());
+    for text in [
+        "If this device has a proof, reset it first: it forgets the proof and gets a new key",
+        "Use this to give the device to another person",
+        "With `--reset`: do not ask for the confirmation",
+    ] {
+        let help = &join;
         assert!(help.contains(text), "missing `{text}` in:\n{help}");
     }
     assert!(
@@ -2219,6 +2229,87 @@ fn pair_join_on_a_device_that_has_a_proof_fails_before_it_dials() {
         "{err}"
     );
     assert!(!err.contains("root machine"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!((kept("device.key"), kept("device.proof")), before);
+}
+
+#[test]
+fn pair_join_with_reset_and_a_mistyped_invite_resets_nothing() {
+    let issued = issued("join-reset-mistyped");
+    let key_file = issued.dir.file("device.key");
+    let installed = device(&key_file, &["install", &issued.proof]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let kept = |name: &str| std::fs::read(issued.dir.file(name)).unwrap();
+    let before = (kept("device.key"), kept("device.proof"));
+    let mistyped = INVITE.replacen("ahfj", "bhfj", 1);
+    let empty = issued.dir.file("no-root");
+
+    for invite in [mistyped.as_str(), "hello"] {
+        let output = net_env(&key_file, &empty)
+            .args(["pair", "join", invite, "--reset", "--yes"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        assert!(!stderr(&output).contains("reset"), "{}", stderr(&output));
+        assert_eq!((kept("device.key"), kept("device.proof")), before);
+    }
+}
+
+#[test]
+fn pair_join_with_reset_refuses_without_a_change_before_it_dials() {
+    let issued = issued("join-reset-refused");
+    let key_file = issued.dir.file("device.key");
+    let installed = device(&key_file, &["install", &issued.proof]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let kept = |name: &str| std::fs::read(issued.dir.file(name)).unwrap();
+    let before = (kept("device.key"), kept("device.proof"));
+    let started = Instant::now();
+
+    let with_root = net_env(&key_file, &issued.dir.file("root"))
+        .args(["pair", "join", INVITE, "--reset", "--yes"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let no_terminal = net_env(&key_file, &issued.dir.file("no-root"))
+        .args(["pair", "join", INVITE, "--reset"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let no_flag = pair(&key_file, &["join", INVITE]);
+    let yes_alone = pair(&key_file, &["join", INVITE, "--yes"]);
+
+    for (output, text) in [
+        (
+            &with_root,
+            "This machine holds root keys. Giving it away would hand them over.",
+        ),
+        (
+            &no_terminal,
+            "standard input is not a terminal. Nothing was changed. Use `--yes`",
+        ),
+        (
+            &no_flag,
+            "To give this device to the person of the invite, add `--reset`.",
+        ),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(output).is_empty());
+        assert!(stderr(output).contains(text), "{}", stderr(output));
+        assert!(
+            !stderr(output).contains("root machine"),
+            "{}",
+            stderr(output)
+        );
+    }
+    assert_eq!(yes_alone.status.code(), Some(2));
+    assert!(
+        stderr(&yes_alone).contains("--reset"),
+        "{}",
+        stderr(&yes_alone)
+    );
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!((kept("device.key"), kept("device.proof")), before);
 }

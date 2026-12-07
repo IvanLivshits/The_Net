@@ -149,9 +149,11 @@ Reset a device before you give it to someone else, or to pair it again. Stop the
 net device reset
 ```
 
-The command asks you to type `reset`. Then the device forgets its proof and its revocation list, and it gets a new node key. The command prints the old key and the new key. It does not touch the root keys: on the machine that holds them, the person stays. `--yes` skips the question, for scripts. Without a terminal and without `--yes` the command changes nothing.
+The command asks you to type `reset`. Then the device forgets its proof and its revocation list, and it gets a new node key. The command prints the old key and the new key. It does not touch the root keys: on the machine that holds them, the person stays, and the command prints `The root keys stay on this machine.` `--yes` skips the question, for scripts. Without a terminal and without `--yes` the command changes nothing.
 
 The certificate of the device names the old key, so revoke the old key: `net device revoke <old key>` on the machine that holds the root keys. If the reset runs on that machine, it offers to revoke the old key at once. The machine has no proof after the reset: the next `net pair invite` issues a new one and stores the revocation list next to the new key. A removed file is not wiped: the old key can stay readable on the disk until the disk overwrites it.
+
+To give a device to another person, run `net pair join <their invite> --reset` on the device: it resets the device and then joins the new owner. The command refuses to run on a machine that has a root directory. The guide [docs/give-a-device.md](docs/give-a-device.md) has each case.
 
 Add a device to your person with an invite. This is the short way: it replaces `net id`, `net device issue` and `net device install`.
 
@@ -216,6 +218,7 @@ direct path when one can be opened.
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): rules for changing this repository.
 - [docs/architecture.md](docs/architecture.md): how the code is organised.
+- [docs/give-a-device.md](docs/give-a-device.md): how to give a device to another person.
 - [docs/storage.md](docs/storage.md): the files that The Net keeps on a device.
 - [docs/threat-model.md](docs/threat-model.md): what The Net protects today and what it does not.
 - [docs/phase0-findings.md](docs/phase0-findings.md): results of the first network tests.
