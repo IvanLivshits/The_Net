@@ -6,7 +6,10 @@ use std::{
 
 use iroh::{
     Endpoint,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{
+        ConnectError, ConnectingError, Connection, ConnectionError, RecvStream, SendStream,
+        TransportErrorCode,
+    },
 };
 use subtle::ConstantTimeEq;
 use tokio::{
@@ -43,6 +46,7 @@ const MAX_REQUEST: usize = 2 + PROOF_LENGTH + 1 + MAX_NAME;
 const MAX_DEVICE_PROOF: usize = 16 * 1024;
 const MAX_REPLY: usize = 2 + 2 * (2 + MAX_DEVICE_PROOF);
 const CODE_MODULUS: u64 = 1_000_000;
+const NO_APPLICATION_PROTOCOL: u8 = 120;
 
 const NO_INVITE: u8 = 0x01;
 const WRONG_SECRET: u8 = 0x02;
@@ -51,30 +55,99 @@ const ENDED: u8 = 0x04;
 const BAD_REQUEST: u8 = 0x05;
 const NOT_ISSUED: u8 = 0x06;
 
-pub(crate) const HAS_PROOF: &str = "this device already has a device proof";
-pub(crate) const NO_OWN_PROOF: &str = "this node has no device proof of its own";
-pub(crate) const ALREADY_HOSTING: &str = "this node already hosts an invite";
-pub(crate) const NO_CONNECTION: &str = "no connection to the root machine, or it hosts no invite";
-const CLOSED: &str = "the peer closed the connection during the pairing";
-const NO_REQUEST: &str = "the peer sent no request in time";
-const NO_ANSWER: &str = "the root machine sent no answer in time";
-const BAD_ANSWER: &str = "the answer of the root machine is not well formed";
-const NOT_A_PROOF: &str = "the root machine sent bytes that are not a device proof";
-const NOT_VALID: &str = "the root machine sent a device proof that is not valid";
-const ROOT_FOREIGN: &str = "the proof of the root machine is for another node";
-const NEW_FOREIGN: &str = "the new proof is for another node";
-const TWO_PERSONS: &str = "the new proof and the proof of the root machine name two persons";
-const NOT_CHECKED: &str = "the device proofs could not be checked";
+/// Why a device did not join a person.
+///
+/// The text of a reason holds nothing that the peer sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PairFailure {
+    /// The root machine hosts no invite.
+    NoInvite,
+    /// A device showed a wrong secret. The invite is cancelled.
+    WrongSecret,
+    /// The person rejected the device.
+    Rejected,
+    /// The invite ended before the person answered.
+    Ended,
+    /// The request of the device is not well formed.
+    BadRequest,
+    /// The root machine could not issue the certificate.
+    NotIssued,
+    /// The root machine refused for a reason that this version does not know.
+    UnknownRefusal,
+    /// The invite was not used within its lifetime.
+    Expired,
+    /// This device already has a device proof.
+    HasProof,
+    /// This node has no device proof of its own, so it cannot host an invite.
+    NoOwnProof,
+    /// This node already hosts an invite.
+    AlreadyHosting,
+    /// The root machine was reached, and it does not accept the pairing protocol now.
+    NotWaiting,
+    /// The root machine was not reached.
+    NoConnection,
+    /// The peer closed the connection during the pairing.
+    Closed,
+    /// The peer sent no request in time.
+    NoRequest,
+    /// The root machine sent no answer in time.
+    NoAnswer,
+    /// The answer of the root machine is not well formed.
+    BadAnswer,
+    /// The root machine sent bytes that are not a device proof.
+    NotAProof,
+    /// The root machine sent a device proof that is not valid.
+    NotValid,
+    /// The proof of the root machine is for another node.
+    RootForeign,
+    /// The new proof is for another node.
+    NewForeign,
+    /// The new proof and the proof of the root machine name two persons.
+    TwoPersons,
+    /// The device proofs could not be checked.
+    NotChecked,
+}
 
-fn refusal(code: u8) -> &'static str {
+impl fmt::Display for PairFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoInvite => "no invite is hosted",
+            Self::WrongSecret => "the secret of the invite is wrong; the invite is cancelled",
+            Self::Rejected => "the person rejected the device",
+            Self::Ended => "the invite ended before the person answered",
+            Self::BadRequest => "the request is not well formed",
+            Self::NotIssued => "the root machine could not issue the certificate",
+            Self::UnknownRefusal => "a reason that this version does not know",
+            Self::Expired => "the invite was not used in time",
+            Self::HasProof => "this device already has a device proof",
+            Self::NoOwnProof => "this node has no device proof of its own",
+            Self::AlreadyHosting => "this node already hosts an invite",
+            Self::NotWaiting => "the root machine does not wait for a device",
+            Self::NoConnection => "no connection to the root machine",
+            Self::Closed => "the peer closed the connection during the pairing",
+            Self::NoRequest => "the peer sent no request in time",
+            Self::NoAnswer => "the root machine sent no answer in time",
+            Self::BadAnswer => "the answer of the root machine is not well formed",
+            Self::NotAProof => "the root machine sent bytes that are not a device proof",
+            Self::NotValid => "the root machine sent a device proof that is not valid",
+            Self::RootForeign => "the proof of the root machine is for another node",
+            Self::NewForeign => "the new proof is for another node",
+            Self::TwoPersons => "the new proof and the proof of the root machine name two persons",
+            Self::NotChecked => "the device proofs could not be checked",
+        })
+    }
+}
+
+fn refusal(code: u8) -> PairFailure {
     match code {
-        NO_INVITE => "the root machine hosts no invite",
-        WRONG_SECRET => "the secret of the invite is wrong; the invite is cancelled",
-        REJECTED => "the person rejected the device",
-        ENDED => "the invite ended before the person answered",
-        BAD_REQUEST => "the request is not well formed",
-        NOT_ISSUED => "the root machine could not issue the certificate",
-        _ => "the root machine refused for a reason that this version does not know",
+        NO_INVITE => PairFailure::NoInvite,
+        WRONG_SECRET => PairFailure::WrongSecret,
+        REJECTED => PairFailure::Rejected,
+        ENDED => PairFailure::Ended,
+        BAD_REQUEST => PairFailure::BadRequest,
+        NOT_ISSUED => PairFailure::NotIssued,
+        _ => PairFailure::UnknownRefusal,
     }
 }
 
@@ -133,7 +206,7 @@ struct Hosted {
     issuer: Arc<Issuer>,
     own: Vec<u8>,
     person: PersonId,
-    requests: mpsc::Sender<PairRequest>,
+    requests: mpsc::Sender<std::result::Result<PairRequest, PairFailure>>,
     expires: Instant,
 }
 
@@ -176,7 +249,7 @@ impl Pairing {
         let id = {
             let mut slot = self.slot();
             if slot.hosted.is_some() {
-                return Err(Error::PairFailed(ALREADY_HOSTING));
+                return Err(Error::PairFailed(PairFailure::AlreadyHosting));
             }
             slot.last_id += 1;
             slot.hosted = Some(Hosted {
@@ -201,6 +274,7 @@ impl Pairing {
         Ok(Hosting {
             invite,
             requests: receiver,
+            expires,
             pairing: self.clone(),
             id,
             timer,
@@ -251,7 +325,8 @@ impl Pairing {
 #[derive(Debug)]
 pub struct Hosting {
     invite: Invite,
-    requests: mpsc::Receiver<PairRequest>,
+    requests: mpsc::Receiver<std::result::Result<PairRequest, PairFailure>>,
+    expires: Instant,
     pairing: Arc<Pairing>,
     id: u64,
     timer: JoinHandle<()>,
@@ -265,9 +340,14 @@ impl Hosting {
 
     /// Waits for the device that uses the invite. At most one request comes.
     ///
-    /// Returns `None` when the invite ended and no request can come.
-    pub async fn request(&mut self) -> Option<PairRequest> {
-        self.requests.recv().await
+    /// When the invite ended and no request can come, the error says why: a device showed
+    /// a wrong secret, the invite was not used in time, or the node hosts it no more.
+    pub async fn request(&mut self) -> std::result::Result<PairRequest, PairFailure> {
+        match self.requests.recv().await {
+            Some(request) => request,
+            None if Instant::now() >= self.expires => Err(PairFailure::Expired),
+            None => Err(PairFailure::NoInvite),
+        }
     }
 }
 
@@ -407,8 +487,8 @@ pub(crate) async fn serve(
         Ok(name) => NetEvent::Paired { peer, name },
         Err(reason) => NetEvent::PairFailed { peer, reason },
     };
-    let _ = events.send(event);
     let _ = tokio::time::timeout(PEER_TIMEOUT, conn.closed()).await;
+    let _ = events.send(event);
     conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
 }
 
@@ -417,15 +497,15 @@ async fn exchange(
     peer: NodeId,
     pairing: &Pairing,
     events: &broadcast::Sender<NetEvent>,
-) -> std::result::Result<DeviceName, &'static str> {
+) -> std::result::Result<DeviceName, PairFailure> {
     let opening = async {
-        let (send, mut recv) = conn.accept_bi().await.map_err(|_| CLOSED)?;
+        let (send, mut recv) = conn.accept_bi().await.map_err(|_| PairFailure::Closed)?;
         let bytes = recv.read_to_end(MAX_REQUEST).await;
         Ok((send, bytes.ok().and_then(|bytes| parse_request(&bytes))))
     };
     let (mut send, request) = tokio::time::timeout(PEER_TIMEOUT, opening)
         .await
-        .unwrap_or(Err(NO_REQUEST))?;
+        .unwrap_or(Err(PairFailure::NoRequest))?;
 
     let outcome = match request {
         Some(request) => decide(peer, request, pairing, events).await,
@@ -452,6 +532,7 @@ async fn decide(
     let own = NodeId::new(pairing.endpoint.id());
     let expected = pair_proof(Role::Device, &hosted.secret, peer, own);
     if !bool::from(expected.ct_eq(&request.proof)) {
+        let _ = hosted.requests.try_send(Err(PairFailure::WrongSecret));
         return Err(WRONG_SECRET);
     }
 
@@ -462,12 +543,12 @@ async fn decide(
         code,
     });
     let (answer, decision) = oneshot::channel();
-    let asked = hosted.requests.try_send(PairRequest {
+    let asked = hosted.requests.try_send(Ok(PairRequest {
         peer,
         name: request.name,
         code,
         answer,
-    });
+    }));
     if asked.is_err() {
         return Err(REJECTED);
     }
@@ -510,12 +591,29 @@ pub(crate) async fn join(
     let connecting = endpoint.connect(root.endpoint_id(), ALPN);
     let conn = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok(conn)) => conn,
-        _ => return Err(Error::PairFailed(NO_CONNECTION)),
+        Ok(Err(error)) if no_protocol(&error) => {
+            return Err(Error::PairFailed(PairFailure::NotWaiting));
+        }
+        _ => return Err(Error::PairFailed(PairFailure::NoConnection)),
     };
 
     let outcome = ask(&conn, invite, own, root, name, on_code).await;
     conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
     outcome
+}
+
+fn no_protocol(error: &ConnectError) -> bool {
+    let ConnectError::Connecting { source, .. } = error else {
+        return false;
+    };
+    let ConnectingError::ConnectionError { source, .. } = source else {
+        return false;
+    };
+    matches!(
+        source,
+        ConnectionError::ConnectionClosed(close)
+            if close.error_code == TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL)
+    )
 }
 
 async fn ask(
@@ -529,29 +627,29 @@ async fn ask(
     let proof = pair_proof(Role::Device, invite.secret(), own, root);
     let request = encode_request(&proof, &name);
     let opening = async {
-        let (mut send, recv) = conn.open_bi().await.map_err(|_| CLOSED)?;
+        let (mut send, recv) = conn.open_bi().await.map_err(|_| PairFailure::Closed)?;
         write(&mut send, &request).await?;
         Ok(recv)
     };
     let mut recv: RecvStream = tokio::time::timeout(PEER_TIMEOUT, opening)
         .await
-        .unwrap_or(Err(CLOSED))
+        .unwrap_or(Err(PairFailure::Closed))
         .map_err(Error::PairFailed)?;
 
     on_code(pair_code(invite.secret(), own, root));
 
     let reading = recv.read_to_end(MAX_REPLY);
     let reply = match tokio::time::timeout(LIFETIME + PEER_TIMEOUT, reading).await {
-        Ok(Ok(bytes)) => parse_reply(&bytes).ok_or(Error::PairFailed(BAD_ANSWER))?,
-        Ok(Err(_)) => return Err(Error::PairFailed(BAD_ANSWER)),
-        Err(_) => return Err(Error::PairFailed(NO_ANSWER)),
+        Ok(Ok(bytes)) => parse_reply(&bytes).ok_or(Error::PairFailed(PairFailure::BadAnswer))?,
+        Ok(Err(_)) => return Err(Error::PairFailed(PairFailure::BadAnswer)),
+        Err(_) => return Err(Error::PairFailed(PairFailure::NoAnswer)),
     };
     match reply {
         Reply::Refused(code) => Err(Error::PairRefused(refusal(code))),
         Reply::Issued { root: shown, new } => {
             tokio::task::spawn_blocking(move || accept(&shown, &new, own, root))
                 .await
-                .unwrap_or(Err(NOT_CHECKED))
+                .unwrap_or(Err(PairFailure::NotChecked))
                 .map_err(Error::PairFailed)
         }
     }
@@ -562,32 +660,34 @@ fn accept(
     new: &[u8],
     own: NodeId,
     root: NodeId,
-) -> std::result::Result<DeviceProof, &'static str> {
-    let shown = DeviceProof::from_canonical_bytes(shown).map_err(|_| NOT_A_PROOF)?;
-    let new = DeviceProof::from_canonical_bytes(new).map_err(|_| NOT_A_PROOF)?;
+) -> std::result::Result<DeviceProof, PairFailure> {
+    let shown = DeviceProof::from_canonical_bytes(shown).map_err(|_| PairFailure::NotAProof)?;
+    let new = DeviceProof::from_canonical_bytes(new).map_err(|_| PairFailure::NotAProof)?;
     if shown.verify().is_err() || new.verify().is_err() {
-        return Err(NOT_VALID);
+        return Err(PairFailure::NotValid);
     }
     if shown.cert().node() != root {
-        return Err(ROOT_FOREIGN);
+        return Err(PairFailure::RootForeign);
     }
     if new.cert().node() != own {
-        return Err(NEW_FOREIGN);
+        return Err(PairFailure::NewForeign);
     }
     if new.cert().person_id() != shown.cert().person_id() {
-        return Err(TWO_PERSONS);
+        return Err(PairFailure::TwoPersons);
     }
     Ok(new)
 }
 
-async fn write(send: &mut SendStream, bytes: &[u8]) -> std::result::Result<(), &'static str> {
+async fn write(send: &mut SendStream, bytes: &[u8]) -> std::result::Result<(), PairFailure> {
     let writing = async {
-        send.write_all(bytes).await.map_err(|_| CLOSED)?;
-        send.finish().map_err(|_| CLOSED)
+        send.write_all(bytes)
+            .await
+            .map_err(|_| PairFailure::Closed)?;
+        send.finish().map_err(|_| PairFailure::Closed)
     };
     tokio::time::timeout(PEER_TIMEOUT, writing)
         .await
-        .unwrap_or(Err(CLOSED))
+        .unwrap_or(Err(PairFailure::Closed))
 }
 
 #[cfg(test)]
@@ -600,10 +700,9 @@ mod tests {
     use iroh::SecretKey;
 
     use super::{
-        ALPN, ALREADY_HOSTING, BAD_REQUEST, ENDED, HAS_PROOF, MAX_DEVICE_PROOF, NEW_FOREIGN,
-        NO_CONNECTION, NO_INVITE, NO_OWN_PROOF, NOT_A_PROOF, NOT_ISSUED, NOT_VALID, PairCode,
-        REJECTED, ROOT_FOREIGN, Reply, Role, TWO_PERSONS, WRONG_SECRET, encode_reply,
-        encode_request, pair_code, pair_proof, parse_reply, parse_request, refusal,
+        ALPN, BAD_REQUEST, ENDED, MAX_DEVICE_PROOF, NO_INVITE, NOT_ISSUED, PairCode, PairFailure,
+        REJECTED, Reply, Role, WRONG_SECRET, encode_reply, encode_request, pair_code, pair_proof,
+        parse_reply, parse_request, refusal,
     };
     use crate::{
         config::{Discovery, LocalDirectory, NodeConfig},
@@ -728,7 +827,7 @@ mod tests {
         );
     }
 
-    fn failed(error: &Error, wanted: &str) {
+    fn failed(error: &Error, wanted: PairFailure) {
         assert!(
             matches!(error, Error::PairFailed(reason) if *reason == wanted),
             "{error}"
@@ -897,28 +996,79 @@ mod tests {
     }
 
     #[test]
-    fn every_refusal_has_its_own_text() {
-        let texts: Vec<&str> = (0..=7u8).map(refusal).collect();
+    fn every_refusal_code_has_its_own_reason_and_text() {
+        let reasons: Vec<PairFailure> = (0..=7u8).map(refusal).collect();
 
-        assert_eq!(texts[0], texts[7]);
-        for (index, text) in texts[1..7].iter().enumerate() {
-            assert_ne!(*text, texts[0], "{index}");
-            assert_eq!(texts.iter().filter(|other| *other == text).count(), 1);
-        }
-        assert_eq!(refusal(NO_INVITE), "the root machine hosts no invite");
+        assert_eq!(reasons[0], PairFailure::UnknownRefusal);
+        assert_eq!(reasons[7], PairFailure::UnknownRefusal);
         assert_eq!(
-            refusal(WRONG_SECRET),
+            reasons[1..7],
+            [
+                PairFailure::NoInvite,
+                PairFailure::WrongSecret,
+                PairFailure::Rejected,
+                PairFailure::Ended,
+                PairFailure::BadRequest,
+                PairFailure::NotIssued,
+            ]
+        );
+        assert_eq!(
+            [
+                NO_INVITE,
+                WRONG_SECRET,
+                REJECTED,
+                ENDED,
+                BAD_REQUEST,
+                NOT_ISSUED
+            ],
+            [1, 2, 3, 4, 5, 6]
+        );
+    }
+
+    #[test]
+    fn every_reason_has_its_own_text() {
+        let all = [
+            PairFailure::NoInvite,
+            PairFailure::WrongSecret,
+            PairFailure::Rejected,
+            PairFailure::Ended,
+            PairFailure::BadRequest,
+            PairFailure::NotIssued,
+            PairFailure::UnknownRefusal,
+            PairFailure::Expired,
+            PairFailure::HasProof,
+            PairFailure::NoOwnProof,
+            PairFailure::AlreadyHosting,
+            PairFailure::NotWaiting,
+            PairFailure::NoConnection,
+            PairFailure::Closed,
+            PairFailure::NoRequest,
+            PairFailure::NoAnswer,
+            PairFailure::BadAnswer,
+            PairFailure::NotAProof,
+            PairFailure::NotValid,
+            PairFailure::RootForeign,
+            PairFailure::NewForeign,
+            PairFailure::TwoPersons,
+            PairFailure::NotChecked,
+        ];
+        let texts: Vec<String> = all.iter().map(ToString::to_string).collect();
+
+        for text in &texts {
+            assert!(text.len() > 10, "{text}");
+            assert_eq!(
+                texts.iter().filter(|other| *other == text).count(),
+                1,
+                "{text}"
+            );
+        }
+        assert_eq!(
+            PairFailure::WrongSecret.to_string(),
             "the secret of the invite is wrong; the invite is cancelled"
         );
-        assert_eq!(refusal(REJECTED), "the person rejected the device");
         assert_eq!(
-            refusal(ENDED),
-            "the invite ended before the person answered"
-        );
-        assert_eq!(refusal(BAD_REQUEST), "the request is not well formed");
-        assert_eq!(
-            refusal(NOT_ISSUED),
-            "the root machine could not issue the certificate"
+            Error::PairRefused(PairFailure::Rejected).to_string(),
+            "the root machine refused: the person rejected the device"
         );
     }
 
@@ -973,7 +1123,7 @@ mod tests {
                 },
             ]
         );
-        assert!(hosting.request().await.is_none());
+        assert_eq!(hosting.request().await.unwrap_err(), PairFailure::NoInvite);
         released(&token).await;
     }
 
@@ -1051,7 +1201,7 @@ mod tests {
             seen[1],
             NetEvent::PairFailed {
                 peer: joiner.id(),
-                reason: "the person rejected the device",
+                reason: PairFailure::Rejected,
             }
         );
         released(&token).await;
@@ -1097,10 +1247,13 @@ mod tests {
             pair_events(&mut events, 1).await,
             [NetEvent::PairFailed {
                 peer: joiner.id(),
-                reason: "the secret of the invite is wrong; the invite is cancelled",
+                reason: PairFailure::WrongSecret,
             }]
         );
-        assert!(hosting.request().await.is_none());
+        assert_eq!(
+            hosting.request().await.unwrap_err(),
+            PairFailure::WrongSecret
+        );
         released(&token).await;
 
         let started = Instant::now();
@@ -1109,7 +1262,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        failed(&error, NO_CONNECTION);
+        failed(&error, PairFailure::NotWaiting);
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -1134,7 +1287,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        failed(&error, NO_CONNECTION);
+        failed(&error, PairFailure::NotWaiting);
         released(&token).await;
     }
 
@@ -1151,14 +1304,14 @@ mod tests {
             .unwrap();
         let invite = copy(&hosting);
 
-        assert!(hosting.request().await.is_none());
+        assert_eq!(hosting.request().await.unwrap_err(), PairFailure::Expired);
         released(&token).await;
         let error = joiner
             .join(&invite, name("tablet"), |_| {})
             .await
             .unwrap_err();
 
-        failed(&error, NO_CONNECTION);
+        failed(&error, PairFailure::NotWaiting);
     }
 
     #[tokio::test]
@@ -1188,7 +1341,7 @@ mod tests {
             pair_events(&mut events, 2).await[1],
             NetEvent::PairFailed {
                 peer: joiner.id(),
-                reason: "the invite ended before the person answered",
+                reason: PairFailure::Ended,
             }
         );
         released(&token).await;
@@ -1206,7 +1359,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        failed(&error, HAS_PROOF);
+        failed(&error, PairFailure::HasProof);
         assert_eq!(
             error.to_string(),
             "pairing failed: this device already has a device proof"
@@ -1222,7 +1375,7 @@ mod tests {
         let error = plain
             .host_invite(DeviceRole::Full, issuer(ALICE, &token))
             .unwrap_err();
-        failed(&error, NO_OWN_PROOF);
+        failed(&error, PairFailure::NoOwnProof);
         assert_eq!(Arc::strong_count(&token), 1);
 
         let hosting = root
@@ -1231,13 +1384,26 @@ mod tests {
         let error = root
             .host_invite(DeviceRole::Full, issuer(ALICE, &token))
             .unwrap_err();
-        failed(&error, ALREADY_HOSTING);
+        failed(&error, PairFailure::AlreadyHosting);
         assert_eq!(Arc::strong_count(&token), 2);
 
         drop(hosting);
         assert_eq!(Arc::strong_count(&token), 1);
         root.host_invite(DeviceRole::Full, issuer(ALICE, &token))
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_root_machine_that_is_not_reached_is_not_called_one_that_does_not_wait() {
+        let (_, joiner) = pair().await;
+        let invite = Invite::generate(key(77)).unwrap();
+
+        let error = joiner
+            .join(&invite, name("tablet"), |_| {})
+            .await
+            .unwrap_err();
+
+        failed(&error, PairFailure::NoConnection);
     }
 
     #[tokio::test]
@@ -1252,7 +1418,7 @@ mod tests {
             .await
             .unwrap_err();
 
-        failed(&error, NO_CONNECTION);
+        failed(&error, PairFailure::NotWaiting);
         assert!(started.elapsed() < Duration::from_secs(5));
 
         let hosting = root
@@ -1314,7 +1480,7 @@ mod tests {
             pair_events(&mut events, 3).await[2],
             NetEvent::PairFailed {
                 peer: joiner.id(),
-                reason: "the request is not well formed",
+                reason: PairFailure::BadRequest,
             }
         );
 
@@ -1371,7 +1537,7 @@ mod tests {
             pair_events(&mut events, 2).await[1],
             NetEvent::PairFailed {
                 peer: joiner.id(),
-                reason: "the root machine could not issue the certificate",
+                reason: PairFailure::NotIssued,
             }
         );
     }
@@ -1466,11 +1632,11 @@ mod tests {
             })
         });
 
-        failed(&other_person.await.unwrap_err(), TWO_PERSONS);
-        failed(&other_device.await.unwrap_err(), NEW_FOREIGN);
-        failed(&other_root.await.unwrap_err(), ROOT_FOREIGN);
-        failed(&tampered.await.unwrap_err(), NOT_VALID);
-        failed(&garbage.await.unwrap_err(), NOT_A_PROOF);
+        failed(&other_person.await.unwrap_err(), PairFailure::TwoPersons);
+        failed(&other_device.await.unwrap_err(), PairFailure::NewForeign);
+        failed(&other_root.await.unwrap_err(), PairFailure::RootForeign);
+        failed(&tampered.await.unwrap_err(), PairFailure::NotValid);
+        failed(&garbage.await.unwrap_err(), PairFailure::NotAProof);
     }
 
     #[tokio::test]
@@ -1487,11 +1653,11 @@ mod tests {
         );
         failed(
             &answered(|_, _| vec![0x02, 0x03, 1]).await.unwrap_err(),
-            "the answer of the root machine is not well formed",
+            PairFailure::BadAnswer,
         );
         failed(
             &answered(|_, _| Vec::new()).await.unwrap_err(),
-            "the answer of the root machine is not well formed",
+            PairFailure::BadAnswer,
         );
     }
 }

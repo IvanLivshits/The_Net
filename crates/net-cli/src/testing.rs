@@ -35,14 +35,13 @@ impl Drop for TempDir {
     }
 }
 
-pub fn proof_for(node: NodeId, name: &str, role: DeviceRole) -> DeviceProof {
+pub fn plain_store(dir: &TempDir) -> RootStore {
     let hex = |text: &str| -> Vec<u8> {
         (0..text.len())
             .step_by(2)
             .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
             .collect()
     };
-    let dir = TempDir::new("root");
     write(
         dir.file("current.key"),
         hex(&format!("0101{}", "01".repeat(32))),
@@ -56,8 +55,12 @@ pub fn proof_for(node: NodeId, name: &str, role: DeviceRole) -> DeviceProof {
         ),
     )
     .unwrap();
-
     RootStore::new(&dir.file(""))
+}
+
+pub fn proof_for(node: NodeId, name: &str, role: DeviceRole) -> DeviceProof {
+    let dir = TempDir::new("root");
+    plain_store(&dir)
         .issue_device(node, role, name.parse().unwrap(), 1_765_000_000, None)
         .unwrap()
 }

@@ -40,7 +40,7 @@ pub use id::NodeId;
 pub use identity::Identity;
 pub use invite::Invite;
 pub use node::Node;
-pub use pair::{Hosting, PairCode, PairRequest};
+pub use pair::{Hosting, PairCode, PairFailure, PairRequest};
 pub use passphrase::Passphrase;
 pub use peer::Peer;
 pub use person::{InceptionRecord, PersonId};

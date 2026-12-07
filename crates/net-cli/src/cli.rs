@@ -68,6 +68,39 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DeviceCmd,
     },
+    #[command(about = "Add a device to the person with an invite")]
+    Pair {
+        #[command(subcommand)]
+        cmd: PairCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PairCmd {
+    #[command(
+        about = "On the root machine: print an invite for one new device and wait for that device"
+    )]
+    Invite {
+        #[arg(
+            long,
+            help = "Give the new device the limited role instead of the full role"
+        )]
+        limited: bool,
+    },
+    #[command(about = "On the new device: join the person with an invite")]
+    Join {
+        #[arg(
+            value_name = "INVITE",
+            help = "`-` to read the invite from standard input, or the invite as text. \
+                    The invite is a secret, so standard input is better"
+        )]
+        invite: String,
+        #[arg(
+            long,
+            help = "Name of this device, for people to read: at most 64 bytes [default: the host name]"
+        )]
+        name: Option<DeviceName>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -195,8 +228,8 @@ mod tests {
     use net_core::{DeviceActions, DeviceRole, RootSlot};
 
     use super::{
-        Cli, Cmd, DeviceCmd, RootCmd, default_key_file, default_root_dir, device_role, export_slot,
-        home, home_from,
+        Cli, Cmd, DeviceCmd, PairCmd, RootCmd, default_key_file, default_root_dir, device_role,
+        export_slot, home, home_from,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -558,5 +591,54 @@ mod tests {
         let path = default_key_file();
 
         assert!(path.ends_with(Path::new(".thenet").join("node.key")));
+    }
+
+    #[test]
+    fn parses_pair_invite_with_and_without_limited() {
+        for (args, expected) in [
+            (&["net", "pair", "invite"][..], false),
+            (&["net", "pair", "invite", "--limited"], true),
+        ] {
+            let Cmd::Pair {
+                cmd: PairCmd::Invite { limited },
+            } = Cli::try_parse_from(args).unwrap().cmd
+            else {
+                panic!("expected pair invite");
+            };
+
+            assert_eq!(limited, expected);
+        }
+    }
+
+    #[test]
+    fn parses_pair_join_with_the_invite_and_an_optional_name() {
+        for (args, text, expected) in [
+            (&["net", "pair", "join", "-"][..], "-", None),
+            (
+                &["net", "pair", "join", "tni_abc", "--name", "kitchen tablet"],
+                "tni_abc",
+                Some("kitchen tablet"),
+            ),
+        ] {
+            let Cmd::Pair {
+                cmd: PairCmd::Join { invite, name },
+            } = Cli::try_parse_from(args).unwrap().cmd
+            else {
+                panic!("expected pair join");
+            };
+
+            assert_eq!(invite, text);
+            assert_eq!(name.as_ref().map(|name| name.as_str()), expected);
+        }
+    }
+
+    #[test]
+    fn pair_join_requires_the_invite_and_rejects_a_name_that_is_not_valid() {
+        let missing = Cli::try_parse_from(["net", "pair", "join"]).unwrap_err();
+        let name =
+            Cli::try_parse_from(["net", "pair", "join", "-", "--name", "lap\x1btop"]).unwrap_err();
+
+        assert_eq!(missing.kind(), ErrorKind::MissingRequiredArgument);
+        assert_eq!(name.kind(), ErrorKind::ValueValidation);
     }
 }
