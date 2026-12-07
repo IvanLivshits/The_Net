@@ -161,6 +161,29 @@ pub enum Error {
         seq: u32,
     },
 
+    /// The bytes are not a key log.
+    #[error("the bytes are not a key log: {0}")]
+    InvalidKeyLog(&'static str),
+
+    /// The file of the key log could not be used.
+    #[error("{} is not a valid key log", .path.display())]
+    InvalidKeyLogFile {
+        /// The file of the key log.
+        path: PathBuf,
+        /// Why the file was refused.
+        #[source]
+        source: Box<Error>,
+    },
+
+    /// A certificate or a revocation list names a root key that the person rotated away from.
+    #[error("root key number {found} is no longer in use: the current number is {current}")]
+    OutdatedRootSeq {
+        /// The number of the root key that signed.
+        found: u32,
+        /// The number of the current root key of the key log.
+        current: u32,
+    },
+
     /// The key log has the largest number of rotations that it can hold.
     #[error("the key log is full")]
     KeyLogFull,

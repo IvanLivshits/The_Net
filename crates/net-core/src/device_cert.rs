@@ -3,15 +3,15 @@ use std::{fmt, str::FromStr};
 use crate::{
     error::{Error, Result},
     id::NodeId,
-    person::{InceptionRecord, PersonId},
+    person::PersonId,
     root::{RootKey, RootSignature},
+    rotation::KeyLog,
 };
 
 const VERSION: u8 = 0x01;
 const CONTEXT: &str = "thenet/device-cert/v1";
 const FULL_ID: u8 = 0x01;
 const LIMITED_ID: u8 = 0x02;
-const INCEPTION_ROOT: u32 = 0;
 const MAX_NAME: usize = 64;
 
 /// What a device can do for its person.
@@ -123,7 +123,7 @@ fn check_name(text: &str) -> std::result::Result<(), &'static str> {
 
 /// The statement of a root key that a node is a device of a person.
 ///
-/// A device shows the certificate together with the inception record of the person. The check
+/// A device shows the certificate together with the key log of the person. The check
 /// that the node of the certificate is the node on the other end of a connection is not here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceCert {
@@ -161,23 +161,23 @@ impl Body {
 impl DeviceCert {
     /// Signs a certificate for `node` with the current root key of the person.
     ///
-    /// `root` must be the key that `record` names as current. `issued_at` is the time in
+    /// `root` must be the current key of `log`. The certificate names the number of that key. `issued_at` is the time in
     /// seconds since the Unix epoch. The caller gives it: the core never reads the clock.
     pub fn issue(
         root: &RootKey,
-        record: &InceptionRecord,
+        log: &KeyLog,
         node: NodeId,
         role: DeviceRole,
         name: DeviceName,
         issued_at: u64,
     ) -> Result<Self> {
-        if root.public() != *record.current() {
+        if root.public() != *log.current() {
             return Err(Error::NotCurrentRoot);
         }
 
         let body = Body {
-            person_id: record.person_id(),
-            root_seq: INCEPTION_ROOT,
+            person_id: log.person_id(),
+            root_seq: log.root_seq(),
             node,
             role,
             name,
@@ -187,23 +187,28 @@ impl DeviceCert {
         Ok(Self { body, signature })
     }
 
-    /// Checks that the person of `record` issued this certificate.
+    /// Checks that the person of `log` issued this certificate with the current root key.
     ///
-    /// The certificate must name the person of the record and the root key of the record,
-    /// and that key must have signed it.
-    pub fn verify(&self, record: &InceptionRecord) -> Result<()> {
-        let expected = record.person_id();
+    /// The certificate must name the person of the log and the number of its current root
+    /// key. A higher number is [`Error::UnknownRootSeq`], and a lower one is
+    /// [`Error::OutdatedRootSeq`]: the person rotated away from that key. The current root
+    /// key of the log must have signed the certificate.
+    pub fn verify(&self, log: &KeyLog) -> Result<()> {
+        let expected = log.person_id();
         if self.body.person_id != expected {
             return Err(Error::CertPersonMismatch {
                 expected,
                 found: self.body.person_id,
             });
         }
-        if self.body.root_seq != INCEPTION_ROOT {
-            return Err(Error::UnknownRootSeq(self.body.root_seq));
+        let (found, current) = (self.body.root_seq, log.root_seq());
+        if found > current {
+            return Err(Error::UnknownRootSeq(found));
         }
-        record
-            .current()
+        if found < current {
+            return Err(Error::OutdatedRootSeq { found, current });
+        }
+        log.current()
             .verify(CONTEXT, &self.body.to_bytes(), &self.signature)
     }
 
@@ -338,6 +343,7 @@ mod tests {
         id::NodeId,
         person::InceptionRecord,
         root::{RootKey, RootSignature},
+        rotation::KeyLog,
     };
 
     const ISSUED_AT: u64 = 1_765_000_000;
@@ -354,12 +360,12 @@ mod tests {
     struct Person {
         root: RootKey,
         next: RootKey,
-        record: InceptionRecord,
+        record: KeyLog,
     }
 
     impl Person {
         fn new(root: RootKey, next: RootKey) -> Self {
-            let record = InceptionRecord::new(&root.public(), &next.public());
+            let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
             Self { root, next, record }
         }
 
@@ -876,5 +882,103 @@ mod tests {
                 .to_string(),
             "the bytes are not a device certificate: the bytes end too early"
         );
+    }
+
+    fn rotated(person: &Person) -> (KeyLog, RootKey) {
+        person.record.rotate(&person.next).unwrap()
+    }
+
+    #[test]
+    fn a_certificate_of_the_current_root_key_verifies_after_a_rotation() {
+        let person = Person::classical();
+        let (log, _) = rotated(&person);
+
+        let cert = DeviceCert::issue(
+            &person.next,
+            &log,
+            node(),
+            DeviceRole::Full,
+            "laptop".parse().unwrap(),
+            ISSUED_AT,
+        )
+        .unwrap();
+
+        assert_eq!(cert.root_seq(), 1);
+        cert.verify(&log).unwrap();
+    }
+
+    #[test]
+    fn a_certificate_of_an_earlier_root_key_is_outdated() {
+        let person = Person::classical();
+        let (log, _) = rotated(&person);
+        let cert = person.cert();
+        cert.verify(&person.record).unwrap();
+
+        let error = cert.verify(&log).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                Error::OutdatedRootSeq {
+                    found: 0,
+                    current: 1
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "root key number 0 is no longer in use: the current number is 1"
+        );
+    }
+
+    #[test]
+    fn a_certificate_of_a_later_root_key_than_the_log_is_unknown() {
+        let person = Person::classical();
+        let (log, _) = rotated(&person);
+        let cert = DeviceCert::issue(
+            &person.next,
+            &log,
+            node(),
+            DeviceRole::Full,
+            "laptop".parse().unwrap(),
+            ISSUED_AT,
+        )
+        .unwrap();
+
+        let error = cert.verify(&person.record).unwrap_err();
+
+        assert!(matches!(error, Error::UnknownRootSeq(1)), "{error}");
+    }
+
+    #[test]
+    fn the_old_root_key_issues_nothing_after_a_rotation() {
+        let person = Person::classical();
+        let (log, _) = rotated(&person);
+
+        let error = DeviceCert::issue(
+            &person.root,
+            &log,
+            node(),
+            DeviceRole::Full,
+            "laptop".parse().unwrap(),
+            ISSUED_AT,
+        )
+        .unwrap_err();
+
+        assert!(matches!(error, Error::NotCurrentRoot), "{error}");
+    }
+
+    #[test]
+    fn a_forged_number_of_the_current_root_key_does_not_verify() {
+        let person = Person::classical();
+        let (log, _) = rotated(&person);
+        let mut bytes = person.cert().to_canonical_bytes();
+        bytes[ROOT_SEQ_AT..NODE_AT].copy_from_slice(&1u32.to_be_bytes());
+
+        let cert = DeviceCert::from_canonical_bytes(&bytes).unwrap();
+        let error = cert.verify(&log).unwrap_err();
+
+        assert!(matches!(error, Error::BadSignature), "{error}");
     }
 }

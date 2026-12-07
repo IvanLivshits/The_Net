@@ -13,7 +13,7 @@ use crate::output::{
     THIS_DEVICE_IS_REVOKED, list_without_proof, proof_refusal, revocation_refusal,
 };
 
-pub const TEXT_LIMIT: usize = 32 * 1024;
+pub const TEXT_LIMIT: usize = 192 * 1024;
 
 const EXTENSION: &str = "proof";
 const REVOKED_EXTENSION: &str = "revoked";
@@ -103,7 +103,7 @@ pub fn revocation(path: &Path, proof: Option<&DeviceProof>) -> Result<Option<Rev
     let Some(proof) = proof else {
         bail!(list_without_proof(path));
     };
-    list.verify(proof.record())
+    list.verify(proof.log())
         .map_err(|error| refuse_list(path, error))?;
     Ok(Some(list))
 }
@@ -122,7 +122,7 @@ pub fn own_copy(
     if proof.cert().node() != own {
         return Ok(false);
     }
-    list.verify(proof.record())?;
+    list.verify(proof.log())?;
     list.store(path)?;
     Ok(true)
 }
@@ -611,8 +611,9 @@ mod tests {
         assert_eq!(read_text(&fits[..]).unwrap().len(), TEXT_LIMIT);
         assert_eq!(
             read_text(&long[..]).unwrap_err().to_string(),
-            "the input is longer than 32768 bytes."
+            "the input is longer than 196608 bytes."
         );
+        assert!(TEXT_LIMIT >= 4 + (128 * 1024usize).div_ceil(3) * 4);
         assert_eq!(
             read_text(&[0xff, 0xfe][..]).unwrap_err().to_string(),
             "the input is not text."

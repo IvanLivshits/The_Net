@@ -59,6 +59,6 @@ mod tests {
 
         assert_eq!(peer.node(), node());
         assert_eq!(peer.proof(), Some(&proof));
-        assert_eq!(peer.person(), Some(proof.record().person_id()));
+        assert_eq!(peer.person(), Some(proof.log().person_id()));
     }
 }

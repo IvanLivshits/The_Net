@@ -261,7 +261,10 @@ fn root_init_prints_the_person_id_alone_on_stdout() {
     assert!(out.starts_with("tnp_"), "{out}");
     assert_eq!(out.trim_end().len(), 56, "{out}");
     let names: Vec<String> = files(&root_dir).into_iter().map(|(name, _)| name).collect();
-    assert_eq!(names, ["current.key", "inception.record", "next.key"]);
+    assert_eq!(
+        names,
+        ["current.key", "inception.record", "key.log", "next.key"]
+    );
 }
 
 #[test]
@@ -1159,7 +1162,7 @@ fn device_issue_prints_only_the_proof_on_stdout() {
     let out = stdout(&output);
     assert_eq!(out.lines().count(), 1, "{out}");
     assert!(out.starts_with("tnd_"), "{out}");
-    assert_eq!(out.trim_end().len(), 7322);
+    assert_eq!(out.trim_end().len(), 7324);
     let proof: net_core::DeviceProof = out.parse().unwrap();
     proof.verify().unwrap();
     let cert = proof.cert();
@@ -1951,7 +1954,7 @@ fn a_plain_store_of_an_older_version_issues_without_a_passphrase() {
     let proof: net_core::DeviceProof = stdout(&output).parse().unwrap();
     proof.verify().unwrap();
     assert_eq!(proof.cert().person_id().to_string(), OLD_PERSON);
-    assert_eq!(stdout(&output).trim_end().len(), 4 + 303);
+    assert_eq!(stdout(&output).trim_end().len(), 4 + 306);
 }
 
 struct Issued {

@@ -197,6 +197,7 @@ mod tests {
         person::InceptionRecord,
         revocation::RevocationList,
         root::RootKey,
+        rotation::KeyLog,
     };
 
     const ALICE: u8 = 1;
@@ -224,7 +225,7 @@ mod tests {
     fn revoked(nodes: &[NodeId]) -> RevocationList {
         let root = RootKey::from_seed([ALICE; 32]);
         let next = RootKey::from_seed([ALICE.wrapping_add(2); 32]);
-        let record = InceptionRecord::new(&root.public(), &next.public());
+        let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
         RevocationList::sign(&root, &record, 1, nodes.to_vec()).unwrap()
     }
 

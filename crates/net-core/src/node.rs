@@ -59,7 +59,7 @@ impl Node {
     ///
     /// A proof in the configuration is verified first. The node does not start with a proof
     /// that is not valid or that was issued for another node. A revocation list is verified
-    /// with the record of the proof. The node does not start with a list that is not valid,
+    /// with the key log of the proof. The node does not start with a list that is not valid,
     /// with a list and no proof, or with a list that names the node.
     pub async fn bind(config: NodeConfig) -> Result<Self> {
         let own = config.identity.id();
@@ -68,7 +68,7 @@ impl Node {
         }
         if let Some(list) = &config.revocation {
             let proof = config.proof.as_ref().ok_or(Error::RevocationNeedsProof)?;
-            list.verify(proof.record())?;
+            list.verify(proof.log())?;
             if list.contains(&own) {
                 return Err(Error::ThisDeviceIsRevoked);
             }
@@ -94,10 +94,10 @@ impl Node {
         let pairing = Arc::new(Pairing::new(endpoint.clone()));
         let syncer = Arc::new(Syncer {
             registry: registry.clone(),
-            record: config
+            log: config
                 .proof
                 .as_ref()
-                .map(|proof| Arc::new(proof.record().clone())),
+                .map(|proof| Arc::new(proof.log().clone())),
             file: config.revocation_file,
             endpoint: endpoint.clone(),
             directory: directory.clone(),
@@ -148,7 +148,7 @@ impl Node {
 
     /// Gives the node a newer revocation list of its person.
     ///
-    /// The list is verified with the record of the proof of the node. Returns `false`, and
+    /// The list is verified with the key log of the proof of the node. Returns `false`, and
     /// changes nothing, if the node already has a list with that version or a higher one.
     /// A list only grows: a newer list that leaves out a device of the current list is
     /// refused with [`Error::RevocationDropsDevice`], and nothing changes.
