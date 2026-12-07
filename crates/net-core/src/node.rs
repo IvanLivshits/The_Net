@@ -26,6 +26,7 @@ use crate::{
         serve as serve_pairing,
     },
     paths::watch_paths,
+    probe::{AT_ONCE, Probe, probe_all, probe_one},
     registry::{Entry, Registry},
     revocation::RevocationList,
     service::serve,
@@ -217,6 +218,27 @@ impl Node {
                 })
             }
         }
+    }
+
+    /// Finds out which of the given nodes are online.
+    ///
+    /// For each node, this node connects, does the hello, sends a ping and closes the
+    /// connection. A node is online only if both nodes admit each other in the hello, as in
+    /// [`Node::dial`]. If the route of an online node is still a relay after the first ping,
+    /// the probe waits up to 1 second for a direct route and then sends a second ping.
+    ///
+    /// At most 8 nodes are probed at once, and each node has 5 seconds. `limit` is the time
+    /// for all nodes together. A node that is not done at that time is reported as
+    /// `not checked in time`. The results are in the order of `nodes`.
+    ///
+    /// A probe emits no events, and it does not spread the revocation list: it opens no
+    /// stream of the revocation sync. The list goes from device to device only on the
+    /// connections of [`Node::dial`].
+    pub async fn probe(&self, nodes: &[NodeId], limit: Duration) -> Vec<Probe> {
+        probe_all(nodes, AT_ONCE, limit, |id| {
+            probe_one(self.endpoint.clone(), self.hello.clone(), id)
+        })
+        .await
     }
 
     /// Makes an invite for one new device and accepts the device that uses it.

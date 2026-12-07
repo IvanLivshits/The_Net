@@ -34,8 +34,9 @@ use crate::{
     },
     clock::seconds_since_epoch,
     devices::{
-        devices_refusal, list_not_stored, list_not_stored_without_proof, list_stored, no_target,
-        resolve, revoke_refusal, revoked_notice, rows, seeded_notice, table,
+        NO_PROOF_LOCAL, checking_notice, devices_refusal, list_not_stored,
+        list_not_stored_without_proof, list_stored, no_target, online_table, resolve,
+        revoke_refusal, revoked_notice, rows, seeded_notice, table, to_probe,
     },
     input::read_backups,
     output::{
@@ -120,7 +121,14 @@ async fn main() -> Result<()> {
         Cmd::Device {
             cmd: DeviceCmd::Reset { yes },
         } => device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
-        Cmd::Devices => devices(cli.root_dir, key_file(cli.key_file)).await,
+        Cmd::Devices { offline } => {
+            let node = NodeArgs {
+                key_file: key_file(cli.key_file),
+                relay: cli.relay,
+                port: cli.port,
+            };
+            devices(cli.root_dir, node, offline).await
+        }
         Cmd::Pair {
             cmd:
                 PairCmd::Invite {
@@ -373,9 +381,12 @@ async fn device_show(key_file: PathBuf) -> Result<()> {
     }
 }
 
-async fn devices(root_dir: Option<PathBuf>, key_file: PathBuf) -> Result<()> {
+const PROBE_LIMIT: Duration = Duration::from_secs(15);
+
+async fn devices(root_dir: Option<PathBuf>, args: NodeArgs, offline: bool) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let rows = tokio::task::spawn_blocking(move || {
+    let key_file = args.key_file.clone();
+    let (devices, list, own, proved) = tokio::task::spawn_blocking(move || {
         let store = RootStore::new(&dir);
         let devices = store.devices().map_err(refuse)?;
         let list = store.revocation_list().map_err(refuse)?;
@@ -384,10 +395,35 @@ async fn devices(root_dir: Option<PathBuf>, key_file: PathBuf) -> Result<()> {
         } else {
             None
         };
-        anyhow::Ok(rows(&devices, list.as_ref(), own))
+        let proved = !offline
+            && own.is_some()
+            && installed(&std::path::absolute(proof_path(&key_file))?, own)?.is_some();
+        anyhow::Ok((devices, list, own, proved))
     })
     .await??;
-    println!("{}", table(&rows));
+
+    if offline || !proved {
+        if !offline {
+            eprintln!("{NO_PROOF_LOCAL}");
+        }
+        println!("{}", table(&rows(&devices, list.as_ref(), own)));
+        return Ok(());
+    }
+
+    let nodes = to_probe(&devices, list.as_ref(), own);
+    let mut probes = Vec::new();
+    if !nodes.is_empty() {
+        eprintln!("{}", checking_notice(nodes.len()));
+        let node = bind(args.key_file, args.relay, args.port).await?;
+        let found = node.probe(&nodes, PROBE_LIMIT).await;
+        node.close().await;
+        probes.extend(
+            found
+                .iter()
+                .map(|probe| (probe.node(), probe.status().clone())),
+        );
+    }
+    println!("{}", online_table(&devices, list.as_ref(), own, &probes));
     Ok(())
 }
 

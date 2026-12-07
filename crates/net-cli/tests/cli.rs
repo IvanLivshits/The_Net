@@ -26,8 +26,16 @@ impl Drop for TempDir {
     }
 }
 
-fn net(key_file: &Path) -> Command {
+fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_net"));
+    command
+        .env_remove("RUST_BACKTRACE")
+        .env_remove("RUST_LIB_BACKTRACE");
+    command
+}
+
+fn net(key_file: &Path) -> Command {
+    let mut command = binary();
     command
         .env_remove("NET_KEY_FILE")
         .env_remove("NET_ROOT_DIR")
@@ -39,7 +47,7 @@ fn net(key_file: &Path) -> Command {
 }
 
 fn net_env(key_file: &Path, root_dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_net"));
+    let mut command = binary();
     command
         .env_remove("NET_RELAY")
         .env("NET_KEY_FILE", key_file)
@@ -1203,7 +1211,7 @@ impl Machine {
     }
 
     fn table(&self) -> Vec<Vec<String>> {
-        let output = self.run(&["devices"]);
+        let output = self.run(&["devices", "--offline"]);
         assert!(output.status.success(), "{}", stderr(&output));
         assert!(stderr(&output).is_empty(), "{}", stderr(&output));
         let cells = |line: &str| -> Vec<String> {
@@ -1304,6 +1312,62 @@ fn devices_lists_what_this_machine_issued_and_marks_the_revoked_ones() {
         "{}",
         stdout(&show)
     );
+}
+
+#[test]
+fn devices_without_the_network_prints_the_local_table_or_checks_nothing() {
+    let machine = root_machine("devices-local");
+    let own_row = format!("desktop  {}  full", &machine.own[..10]);
+    let help = stdout(&machine.run(&["devices", "--help"]));
+    for text in [
+        "List the devices that this machine issued a proof for, and show which are online",
+        "Do not use the network: print the local table only",
+    ] {
+        assert!(help.contains(text), "missing `{text}` in:\n{help}");
+    }
+
+    let alone = machine.run(&["devices"]);
+
+    assert!(alone.status.success(), "{}", stderr(&alone));
+    assert!(stderr(&alone).is_empty(), "{}", stderr(&alone));
+    let lines: Vec<String> = stdout(&alone).lines().map(str::to_string).collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines[0].split_whitespace().collect::<Vec<_>>(),
+        [
+            "NAME", "ID", "ROLE", "ISSUED", "ONLINE", "ROUTE", "RTT", "STATUS"
+        ]
+    );
+    assert!(lines[1].starts_with(&own_row), "{}", lines[1]);
+    assert!(
+        lines[1].ends_with("-       -      -    this machine"),
+        "{}",
+        lines[1]
+    );
+
+    let laptop = machine.issue("laptop", &[]);
+    let offline = machine.run(&["devices", "--offline"]);
+
+    assert!(offline.status.success(), "{}", stderr(&offline));
+    assert!(stderr(&offline).is_empty(), "{}", stderr(&offline));
+    let lines: Vec<String> = stdout(&offline).lines().map(str::to_string).collect();
+    assert_eq!(
+        lines[0].split_whitespace().collect::<Vec<_>>(),
+        ["NAME", "ID", "ROLE", "ISSUED", "STATUS"]
+    );
+    assert!(lines[1].ends_with("this machine"), "{}", lines[1]);
+    assert!(lines[2].starts_with(&format!("laptop   {}  full", &laptop[..10])));
+    assert_eq!(lines.len(), 3);
+
+    std::fs::remove_file(machine.dir.file("node.proof")).unwrap();
+    let no_proof = machine.run(&["devices"]);
+
+    assert!(no_proof.status.success(), "{}", stderr(&no_proof));
+    assert_eq!(
+        stderr(&no_proof),
+        "this machine has no device proof; showing the local table only\n"
+    );
+    assert_eq!(stdout(&no_proof), stdout(&offline));
 }
 
 #[test]

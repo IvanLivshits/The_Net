@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use net_core::{DeviceName, Error, IssuedDevice, NodeId, RevocationList};
+use net_core::{DeviceName, Error, IssuedDevice, NodeId, ProbeStatus, RevocationList, Route};
+
+use crate::output::ms;
 
 pub const NO_DEVICES: &str = "No device is in the registry of this machine. `net device issue` and `net pair invite` add devices.";
 pub const OWN_MACHINE: &str =
@@ -93,27 +95,124 @@ pub fn table(rows: &[Row]) -> String {
         issued: "ISSUED".to_string(),
         status: "STATUS".to_string(),
     };
-    let all = || std::iter::once(&head).chain(rows);
-    let width = |cell: fn(&Row) -> &String| {
-        all()
-            .map(|row| cell(row).chars().count())
-            .max()
-            .unwrap_or(0)
+    grid(
+        std::iter::once(&head)
+            .chain(rows)
+            .map(|row| {
+                [&row.name, &row.id, &row.role, &row.issued, &row.status]
+                    .map(String::clone)
+                    .to_vec()
+            })
+            .collect(),
+    )
+}
+
+pub const NO_PROOF_LOCAL: &str = "this machine has no device proof; showing the local table only";
+
+pub fn checking_notice(count: usize) -> String {
+    match count {
+        1 => "checking 1 device…".to_string(),
+        count => format!("checking {count} devices…"),
+    }
+}
+
+pub fn to_probe(
+    devices: &[IssuedDevice],
+    list: Option<&RevocationList>,
+    own: Option<NodeId>,
+) -> Vec<NodeId> {
+    let mut nodes: Vec<NodeId> = Vec::new();
+    for device in devices {
+        let node = device.node();
+        let revoked = list.is_some_and(|list| list.contains(&node));
+        if !revoked && own != Some(node) && !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    nodes
+}
+
+fn route_cell(route: Option<&Route>) -> &'static str {
+    match route {
+        Some(Route::Direct(_)) => "DIRECT",
+        Some(Route::Relay(_)) => "RELAY",
+        Some(_) => "OTHER",
+        None => UNKNOWN,
+    }
+}
+
+fn reach_cells(status: Option<&ProbeStatus>) -> [String; 4] {
+    let (online, route, rtt, note) = match status {
+        Some(ProbeStatus::Online { route, rtt }) => (
+            "yes",
+            route_cell(route.as_ref()),
+            format!("{:.1} ms", ms(*rtt)),
+            "",
+        ),
+        Some(ProbeStatus::Offline(reason)) => ("no", UNKNOWN, UNKNOWN.to_string(), *reason),
+        _ => (UNKNOWN, UNKNOWN, UNKNOWN.to_string(), ""),
     };
-    let (name, id, role, issued) = (
-        width(|row| &row.name),
-        width(|row| &row.id),
-        width(|row| &row.role),
-        width(|row| &row.issued),
-    );
-    all()
-        .map(|row| {
-            format!(
-                "{:name$}  {:id$}  {:role$}  {:issued$}  {}",
-                row.name, row.id, row.role, row.issued, row.status
-            )
-            .trim_end()
-            .to_string()
+    [online.to_string(), route.to_string(), rtt, note.to_string()]
+}
+
+pub fn online_table(
+    devices: &[IssuedDevice],
+    list: Option<&RevocationList>,
+    own: Option<NodeId>,
+    probes: &[(NodeId, ProbeStatus)],
+) -> String {
+    let rows = rows(devices, list, own);
+    if rows.is_empty() {
+        return NO_DEVICES.to_string();
+    }
+    let head = [
+        "NAME", "ID", "ROLE", "ISSUED", "ONLINE", "ROUTE", "RTT", "STATUS",
+    ];
+    let lines = rows.into_iter().enumerate().map(|(index, row)| {
+        let probed = devices
+            .get(index)
+            .filter(|_| row.status.is_empty())
+            .and_then(|device| probes.iter().find(|(node, _)| *node == device.node()))
+            .map(|(_, status)| status);
+        let [online, route, rtt, note] = reach_cells(probed);
+        let status = if row.status.is_empty() {
+            note
+        } else {
+            row.status
+        };
+        vec![
+            row.name, row.id, row.role, row.issued, online, route, rtt, status,
+        ]
+    });
+    grid(
+        std::iter::once(head.map(str::to_string).to_vec())
+            .chain(lines)
+            .collect(),
+    )
+}
+
+fn grid(lines: Vec<Vec<String>>) -> String {
+    let columns = lines.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns)
+        .map(|column| {
+            lines
+                .iter()
+                .filter_map(|line| line.get(column))
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    lines
+        .iter()
+        .map(|line| {
+            line.iter()
+                .zip(&widths)
+                .map(|(cell, width)| format!("{cell:width$}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim_end()
+                .to_string()
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -308,14 +407,17 @@ mod seeded {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{path::Path, time::Duration};
 
-    use net_core::{DeviceActions, DeviceRole, Error, Identity, IssuedDevice, NodeId, RootStore};
+    use net_core::{
+        DeviceActions, DeviceRole, Error, Identity, IssuedDevice, NodeId, ProbeStatus, RootStore,
+        Route,
+    };
 
     use super::{
-        NO_DEVICES, NoTarget, OWN_MACHINE, Row, Target, date, devices_refusal, list_not_stored,
-        list_not_stored_without_proof, list_stored, no_target, resolve, revoke_refusal,
-        revoked_notice, rows, table,
+        NO_DEVICES, NO_PROOF_LOCAL, NoTarget, OWN_MACHINE, Row, Target, checking_notice, date,
+        devices_refusal, list_not_stored, list_not_stored_without_proof, list_stored, no_target,
+        online_table, resolve, revoke_refusal, revoked_notice, rows, table, to_probe,
     };
     use crate::testing::{TempDir, plain_store};
 
@@ -447,6 +549,127 @@ mod tests {
              -               99887766aa  -        -           revoked"
         );
         assert_eq!(table(&[]), NO_DEVICES);
+    }
+
+    fn online(route: Option<Route>, millis: u64) -> ProbeStatus {
+        ProbeStatus::Online {
+            route,
+            rtt: Duration::from_micros(millis * 1000 + 240),
+        }
+    }
+
+    #[test]
+    fn the_online_table_shows_the_route_and_the_time_of_each_device_that_was_probed() {
+        let root = root();
+        root.issue_for(root.own, "desktop", DeviceRole::Full, 20_428 * DAY);
+        let laptop = root.issue("laptop", DeviceRole::Full, 20_428 * DAY);
+        let phone = root.issue(
+            "phone",
+            DeviceRole::Limited(DeviceActions::none()),
+            20_429 * DAY,
+        );
+        let tablet = root.issue("tablet", DeviceRole::Full, 20_429 * DAY);
+        let old = root.issue("old phone", DeviceRole::Full, 20_429 * DAY);
+        let late = root.issue(
+            "tv",
+            DeviceRole::Limited(DeviceActions::none()),
+            20_429 * DAY,
+        );
+        let unseen = root.issue(
+            "watch",
+            DeviceRole::Limited(DeviceActions::none()),
+            20_429 * DAY,
+        );
+        let gone = Identity::generate().id();
+        root.store.revoke(old, root.own, None).unwrap();
+        let list = root.store.revoke(gone, root.own, None).unwrap();
+        let relay: net_core::RelayAddr = "https://relay.example".parse().unwrap();
+        let probes = [
+            (tablet, ProbeStatus::Offline("no answer")),
+            (
+                laptop,
+                online(Some(Route::Direct("192.168.1.7:4000".parse().unwrap())), 3),
+            ),
+            (phone, online(Some(Route::Relay(relay)), 48)),
+            (late, online(None, 120)),
+            (old, online(None, 1)),
+            (root.own, online(None, 1)),
+        ];
+
+        let text = online_table(&root.devices(), Some(&list), Some(root.own), &probes);
+
+        let short = |node: NodeId| node.short();
+        assert_eq!(
+            text,
+            format!(
+                "NAME       ID          ROLE     ISSUED      ONLINE  ROUTE   RTT       STATUS\n\
+                 desktop    {}  full     2025-12-06  -       -       -         this machine\n\
+                 laptop     {}  full     2025-12-06  yes     DIRECT  3.2 ms\n\
+                 phone      {}  limited  2025-12-07  yes     RELAY   48.2 ms\n\
+                 tablet     {}  full     2025-12-07  no      -       -         no answer\n\
+                 old phone  {}  full     2025-12-07  -       -       -         revoked\n\
+                 tv         {}  limited  2025-12-07  yes     -       120.2 ms\n\
+                 watch      {}  limited  2025-12-07  -       -       -\n\
+                 -          {}  -        -           -       -       -         revoked",
+                short(root.own),
+                short(laptop),
+                short(phone),
+                short(tablet),
+                short(old),
+                short(late),
+                short(unseen),
+                short(gone),
+            )
+        );
+        assert_eq!(online_table(&[], None, None, &probes), NO_DEVICES);
+    }
+
+    #[test]
+    fn a_route_that_this_version_does_not_know_is_shown_as_other() {
+        let root = root();
+        let laptop = root.issue("laptop", DeviceRole::Full, 20_428 * DAY);
+        let probes = [(laptop, online(Some(Route::Other("x".to_string())), 2))];
+
+        let text = online_table(&root.devices(), None, None, &probes);
+
+        assert!(text.ends_with("yes     OTHER  2.2 ms"), "{text}");
+    }
+
+    #[test]
+    fn only_devices_that_are_not_revoked_and_not_this_machine_are_probed() {
+        let root = root();
+        root.issue_for(root.own, "desktop", DeviceRole::Full, DAY);
+        let laptop = root.issue("laptop", DeviceRole::Full, DAY);
+        let phone = root.issue("phone", DeviceRole::Limited(DeviceActions::none()), DAY);
+        let old = root.issue("old phone", DeviceRole::Full, DAY);
+        root.issue_for(laptop, "laptop again", DeviceRole::Full, DAY);
+        let list = root.store.revoke(old, root.own, None).unwrap();
+        let devices = root.devices();
+
+        assert_eq!(
+            to_probe(&devices, Some(&list), Some(root.own)),
+            [laptop, phone]
+        );
+        assert_eq!(
+            to_probe(&devices, None, Some(root.own)),
+            [laptop, phone, old]
+        );
+        assert_eq!(
+            to_probe(&devices, Some(&list), None),
+            [root.own, laptop, phone]
+        );
+        assert!(to_probe(&[], Some(&list), Some(root.own)).is_empty());
+    }
+
+    #[test]
+    fn the_notices_of_the_online_check_are_plain() {
+        assert_eq!(checking_notice(1), "checking 1 device…");
+        assert_eq!(checking_notice(3), "checking 3 devices…");
+        assert_eq!(checking_notice(0), "checking 0 devices…");
+        assert_eq!(
+            NO_PROOF_LOCAL,
+            "this machine has no device proof; showing the local table only"
+        );
     }
 
     #[test]

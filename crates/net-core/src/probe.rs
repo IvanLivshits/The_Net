@@ -1,0 +1,454 @@
+use std::{
+    future::Future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use iroh::{Endpoint, endpoint::Connection};
+use tokio::sync::Semaphore;
+
+use crate::{
+    event::Route,
+    hello::{ALPN, CLOSED_NORMALLY, Hello, Refusal, greet},
+    id::NodeId,
+    paths::current_route,
+    ping::ping,
+};
+
+pub(crate) const AT_ONCE: usize = 8;
+pub(crate) const ONE_LIMIT: Duration = Duration::from_secs(5);
+const DIRECT_WAIT: Duration = Duration::from_secs(1);
+const DIRECT_POLL: Duration = Duration::from_millis(50);
+
+pub(crate) const NO_ANSWER: &str = "no answer";
+pub(crate) const REJECTED: &str = "rejected";
+pub(crate) const HELLO_FAILED: &str = "hello failed";
+pub(crate) const NOT_CHECKED: &str = "not checked in time";
+
+/// What a probe found out about one node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    node: NodeId,
+    status: ProbeStatus,
+}
+
+impl Probe {
+    /// The node that was probed.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// If the node answered, and how.
+    pub fn status(&self) -> &ProbeStatus {
+        &self.status
+    }
+}
+
+/// The result of a probe of one node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProbeStatus {
+    /// The node admitted this node in the hello and answered a ping.
+    Online {
+        /// The route of the connection when the ping was sent, if one was selected.
+        route: Option<Route>,
+        /// The time that the answer to the ping took.
+        rtt: Duration,
+    },
+    /// The node did not answer as a device that this node talks to. The text is one of
+    /// `no answer`, `rejected`, `hello failed` and `not checked in time`.
+    Offline(&'static str),
+}
+
+pub(crate) async fn probe_all<F, Fut>(
+    nodes: &[NodeId],
+    at_once: usize,
+    limit: Duration,
+    one: F,
+) -> Vec<Probe>
+where
+    F: Fn(NodeId) -> Fut,
+    Fut: Future<Output = ProbeStatus> + Send + 'static,
+{
+    let deadline = tokio::time::Instant::now() + limit;
+    let gate = Arc::new(Semaphore::new(at_once));
+    let mut tasks = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let (gate, check) = (gate.clone(), one(*node));
+        tasks.push(tokio::spawn(async move {
+            let checking = async {
+                let _permit = gate.acquire().await.ok()?;
+                Some(check.await)
+            };
+            tokio::time::timeout_at(deadline, checking)
+                .await
+                .ok()
+                .flatten()
+        }));
+    }
+
+    let mut probes = Vec::with_capacity(nodes.len());
+    for (node, task) in nodes.iter().zip(tasks) {
+        let status = task
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(ProbeStatus::Offline(NOT_CHECKED));
+        probes.push(Probe {
+            node: *node,
+            status,
+        });
+    }
+    probes
+}
+
+pub(crate) async fn probe_one(endpoint: Endpoint, hello: Arc<Hello>, id: NodeId) -> ProbeStatus {
+    tokio::time::timeout(ONE_LIMIT, check(&endpoint, &hello, id))
+        .await
+        .unwrap_or(Err(NO_ANSWER))
+        .unwrap_or_else(ProbeStatus::Offline)
+}
+
+struct Closing(Connection);
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        self.0.close(CLOSED_NORMALLY.into(), b"bye");
+    }
+}
+
+async fn check(
+    endpoint: &Endpoint,
+    hello: &Hello,
+    id: NodeId,
+) -> Result<ProbeStatus, &'static str> {
+    let conn = endpoint
+        .connect(id.endpoint_id(), ALPN)
+        .await
+        .map_err(|_| NO_ANSWER)?;
+    let conn = Closing(conn);
+    let _entry = greet(&conn.0, hello)
+        .await
+        .map_err(|refusal| reason(&refusal))?;
+
+    let mut rtt = timed_ping(&conn.0, 0).await?;
+    if !is_direct(&conn.0) {
+        wait_until(|| is_direct(&conn.0), DIRECT_WAIT, DIRECT_POLL).await;
+        if let Ok(second) = timed_ping(&conn.0, 1).await {
+            rtt = second;
+        }
+    }
+    Ok(ProbeStatus::Online {
+        route: current_route(&conn.0),
+        rtt,
+    })
+}
+
+async fn timed_ping(conn: &Connection, seq: u32) -> Result<Duration, &'static str> {
+    let started = Instant::now();
+    ping(conn, seq).await.map_err(|_| NO_ANSWER)?;
+    Ok(started.elapsed())
+}
+
+fn is_direct(conn: &Connection) -> bool {
+    matches!(current_route(conn), Some(Route::Direct(_)))
+}
+
+pub(crate) fn reason(refusal: &Refusal) -> &'static str {
+    match refusal {
+        Refusal::Failed(_) => HELLO_FAILED,
+        Refusal::Rejected { .. } | Refusal::RejectedByPeer => REJECTED,
+    }
+}
+
+pub(crate) async fn wait_until(done: impl Fn() -> bool, limit: Duration, poll: Duration) -> bool {
+    let end = Instant::now() + limit;
+    while !done() {
+        if Instant::now() >= end {
+            return false;
+        }
+        tokio::time::sleep(poll).await;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    use super::{
+        AT_ONCE, HELLO_FAILED, NO_ANSWER, NOT_CHECKED, ONE_LIMIT, Probe, ProbeStatus, REJECTED,
+        probe_all, reason, wait_until,
+    };
+    use crate::{
+        config::{Discovery, LocalDirectory, NodeConfig},
+        device_proof::testing::proof_of,
+        event::{NetEvent, Route},
+        hello::Refusal,
+        id::NodeId,
+        identity::Identity,
+        node::Node,
+        person::InceptionRecord,
+        revocation::RevocationList,
+        root::RootKey,
+    };
+
+    const ALICE: u8 = 1;
+    const BOB: u8 = 5;
+
+    async fn node(
+        directory: &LocalDirectory,
+        person: Option<u8>,
+        list: Option<RevocationList>,
+    ) -> Node {
+        let identity = Identity::generate();
+        let proof = person.map(|seed| proof_of(seed, identity.id()));
+        Node::bind(NodeConfig {
+            identity,
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+            proof,
+            revocation: list,
+            revocation_file: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    fn revoked(nodes: &[NodeId]) -> RevocationList {
+        let root = RootKey::from_seed([ALICE; 32]);
+        let next = RootKey::from_seed([ALICE.wrapping_add(2); 32]);
+        let record = InceptionRecord::new(&root.public(), &next.public());
+        RevocationList::sign(&root, &record, 1, nodes.to_vec()).unwrap()
+    }
+
+    fn ids(count: usize) -> Vec<NodeId> {
+        (0..count).map(|_| Identity::generate().id()).collect()
+    }
+
+    fn online() -> ProbeStatus {
+        ProbeStatus::Online {
+            route: None,
+            rtt: Duration::from_millis(1),
+        }
+    }
+
+    #[tokio::test]
+    async fn own_devices_that_run_are_online_and_one_that_does_not_run_gives_no_answer() {
+        let directory = LocalDirectory::new();
+        let root = node(&directory, Some(ALICE), None).await;
+        let (laptop, phone) = (
+            node(&directory, Some(ALICE), None).await,
+            node(&directory, Some(ALICE), None).await,
+        );
+        let off = Identity::generate().id();
+        let started = Instant::now();
+
+        let probes = root
+            .probe(&[laptop.id(), off, phone.id()], Duration::from_secs(10))
+            .await;
+
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let nodes: Vec<NodeId> = probes.iter().map(Probe::node).collect();
+        assert_eq!(nodes, [laptop.id(), off, phone.id()]);
+        for probe in [&probes[0], &probes[2]] {
+            let ProbeStatus::Online { route, rtt } = probe.status() else {
+                panic!("{probe:?}");
+            };
+            assert!(
+                matches!(route, Some(Route::Direct(addr)) if addr.ip().is_loopback()),
+                "{route:?}"
+            );
+            assert!(*rtt > Duration::ZERO && *rtt < Duration::from_secs(5));
+        }
+        assert_eq!(probes[1].status(), &ProbeStatus::Offline(NO_ANSWER));
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_and_a_device_of_another_person_are_rejected() {
+        let directory = LocalDirectory::new();
+        let gone = node(&directory, Some(ALICE), None).await;
+        let foreign = node(&directory, Some(BOB), None).await;
+        let open = node(&directory, None, None).await;
+        let own = node(&directory, Some(ALICE), None).await;
+        let root = node(&directory, Some(ALICE), Some(revoked(&[gone.id()]))).await;
+
+        let probes = root
+            .probe(
+                &[gone.id(), foreign.id(), open.id(), own.id()],
+                Duration::from_secs(10),
+            )
+            .await;
+
+        for probe in &probes[..3] {
+            assert_eq!(probe.status(), &ProbeStatus::Offline(REJECTED), "{probe:?}");
+        }
+        assert!(matches!(probes[3].status(), ProbeStatus::Online { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_probe_sends_no_events_and_leaves_no_connection_and_no_list() {
+        let directory = LocalDirectory::new();
+        let stranger = Identity::generate().id();
+        let laptop = node(&directory, Some(ALICE), None).await;
+        let root = node(&directory, Some(ALICE), Some(revoked(&[stranger]))).await;
+        let mut events = root.events();
+        let mut seen = laptop.events();
+
+        let probes = root.probe(&[laptop.id()], Duration::from_secs(10)).await;
+
+        assert!(matches!(probes[0].status(), ProbeStatus::Online { .. }));
+        let closed = async {
+            loop {
+                if let Some(NetEvent::Disconnected { peer, .. }) = seen.next().await {
+                    return peer;
+                }
+            }
+        };
+        let peer = tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .expect("the probe left its connection open");
+        assert_eq!(peer, root.id());
+        assert_eq!(laptop.revocation_list(), None);
+        let quiet = tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                match events.next().await {
+                    Some(NetEvent::Online { .. }) => continue,
+                    other => return other,
+                }
+            }
+        })
+        .await;
+        assert!(quiet.is_err(), "{quiet:?}");
+    }
+
+    #[tokio::test]
+    async fn no_more_than_the_limit_of_probes_run_at_once() {
+        let (running, most, calls) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let nodes = ids(20);
+
+        let probes = probe_all(&nodes, 3, Duration::from_secs(10), |_| {
+            let (running, most, calls) = (running.clone(), most.clone(), calls.clone());
+            async move {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                running.fetch_sub(1, Ordering::SeqCst);
+                online()
+            }
+        })
+        .await;
+
+        assert_eq!(most.load(Ordering::SeqCst), 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 20);
+        assert_eq!(probes.len(), 20);
+        assert!(probes.iter().all(|probe| probe.status() == &online()));
+        assert_eq!(AT_ONCE, 8);
+        assert_eq!(ONE_LIMIT, Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn the_results_keep_the_order_of_the_nodes() {
+        let nodes = ids(6);
+        let first = nodes[0];
+
+        let probes = probe_all(&nodes, 6, Duration::from_secs(10), move |node| async move {
+            if node == first {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                ProbeStatus::Offline(NO_ANSWER)
+            } else {
+                online()
+            }
+        })
+        .await;
+
+        let order: Vec<NodeId> = probes.iter().map(Probe::node).collect();
+        assert_eq!(order, nodes);
+        assert_eq!(probes[0].status(), &ProbeStatus::Offline(NO_ANSWER));
+        assert!(probes[1..].iter().all(|probe| probe.status() == &online()));
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_is_not_done_at_the_time_limit_is_not_checked() {
+        let nodes = ids(5);
+        let slow = nodes[1];
+        let started = Instant::now();
+
+        let probes = probe_all(
+            &nodes,
+            2,
+            Duration::from_millis(500),
+            move |node| async move {
+                if node == slow {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                online()
+            },
+        )
+        .await;
+
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let statuses: Vec<&ProbeStatus> = probes.iter().map(Probe::status).collect();
+        let late = ProbeStatus::Offline(NOT_CHECKED);
+        assert_eq!(statuses, [&online(), &late, &online(), &late, &late]);
+    }
+
+    #[tokio::test]
+    async fn a_probe_of_no_nodes_returns_at_once() {
+        let probes = probe_all(&[], 8, Duration::from_secs(10), |_| async { online() }).await;
+
+        assert!(probes.is_empty());
+    }
+
+    #[test]
+    fn the_reason_of_a_refusal_says_if_the_hello_failed_or_the_peer_was_rejected() {
+        assert_eq!(reason(&Refusal::Failed("anything")), HELLO_FAILED);
+        assert_eq!(reason(&Refusal::RejectedByPeer), REJECTED);
+        assert_eq!(
+            reason(&Refusal::Rejected {
+                person: None,
+                reason: "anything"
+            }),
+            REJECTED
+        );
+        assert_eq!(
+            [NO_ANSWER, REJECTED, HELLO_FAILED, NOT_CHECKED],
+            [
+                "no answer",
+                "rejected",
+                "hello failed",
+                "not checked in time"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_wait_ends_when_the_condition_holds_or_at_the_limit() {
+        let calls = AtomicUsize::new(0);
+        let (limit, poll) = (Duration::from_secs(5), Duration::from_millis(5));
+
+        let started = Instant::now();
+        assert!(wait_until(|| true, limit, poll).await);
+        assert!(wait_until(|| calls.fetch_add(1, Ordering::SeqCst) >= 3, limit, poll).await);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        let started = Instant::now();
+        assert!(!wait_until(|| false, Duration::from_millis(100), poll).await);
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}

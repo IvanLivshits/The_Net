@@ -120,18 +120,23 @@ net device show
 
 If a revocation list is stored next to the node key, the command also prints one line for it: `revoked list: version 2 (3 devices)`.
 
-List the devices that this machine issued a proof for. Run it on the machine that holds the root keys.
+List the devices that this machine issued a proof for, and see which of them are online. Run it on the machine that holds the root keys.
 
 ```
 net devices
 ```
 
 ```
-NAME     ID          ROLE     ISSUED      STATUS
-desktop  bf585af6f8  full     2025-12-06  this machine
-laptop   0a1b2c3d4e  full     2025-12-06
-phone    99887766aa  limited  2025-12-07  revoked
+NAME     ID          ROLE     ISSUED      ONLINE  ROUTE   RTT      STATUS
+desktop  bf585af6f8  full     2025-12-06  -       -       -        this machine
+laptop   0a1b2c3d4e  full     2025-12-06  yes     DIRECT  3.2 ms
+tablet   5566778899  full     2025-12-07  no      -       -        no answer
+phone    99887766aa  limited  2025-12-07  -       -       -        revoked
 ```
+
+The command connects to each device that is not revoked, sends it one ping and closes the connection. `ROUTE` is `DIRECT` or `RELAY`. A device that is not online has the reason in `STATUS`: `no answer`, `rejected`, `hello failed` or `not checked in time`. The command checks 8 devices at once and stops after 15 seconds. It does not pass the revocation list on.
+
+`net devices --offline` does not use the network. It prints the table without the columns `ONLINE`, `ROUTE` and `RTT`. A machine without its own device proof also gets this table.
 
 The list holds the devices that got a proof from `net device issue` or `net pair invite` on this machine. A device that got its proof before this version is not in the list.
 
