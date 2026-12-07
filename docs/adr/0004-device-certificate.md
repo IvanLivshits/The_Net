@@ -17,7 +17,7 @@ A `PersonId` is not bound to nodes, so a root key proves nothing on the network 
 - Only the root key issues certificates. A full device does not issue them in this version.
 - The name is UTF-8 and has at most 64 bytes. It can be empty. It is shown to people only and is never used for a decision. A parser rejects a name that has a control character (Unicode category Cc), so every reader of a certificate is safe from terminal escape sequences.
 - `issued_at` is the time in seconds since the Unix epoch. It is for ordering and display.
-- Version 1 has no expiry. Devices have unreliable clocks, and an expired certificate would lock out a car or a server with a dead clock. Revocation (1.7.x) removes a device.
+- Version 1 has no expiry. Devices have unreliable clocks, and an expired certificate would lock out a car or a server with a dead clock. Revocation removes a device: see [ADR 0006](0006-revocation-list.md).
 - The root key signs `frame("thenet/device-cert/v1", bytes)`. The bytes are the canonical bytes of the certificate without the signature. The certificate stores the signature as the canonical bytes of a `RootSignature`, which carry the algorithm id.
 - The encoding has a fixed layout, like `InceptionRecord`: big-endian integers and a u16 length before each variable field. Parsing is strict: a parser rejects an unknown version, an unknown tag, a wrong length and trailing bytes. It does not use a serde format.
 
@@ -25,5 +25,5 @@ A `PersonId` is not bound to nodes, so a root key proves nothing on the network 
 
 - A hybrid root key gives a signature of about 3.4 KB, and its inception record is about 2 KB. A device sends the proof one time for each connection, so the size is fine.
 - After rotation (1.9.x) a chain of records replaces the inception record in the proof. Then the root key signs the old certificates again (1.9.3).
-- Until revocation exists (1.7.x), a person cannot withdraw a certificate.
+- A person withdraws a certificate with a revocation list ([ADR 0006](0006-revocation-list.md)). Nodes check the list from task 1.7.2 on.
 - The device key and the TLS session stay classical. A certificate is public, so a quantum attacker who breaks the Ed25519 key of a device can act as that device. The attacker cannot add a device to the person and cannot issue a certificate for a key of their own, because the root key is hybrid. The fix is a post-quantum device key or TLS. See the [threat model](../threat-model.md).

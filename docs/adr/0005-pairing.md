@@ -26,4 +26,4 @@ Today a person adds a device in four steps: read the key of the device, issue a 
 - An invite is a secret that the person must see. `Invite` has no `Display`, and its `Debug` shows only the `NodeId`. The rule "a secret is never printed" gets a second exception when `net pair invite` appears.
 - The person approves on the root machine, so that machine needs a screen and a keyboard while it pairs. The reverse flow moves the approval to a device of the owner.
 - The root machine needs its own device proof before it can invite, because the new device checks it.
-- Until revocation exists (1.7.x), a device that the person approved by mistake stays a device of the person.
+- Until nodes check the revocation list (1.7.2, [ADR 0006](0006-revocation-list.md)), a device that the person approved by mistake stays a device of the person.
