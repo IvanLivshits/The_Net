@@ -99,7 +99,11 @@ The certificate of a device:
 - `Node::update_revocation_list(list)` verifies a list and takes it only if its version is higher than the version of the current list. For an equal or older list it returns `false` and changes nothing. After it took the list, the node closes its open connections to the devices that the list revokes.
 - If the new list names the node itself, the node takes the list and stops: it closes all its connections, and it accepts and dials no more. The call returns `ThisDeviceIsRevoked`. The caller then calls `close`.
 - The node keeps the current list and a table of its open connections behind one lock. A connection enters the table after a good hello, and leaves it when it closes. The check of a peer and its entry into the table are one step under the lock. A change of the list is also one step under the lock. So a hello and a change of the list never leave a revoked peer connected.
-- Planned: the commands and the way to the other devices come in 1.7.3.
+- `RevocationList::store(path)` writes the list to a file and replaces a list that is there in one step. `net device revoke` uses it for the copy next to the node key of the root machine.
+- `RootStore::issue_device` keeps a registry of the devices that it issued: the file `devices.list` with one `IssuedDevice` for each proof (`NodeId`, name, role, `issued_at`), in the order of issue. `RootStore::devices` returns them. The file has a version byte and a fixed layout, at most 4096 entries, and no signature. The temporary file `devices.list.tmp` is a lock, as for the revocation list: if it exists, the issue fails with `DevicesBusy`.
+- `issue_device` refuses a `NodeId` that is on the revocation list with `DeviceIsRevoked`. It checks the list before it decrypts the root key, so it needs no passphrase to refuse. It checks the list again after it signed. Then it writes the registry, and only then it returns the proof. If the registry cannot be written, no proof is returned.
+- A device that got its proof before the registry existed is not in it. `RootStore::revoke` takes a `NodeId`, so such a device can still be revoked. The CLI finds the `NodeId` for a name.
+- Planned: the way of the list to the other devices comes in 1.7.4.
 - `RootStore::issue_device` issues a certificate for a node and returns the proof. It runs the checks of `status` first. Then it decrypts the current root key with the passphrase and checks the key against the inception record. It verifies the proof before it returns it, and it writes nothing. `net device issue` calls it and gives the time of the system clock.
 
 - `DeviceProof::load` reads a proof from a file of at most 16 KiB and verifies it.
@@ -113,7 +117,7 @@ Pairing:
 - `Invite` is the invitation for one new device to join a person. [ADR 0005](adr/0005-pairing.md) decides the exchange. An invite holds the `NodeId` of the machine that issues the certificate and a random secret of 18 bytes for one use.
 - `Invite::generate` makes an invite with a secret from the operating system. `Invite::to_text` writes it as `tni_` followed by 88 characters of base32 in groups of 4: 113 characters, or 92 without the `-`. `Invite::parse` reads the text and ignores case, `-` and ASCII white space.
 - The text ends with a 4-byte checksum, so a mistyped character is caught. The text is a plain secret. `Invite` has no `Display`, and its `Debug` shows only the `NodeId`.
-- `node.host_invite(role, issuer)` makes an invite and returns a `Hosting`. The node must have its own device proof. `issuer` makes the proof of the new device from its `NodeId`, the role and the name. The node drops `issuer` when the invite ends.
+- `node.host_invite(role, admit, issuer)` makes an invite and returns a `Hosting`. The node must have its own device proof. `admit` gets the `NodeId` of the device that proved the secret, before the person is asked. If it returns `Error::DeviceIsRevoked`, the node refuses the device as revoked, and no `PairRequest` comes. `issuer` makes the proof of the new device from its `NodeId`, the role and the name. The node drops `admit` and `issuer` when the invite ends.
 - `hosting.invite()` is the invite to show. `hosting.request()` waits for the device that uses it and returns a `PairRequest`: the `NodeId` of the device, the name that it proposes and the 6 digits as a `PairCode`. `approve(name)` lets the device join. `reject()` turns it away, and a dropped request does the same.
 - When the invite ends and no request can come, `hosting.request()` returns the reason as a `PairFailure`: `WrongSecret` when a device showed a wrong secret, `Expired` after 10 minutes, `NoInvite` when the node hosts the invite no more. So the caller does not need the events to learn why.
 - `PairFailure` is the reason in `Error::PairRefused`, in `Error::PairFailed` and in the event `PairFailed`. Its text holds nothing that the peer sent.
@@ -200,7 +204,7 @@ The request of the new device is the version `0x01`, the type `0x01`, the 32 byt
 The answer of the root machine is one of two messages:
 
 - Issued: the version `0x01`, the type `0x02`, then the device proof of the root machine and the new device proof. Each proof comes behind a u16 length in big-endian and has at most 16 KiB.
-- Refused: the version `0x01`, the type `0x03` and one byte with the reason. `0x01`: the machine hosts no invite. `0x02`: the proof of the secret is wrong, and the invite is cancelled. `0x03`: the person rejected the device. `0x04`: the invite ended before the person answered. `0x05`: the request is not well formed. `0x06`: the machine could not issue the certificate.
+- Refused: the version `0x01`, the type `0x03` and one byte with the reason. `0x01`: the machine hosts no invite. `0x02`: the proof of the secret is wrong, and the invite is cancelled. `0x03`: the person rejected the device. `0x04`: the invite ended before the person answered. `0x05`: the request is not well formed. `0x06`: the machine could not issue the certificate. `0x07`: the device is revoked. A device with an older version reads `0x07` as a reason that it does not know.
 
 Nothing follows a message. A message that is not well formed fails the exchange.
 

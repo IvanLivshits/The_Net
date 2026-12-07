@@ -194,9 +194,13 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
     let joiner = node(&directory).await;
 
     let mut hosting = root
-        .host_invite(DeviceRole::Full, move |node, role, name| {
-            store.issue_device(node, role, name, 1_765_000_001, Some(&passphrase))
-        })
+        .host_invite(
+            DeviceRole::Full,
+            |_| Ok(()),
+            move |node, role, name| {
+                store.issue_device(node, role, name, 1_765_000_001, Some(&passphrase))
+            },
+        )
         .unwrap();
     let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
     let shown = std::sync::Mutex::new(None);
@@ -213,6 +217,7 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
     };
     let (proof, code) = tokio::join!(joining, approving);
     let proof = proof.unwrap();
+    let devices = RootStore::new(&dir).devices().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(shown.lock().unwrap().as_deref(), Some(code.as_str()));
@@ -222,6 +227,17 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
     assert_eq!(proof.cert().node(), joiner.id());
     assert_eq!(proof.cert().name().as_str(), "laptop");
     assert_eq!(proof.cert().issued_at(), 1_765_000_001);
+    let listed: Vec<_> = devices
+        .iter()
+        .map(|device| (device.node(), device.name().as_str(), device.issued_at()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (root.id(), "desktop", 1_765_000_000),
+            (joiner.id(), "laptop", 1_765_000_001),
+        ]
+    );
 
     joiner.close().await;
     root.close().await;

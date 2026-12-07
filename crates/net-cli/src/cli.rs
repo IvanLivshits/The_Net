@@ -68,6 +68,8 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DeviceCmd,
     },
+    #[command(about = "List the devices that this machine issued a proof for")]
+    Devices,
     #[command(about = "Add a device to the person with an invite")]
     Pair {
         #[command(subcommand)]
@@ -165,6 +167,14 @@ pub enum DeviceCmd {
     },
     #[command(about = "Show the proof that is stored on this device")]
     Show,
+    #[command(about = "Revoke a device of the person, on the machine that holds the root keys")]
+    Revoke {
+        #[arg(
+            value_name = "NAME | NODE_ID",
+            help = "Name of the device as `net devices` shows it, or its full public key"
+        )]
+        device: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

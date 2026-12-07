@@ -1,5 +1,6 @@
 mod cli;
 mod clock;
+mod devices;
 mod input;
 mod output;
 mod pair;
@@ -31,6 +32,10 @@ use crate::{
         export_slot,
     },
     clock::seconds_since_epoch,
+    devices::{
+        devices_refusal, list_not_stored, list_not_stored_without_proof, list_stored, no_target,
+        resolve, revoke_refusal, revoked_notice, rows, table,
+    },
     input::read_backups,
     output::{
         NO_PROOF, access_line, current_route_text, dial_event_line, dial_hint, dial_refusal,
@@ -39,8 +44,8 @@ use crate::{
         person_line, ping_line, revoked_line, root_refusal, save_refusal, show_text, status_text,
     },
     pair::{
-        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, issuer, own_proof,
-        stdin_lines, unlocked,
+        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, deadline, host, host_name, issuer, not_revoked,
+        own_proof, stdin_lines, unlocked,
     },
     pair_output::{
         CLOCK, HAS_PROOF, INVITE_HINT, WAITING, code_notice, pair_refusal, paired_notice,
@@ -48,7 +53,8 @@ use crate::{
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{
-        installed, node_config, proof_path, read_text, refuse_proof, revocation, revoked_path,
+        installed, node_config, own_copy, proof_path, read_text, refuse_proof, revocation,
+        revoked_path,
     },
     qr::Matrix,
 };
@@ -101,6 +107,10 @@ async fn main() -> Result<()> {
         Cmd::Device {
             cmd: DeviceCmd::Show,
         } => device_show(key_file(cli.key_file)).await,
+        Cmd::Device {
+            cmd: DeviceCmd::Revoke { device },
+        } => device_revoke(cli.root_dir, key_file(cli.key_file), device).await,
+        Cmd::Devices => devices(cli.root_dir, key_file(cli.key_file)).await,
         Cmd::Pair {
             cmd:
                 PairCmd::Invite {
@@ -345,6 +355,53 @@ async fn device_show(key_file: PathBuf) -> Result<()> {
     }
 }
 
+async fn devices(root_dir: Option<PathBuf>, key_file: PathBuf) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let rows = tokio::task::spawn_blocking(move || {
+        let store = RootStore::new(&dir);
+        let devices = store.devices().map_err(refuse)?;
+        let list = store.revocation_list().map_err(refuse)?;
+        let own = if key_file.try_exists()? {
+            Some(load_identity(&key_file)?.id())
+        } else {
+            None
+        };
+        anyhow::Ok(rows(&devices, list.as_ref(), own))
+    })
+    .await??;
+    println!("{}", table(&rows));
+    Ok(())
+}
+
+async fn device_revoke(root_dir: Option<PathBuf>, key_file: PathBuf, wanted: String) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    tokio::task::spawn_blocking(move || revoke(&dir, &key_file, &wanted)).await?
+}
+
+fn revoke(dir: &Path, key_file: &Path, wanted: &str) -> Result<()> {
+    let store = RootStore::new(dir);
+    let devices = store.devices().map_err(refuse)?;
+    let list = store.revocation_list().map_err(refuse)?;
+    let own = load_identity(key_file)?.id();
+    let target = resolve(wanted, &devices, list.as_ref(), own)
+        .map_err(|reason| anyhow!(no_target(&reason)))?;
+
+    let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
+    let list = store
+        .revoke(target.node, own, passphrase.as_ref())
+        .map_err(refuse)?;
+    println!("{}", revoked_notice(&target.name, &list));
+
+    let source = dir.join("revoked.list");
+    let path = std::path::absolute(revoked_path(key_file))?;
+    match own_copy(&list, key_file, &path, own) {
+        Ok(true) => eprintln!("{}", list_stored(&path)),
+        Ok(false) => eprintln!("{}", list_not_stored_without_proof(&source)),
+        Err(error) => bail!(list_not_stored(&source, &path, &error)),
+    }
+    Ok(())
+}
+
 async fn pair_invite(
     root_dir: Option<PathBuf>,
     args: NodeArgs,
@@ -359,7 +416,7 @@ async fn pair_invite(
 
     let node = bind(args.key_file, args.relay, args.port).await?;
     let issuer = issuer(RootStore::new(&dir), passphrase, issued_at, SystemTime::now);
-    let result = invite(&node, role, issuer, qr).await;
+    let result = invite(&node, role, not_revoked(RootStore::new(&dir)), issuer, qr).await;
     node.close().await;
     eprintln!("{}", paired_notice(&result?));
     Ok(())
@@ -390,6 +447,7 @@ fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Pa
 async fn invite(
     node: &Node,
     role: DeviceRole,
+    admit: impl Fn(NodeId) -> Result<(), Error> + Send + Sync + 'static,
     issuer: impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error>
     + Send
     + Sync
@@ -398,7 +456,7 @@ async fn invite(
 ) -> Result<DeviceName> {
     let events = node.events();
     let until = deadline(tokio::time::Instant::now());
-    let hosting = node.host_invite(role, issuer).map_err(refuse_pair)?;
+    let hosting = node.host_invite(role, admit, issuer).map_err(refuse_pair)?;
     let text = hosting.invite().to_text();
     let code = match qr {
         Some(invert) => Zeroizing::new(Matrix::of(&text)?.draw(invert)),
@@ -496,7 +554,10 @@ fn ask_failed(error: PassphraseError) -> anyhow::Error {
 }
 
 fn refuse(error: Error) -> anyhow::Error {
-    match root_refusal(&error) {
+    let text = root_refusal(&error)
+        .or_else(|| devices_refusal(&error))
+        .or_else(|| revoke_refusal(&error));
+    match text {
         Some(text) => anyhow!(text),
         None => error.into(),
     }

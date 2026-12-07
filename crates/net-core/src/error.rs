@@ -340,6 +340,37 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The device is revoked. A revoked device gets no certificate.
+    #[error("the device {} is revoked", .node.short())]
+    DeviceIsRevoked {
+        /// The device.
+        node: NodeId,
+    },
+
+    /// The file holds something other than the registry of the issued devices.
+    #[error("{} is not a valid registry of devices: {reason}", .path.display())]
+    InvalidDevicesFile {
+        /// The file of the registry.
+        path: PathBuf,
+        /// What is wrong with the file.
+        reason: &'static str,
+    },
+
+    /// A temporary file is in the way: another certificate is issued now, or an earlier
+    /// issue was interrupted. If none runs, remove the file.
+    #[error(
+        "{} exists: another certificate is issued now, or an earlier issue was interrupted",
+        .path.display()
+    )]
+    DevicesBusy {
+        /// The temporary file.
+        path: PathBuf,
+    },
+
+    /// The registry already holds as many devices as it can.
+    #[error("the registry of devices is full")]
+    DevicesFull,
+
     /// The root machine refused to let this device join the person.
     #[error("the root machine refused: {0}")]
     PairRefused(PairFailure),

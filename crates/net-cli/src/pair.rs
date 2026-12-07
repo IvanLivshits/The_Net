@@ -294,6 +294,15 @@ pub fn issuer(
     }
 }
 
+pub fn not_revoked(
+    store: RootStore,
+) -> impl Fn(NodeId) -> Result<(), Error> + Send + Sync + 'static {
+    move |device| match store.revocation_list()? {
+        Some(list) if list.contains(&device) => Err(Error::DeviceIsRevoked { node: device }),
+        _ => Ok(()),
+    }
+}
+
 pub fn deadline(from: Instant) -> Instant {
     from + LIFETIME
 }
@@ -317,8 +326,8 @@ mod tests {
 
     use super::{
         Answer, Console, Decision, Own, Question, clean_name, command_output, confirmed, deadline,
-        decide, forward, host, host_name, issuer, name_from, own_proof, parse_answer, unlocked,
-        verdict,
+        decide, forward, host, host_name, issuer, name_from, not_revoked, own_proof, parse_answer,
+        unlocked, verdict,
     };
     use crate::{
         pair_output::{BAD_NAME, TOO_LATE},
@@ -715,6 +724,7 @@ mod tests {
         joined: Result<DeviceProof, Error>,
         said: String,
         code: String,
+        added: Vec<net_core::IssuedDevice>,
     }
 
     #[derive(Default)]
@@ -723,6 +733,7 @@ mod tests {
         at_the_question: Option<&'static str>,
         discard_early: bool,
         wrong_secret: bool,
+        revoked: bool,
         lifetime: Option<Duration>,
     }
 
@@ -763,7 +774,18 @@ mod tests {
         let issuer = issuer(store, None, ISSUED_AT, move || {
             UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst))
         });
-        let hosting = root.host_invite(DeviceRole::Full, issuer).unwrap();
+        let registry = RootStore::new(&dir.file(""));
+        if setup.revoked {
+            registry.revoke(joiner.id(), root.id(), None).unwrap();
+        }
+        let before = registry.devices().unwrap().len();
+        let hosting = root
+            .host_invite(
+                DeviceRole::Full,
+                not_revoked(RootStore::new(&dir.file(""))),
+                issuer,
+            )
+            .unwrap();
         let invite = if setup.wrong_secret {
             Invite::generate(root.id()).unwrap()
         } else {
@@ -799,11 +821,13 @@ mod tests {
         );
         root.close().await;
         joiner.close().await;
+        let added = registry.devices().unwrap().split_off(before);
         Run {
             result,
             joined,
             said,
             code,
+            added,
         }
     }
 
@@ -819,6 +843,10 @@ mod tests {
         assert_eq!(run.result.unwrap(), name("tablet"));
         assert_eq!(proof.cert().name().as_str(), "tablet");
         assert_eq!(proof.cert().issued_at(), ASKED_AT);
+        assert_eq!(run.added.len(), 1);
+        assert_eq!(run.added[0].node(), proof.cert().node());
+        assert_eq!(run.added[0].name().as_str(), "tablet");
+        assert_eq!(run.added[0].issued_at(), ASKED_AT);
         assert_eq!(run.code.len(), 6);
         let digits = format!("digits : {} {}\n", &run.code[..3], &run.code[3..]);
         assert!(
@@ -889,6 +917,58 @@ mod tests {
         );
         assert!(run.joined.is_err());
         assert!(run.said.ends_with(&format!("{TOO_LATE}\n")), "{}", run.said);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_is_refused_and_the_person_is_not_asked() {
+        let run = run(Setup {
+            early: &["y"],
+            revoked: true,
+            ..Setup::default()
+        })
+        .await;
+
+        assert_eq!(
+            run.result.unwrap_err().to_string(),
+            "A revoked device used the invite. The device was not added. The invite is cancelled."
+        );
+        assert!(
+            matches!(
+                run.joined,
+                Err(Error::PairRefused(PairFailure::DeviceRevoked))
+            ),
+            "{:?}",
+            run.joined
+        );
+        assert_eq!(run.said, "");
+        assert_eq!(run.added, []);
+    }
+
+    #[test]
+    fn the_check_of_the_invite_refuses_only_the_devices_on_the_list() {
+        let dir = TempDir::new("check");
+        let store = plain_store(&dir);
+        let (revoked, other, own) = (
+            Identity::generate().id(),
+            Identity::generate().id(),
+            Identity::generate().id(),
+        );
+        let check = not_revoked(RootStore::new(&dir.file("")));
+        check(revoked).unwrap();
+
+        store.revoke(revoked, own, None).unwrap();
+
+        let error = check(revoked).unwrap_err();
+        assert!(
+            matches!(error, Error::DeviceIsRevoked { node } if node == revoked),
+            "{error}"
+        );
+        check(other).unwrap();
+        std::fs::write(dir.file("revoked.list"), b"broken").unwrap();
+        assert!(matches!(
+            check(other),
+            Err(Error::InvalidRevocationFile { .. })
+        ));
     }
 
     #[tokio::test]
