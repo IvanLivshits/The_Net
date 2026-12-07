@@ -152,6 +152,26 @@ pub enum NetEvent {
         /// What went wrong, as text.
         reason: String,
     },
+    /// The node took a newer revocation list.
+    RevocationListUpdated {
+        /// The peer that gave the list. `None`: the node read the list from its file.
+        from: Option<NodeId>,
+        /// The version of the new list.
+        version: u64,
+    },
+    /// The node did not take a revocation list, or took it and could not store it.
+    RevocationSyncFailed {
+        /// The peer of the exchange. `None`: the list came from the file of the node.
+        peer: Option<NodeId>,
+        /// What went wrong. The text holds nothing that the peer sent.
+        reason: &'static str,
+    },
+    /// The node took a revocation list that names the node itself, and stopped. It closed
+    /// its connections, and it accepts and dials no more.
+    ThisDeviceRevoked {
+        /// The version of the list.
+        version: u64,
+    },
     /// A new route to the peer became available.
     RouteOpened {
         /// The key of the peer.

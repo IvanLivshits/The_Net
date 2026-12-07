@@ -42,13 +42,15 @@ Network:
 - A dialer shows its proof (`PersonId` and device name) to the node it dials, also when that node then rejects it.
 - A node with a proof that rejects a peer shows that it has a proof. It does not show whose proof it is.
 - While a node hosts an invite, any node that knows its `NodeId` can cancel the invite with one wrong request. The person then makes a new invite.
-- A person who approves a wrong device by mistake revokes it with `net device revoke` ([ADR 0006](adr/0006-revocation-list.md)). A node that has the list rejects the devices on it. But no command sends the list to the other devices yet (1.7.4): the person copies the file by hand.
+- A person who approves a wrong device by mistake revokes it with `net device revoke` ([ADR 0006](adr/0006-revocation-list.md)). A node that has the list rejects the devices on it. The devices of the person pass the list on when they connect.
 - A revoked device learns that the peer rejected it. It cannot tell if the reason is the revocation or another person. It still learned the proof of each device that it connected to before the revocation.
 - The file `<key name>.revoked` is public and signed. An attacker who can write to the directory of the node key can remove it or put an older list back. The node then accepts the devices that only the newer list revokes. A damaged list or a list of another person stops the node.
 - The root machine issues no certificate to a revoked `NodeId`: `net device issue` refuses it, and an invite refuses it before the person is asked. The check of the list and the signature are two steps without a common lock. If a revocation and an issue run at the same time on the root machine, the issue checks the list again after it signed and before it returns the proof.
 - The registry `root/devices.list` is local and not signed. An attacker who can write to the root directory can change the names in it, and the person then revokes a wrong device by its name. `net device revoke` with the full key does not use the registry. A damaged registry is an error and is never read as "no devices".
 - The registry holds the name, the key, the role and the date of each device of the person. It never leaves the root machine.
-- A device that has not received the newest revocation list still accepts a revoked device. Planned: the devices of a person pass the list on (1.7.4).
+- A device that has not received the newest revocation list still accepts a revoked device. A device gets the list only when it connects to an own device that has it, or is connected to one at that moment. A device that is off, or that never meets such a device, does not know.
+- A revoked device cannot stop the list: it is not admitted in the hello, and a list is taken only with a valid signature of the root key and a higher version. A device of the person that is not yet revoked can refuse to pass the list on. It cannot make another device take an older list.
+- Each device of the person can make another device of the person read and verify one list of at most 41009 bytes for each stream that it opens.
 - The file `root/revoked.list` is public and signed. An attacker who can write to the root directory can damage it or put an older list back. A damaged list is an error and is never read as "no device is revoked". An older list is not detected on the root machine itself.
 - The relays and the n0 lookup servers see which `NodeId` connects to which, when, and from which IP address. They do not see the content. A node that has a direct connection to you sees your IP address.
 

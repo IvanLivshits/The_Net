@@ -5,8 +5,8 @@ use net_core::{DeviceName, Error, IssuedDevice, NodeId, RevocationList};
 pub const NO_DEVICES: &str = "No device is in the registry of this machine. `net device issue` and `net pair invite` add devices.";
 pub const OWN_MACHINE: &str =
     "this is the machine that holds the root keys. It cannot revoke itself.";
-pub const RUNNING_NODE: &str = "A `net listen` that runs on this machine keeps its old list. Stop it and start it again.\n\
-     The other devices do not get the list yet: this comes in a later version.";
+pub const RUNNING_NODE: &str = "A `net listen` that runs on this machine takes the list within a few seconds.\n\
+     Each other device takes the list when it connects to a device that has it.";
 
 const SECONDS_PER_DAY: u64 = 86_400;
 const UNNAMED: &str = "(no name)";
@@ -259,10 +259,7 @@ pub fn revoked_notice(name: &str, list: &RevocationList) -> String {
 }
 
 pub fn list_stored(path: &Path) -> String {
-    format!(
-        "The list is stored in {}: the node of this machine uses it from its next start.\n{RUNNING_NODE}",
-        path.display()
-    )
+    format!("The list is stored in {}.\n{RUNNING_NODE}", path.display())
 }
 
 pub fn list_not_stored_without_proof(source: &Path) -> String {
@@ -638,9 +635,9 @@ mod tests {
         );
         assert_eq!(
             list_stored(target),
-            "The list is stored in /h/node.revoked: the node of this machine uses it from its next start.\n\
-             A `net listen` that runs on this machine keeps its old list. Stop it and start it again.\n\
-             The other devices do not get the list yet: this comes in a later version."
+            "The list is stored in /h/node.revoked.\n\
+             A `net listen` that runs on this machine takes the list within a few seconds.\n\
+             Each other device takes the list when it connects to a device that has it."
         );
         assert_eq!(
             list_not_stored_without_proof(source),

@@ -1277,7 +1277,10 @@ fn devices_lists_what_this_machine_issued_and_marks_the_revoked_ones() {
         )),
         "{err}"
     );
-    assert!(err.contains("Stop it and start it again."), "{err}");
+    assert!(
+        err.contains("takes the list within a few seconds."),
+        "{err}"
+    );
     assert!(!err.contains(PASSPHRASE), "{err}");
     assert_eq!(
         machine.table(),

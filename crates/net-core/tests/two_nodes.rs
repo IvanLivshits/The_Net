@@ -12,6 +12,7 @@ async fn node(directory: &LocalDirectory) -> Node {
         port: None,
         proof: None,
         revocation: None,
+        revocation_file: None,
     };
     Node::bind(config).await.unwrap()
 }
@@ -41,6 +42,7 @@ async fn a_node_has_the_id_of_its_identity() {
         port: None,
         proof: None,
         revocation: None,
+        revocation_file: None,
     })
     .await
     .unwrap();
@@ -188,6 +190,7 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
         port: None,
         proof: Some(own),
         revocation: None,
+        revocation_file: None,
     })
     .await
     .unwrap();

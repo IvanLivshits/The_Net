@@ -26,9 +26,10 @@ use crate::{
         serve as serve_pairing,
     },
     paths::watch_paths,
-    ping::serve,
-    registry::{Entry, REVOKED, Registry},
+    registry::{Entry, Registry},
     revocation::RevocationList,
+    service::serve,
+    sync::{Source, Syncer},
 };
 
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,6 +49,8 @@ pub struct Node {
     hello: Arc<Hello>,
     pairing: Arc<Pairing>,
     registry: Arc<Registry>,
+    syncer: Arc<Syncer>,
+    watching: JoinHandle<()>,
 }
 
 impl Node {
@@ -88,14 +91,29 @@ impl Node {
         };
 
         let pairing = Arc::new(Pairing::new(endpoint.clone()));
+        let syncer = Arc::new(Syncer {
+            registry: registry.clone(),
+            record: config
+                .proof
+                .as_ref()
+                .map(|proof| Arc::new(proof.record().clone())),
+            file: config.revocation_file,
+            endpoint: endpoint.clone(),
+            directory: directory.clone(),
+            pairing: pairing.clone(),
+            events: events.clone(),
+        });
         let accepting = accept(
             endpoint.clone(),
             hello.clone(),
             pairing.clone(),
+            syncer.clone(),
             events.clone(),
         );
 
         Ok(Self {
+            watching: tokio::spawn(syncer.clone().watch_file()),
+            syncer,
             accepting: tokio::spawn(accepting),
             announcing,
             backlog: Mutex::new(Some(backlog)),
@@ -131,34 +149,17 @@ impl Node {
     ///
     /// The list is verified with the record of the proof of the node. Returns `false`, and
     /// changes nothing, if the node already has a list with that version or a higher one.
-    /// The node then closes its open connections to the devices that the new list revokes.
+    /// The node then closes its open connections to the devices that the new list revokes,
+    /// stores the list in the file of the configuration, if there is one, and offers the
+    /// list to the peers that it is connected to.
     /// If the list names this node, the node takes the list, closes all its connections,
     /// accepts and dials no more, and returns [`Error::ThisDeviceIsRevoked`].
     pub async fn update_revocation_list(&self, list: RevocationList) -> Result<bool> {
-        let proof = self.proof.as_ref().ok_or(Error::RevocationNeedsProof)?;
-        let record = proof.record().clone();
-        let list = tokio::task::spawn_blocking(move || list.verify(&record).map(|()| list))
-            .await
-            .map_err(|_| Error::RevocationNotChecked)??;
-
-        let names_this_node = list.contains(&self.id());
-        let Some(revoked) = self.registry.replace(list) else {
-            return Ok(false);
-        };
-        for open in revoked {
-            open.reject();
-            let _ = self.events.send(NetEvent::PeerRejected {
-                peer: open.peer,
-                person: open.person,
-                reason: REVOKED,
-                direction: open.direction,
-            });
-        }
-        if names_this_node {
+        let applied = self.syncer.apply(list, Source::Caller).await;
+        if matches!(applied, Err(Error::ThisDeviceIsRevoked)) {
             self.stop().await;
-            return Err(Error::ThisDeviceIsRevoked);
         }
-        Ok(true)
+        applied
     }
 
     #[cfg(test)]
@@ -193,7 +194,14 @@ impl Node {
                     person: peer.person(),
                     direction,
                 });
-                tokio::spawn(watch_close(conn.clone(), id, entry, events.clone()));
+                tokio::spawn(self.syncer.clone().offer(conn.clone(), id));
+                tokio::spawn(watch_close(
+                    conn.clone(),
+                    id,
+                    entry,
+                    self.syncer.clone(),
+                    events.clone(),
+                ));
                 Ok(Connection::new(conn, peer))
             }
             Err(refusal) => {
@@ -294,11 +302,11 @@ impl Node {
             directory.remove(self.endpoint.id());
         }
         self.accepting.abort();
+        self.watching.abort();
         if let Some(announcing) = &self.announcing {
             announcing.abort();
         }
-        self.pairing.clear();
-        self.endpoint.close().await;
+        self.syncer.halt().await;
     }
 
     pub(crate) async fn connect(&self, id: NodeId) -> Result<iroh::endpoint::Connection> {
@@ -387,14 +395,16 @@ async fn accept(
     endpoint: Endpoint,
     hello: Arc<Hello>,
     pairing: Arc<Pairing>,
+    syncer: Arc<Syncer>,
     events: broadcast::Sender<NetEvent>,
 ) {
     while let Some(incoming) = endpoint.accept().await {
         let (hello, pairing, events) = (hello.clone(), pairing.clone(), events.clone());
+        let syncer = syncer.clone();
         tokio::spawn(async move {
             match incoming.await {
                 Ok(conn) if conn.alpn() == pair::ALPN => serve_pairing(conn, pairing, events).await,
-                Ok(conn) => welcome(conn, &hello, events).await,
+                Ok(conn) => welcome(conn, &hello, &syncer, events).await,
                 Err(error) => {
                     let _ = events.send(NetEvent::ConnectionFailed {
                         failure: handshake_failure(&error),
@@ -409,6 +419,7 @@ async fn accept(
 async fn welcome(
     conn: iroh::endpoint::Connection,
     hello: &Hello,
+    syncer: &Arc<Syncer>,
     events: broadcast::Sender<NetEvent>,
 ) {
     let peer = NodeId::new(conn.remote_id());
@@ -423,7 +434,7 @@ async fn welcome(
                 person: identified.person(),
                 direction,
             });
-            serve(&conn, peer, &events).await;
+            serve(&conn, peer, syncer, &events).await;
             drop(entry);
             if rejected_by_peer(&conn) {
                 let _ = events.send(NetEvent::RejectedByPeer { peer, direction });
@@ -440,9 +451,11 @@ async fn watch_close(
     conn: iroh::endpoint::Connection,
     peer: NodeId,
     entry: Entry,
+    syncer: Arc<Syncer>,
     events: broadcast::Sender<NetEvent>,
 ) {
     let direction = Direction::Outgoing;
+    serve(&conn, peer, &syncer, &events).await;
     conn.closed().await;
     drop(entry);
     if rejected_by_peer(&conn) {
@@ -485,6 +498,7 @@ mod tests {
             port: None,
             proof,
             revocation: None,
+            revocation_file: None,
         }
     }
 

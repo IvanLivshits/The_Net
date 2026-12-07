@@ -270,6 +270,7 @@ mod tests {
             port: None,
             proof,
             revocation: None,
+            revocation_file: None,
         })
         .await
         .unwrap()
@@ -878,7 +879,7 @@ mod tests {
             hello_event(&mut events).await,
             NetEvent::HelloFailed {
                 peer: dialer.id(),
-                reason: UNKNOWN_VERSION,
+                reason: MALFORMED,
                 direction: Direction::Incoming
             }
         );
