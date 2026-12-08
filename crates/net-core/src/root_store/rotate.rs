@@ -1000,7 +1000,7 @@ mod tests {
                 "the bytes end too early",
             ),
             (
-                vec![0u8; super::super::bundle::MAX_BYTES as usize + 1],
+                vec![0u8; crate::bundle::MAX_BYTES as usize + 1],
                 "the file is too large",
             ),
         ] {

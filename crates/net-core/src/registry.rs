@@ -71,6 +71,13 @@ impl Registry {
         self.state().list.clone()
     }
 
+    pub(crate) fn revokes(&self, node: &NodeId) -> bool {
+        self.state()
+            .list
+            .as_ref()
+            .is_some_and(|list| list.contains(node))
+    }
+
     pub(crate) fn enter(
         self: &Arc<Self>,
         conn: &Connection,
@@ -149,7 +156,7 @@ mod tests {
 
     use iroh::endpoint::ConnectionError;
 
-    use super::REVOKED;
+    use super::{REVOKED, Registry};
     use crate::{
         access::ANOTHER_PERSON,
         config::{Discovery, LocalDirectory, NodeConfig},
@@ -197,6 +204,9 @@ mod tests {
             proof,
             revocation,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         })
         .await
     }
@@ -262,6 +272,16 @@ mod tests {
     }
 
     #[test]
+    fn a_registry_tells_if_its_list_revokes_a_node() {
+        let (revoked, other) = (Identity::generate().id(), Identity::generate().id());
+        let with = Registry::new(Some(list(ALICE, 1, &[revoked])));
+
+        assert!(with.revokes(&revoked));
+        assert!(!with.revokes(&other));
+        assert!(!Registry::new(None).revokes(&revoked));
+    }
+
+    #[test]
     fn the_reason_is_the_fixed_text() {
         assert_eq!(REVOKED, "the peer is a revoked device");
     }
@@ -290,7 +310,7 @@ mod tests {
         assert!(matches!(seen[2], NetEvent::Disconnected { .. }));
 
         let conn = revoked.connect(listener.id()).await.unwrap();
-        no_reply_and_code_2(&conn, &frame(revoked.proof())).await;
+        no_reply_and_code_2(&conn, &frame(revoked.proof().as_ref())).await;
         assert_eq!(lifecycle(&mut events, 3).await[1], rejected);
         assert_eq!(listener.registry_open(), 0);
     }
@@ -494,7 +514,7 @@ mod tests {
         let listed = list(ALICE, 1, &[dialer.id()]);
         assert!(acceptor.update_revocation_list(listed).await.unwrap());
 
-        no_reply_and_code_2(&conn, &frame(dialer.proof())).await;
+        no_reply_and_code_2(&conn, &frame(dialer.proof().as_ref())).await;
         assert_eq!(acceptor.registry_open(), 0);
     }
 

@@ -5,80 +5,58 @@ use iroh::endpoint::{
 };
 
 use crate::{
-    access::admit,
+    access::{NO_PROOF, admit},
+    device_cert::DeviceCert,
     device_proof::DeviceProof,
-    error::Error,
     event::Direction,
     id::NodeId,
+    own::{Origin, Own},
     peer::Peer,
     person::PersonId,
     ping::PEER_TIMEOUT,
     registry::{Entry, REVOKED, Registry},
-    rotation::KeyLog,
+    rotation::{KeyLog, MAX_ROTATIONS, RotationRecord},
 };
 
 pub(crate) const ALPN: &[u8] = b"thenet/0";
 pub(crate) const CLOSED_NORMALLY: u32 = 0;
 pub(crate) const CLOSED_AFTER_HELLO_FAILED: u32 = 1;
 pub(crate) const CLOSED_AFTER_REJECTION: u32 = 2;
+pub(crate) const CLOSED_AFTER_CONFLICT: u32 = 3;
+pub(crate) const CLOSED_AFTER_CATCH_UP: u32 = 4;
 
-const VERSION: u8 = 0x01;
-const NO_PROOF: u8 = 0x00;
-const HAS_PROOF: u8 = 0x01;
-const MAX_PROOF: usize = crate::device_proof::MAX_BYTES;
+const VERSION: u8 = 0x02;
+const NO_HEAD: u8 = 0x00;
+const HAS_HEAD: u8 = 0x01;
+const NOT_REISSUED: u8 = 0x00;
+const REISSUED: u8 = 0x01;
+const READY: u8 = 0x01;
+const MAX_CERT: usize = 8 * 1024;
+const MAX_RECORD: usize = 8 * 1024;
 
 pub(crate) const NO_HELLO: &str = "the peer sent no hello in time";
 pub(crate) const CLOSED: &str = "the peer closed the connection during the hello";
 pub(crate) const UNKNOWN_VERSION: &str = "the version of the hello is not known";
 pub(crate) const MALFORMED: &str = "the hello is not well formed";
-pub(crate) const TOO_LARGE: &str = "the proof is larger than 128 KiB";
-pub(crate) const NOT_A_PROOF: &str = "the proof is not a device proof";
-pub(crate) const NOT_VALID: &str = "the proof is not valid";
-pub(crate) const FOREIGN: &str = "the proof is for another node";
-const NOT_CHECKED: &str = "the proof could not be checked";
-pub(crate) const OUTDATED_ROOT: &str =
-    "the certificate of the peer is of a root key that the person rotated away from";
-pub(crate) const NEWER_ROOT: &str =
-    "the certificate of the peer is of a newer root key: this device missed a rotation";
-pub(crate) const OTHER_ROOT: &str =
-    "the certificate of the peer is not signed by the root key that this device knows";
+pub(crate) const TOO_LARGE: &str = "the certificate is larger than 8 KiB";
+pub(crate) const NOT_A_CERT: &str = "the certificate is not a device certificate";
+pub(crate) const NOT_VALID: &str = "the certificate is not valid";
+pub(crate) const FOREIGN: &str = "the certificate is for another node";
+const NOT_CHECKED: &str = "the certificate could not be checked";
+pub(crate) const RECORD_TOO_LARGE: &str = "a rotation record is larger than 8 KiB";
+pub(crate) const NOT_RECORDS: &str = "the rotation records are not well formed";
+pub(crate) const NOT_CONTINUED: &str =
+    "the rotation records do not continue the key log of this node";
+pub(crate) const PEER_NOT_REISSUED: &str = "the peer has an older key log and the rotation bundle has no certificate for it; \
+     if it is your device, pair it again";
+pub(crate) const NOT_FINISHED: &str = "the hello did not finish after a catch-up";
 
 type Outcome<T> = Result<T, &'static str>;
-type Standing = Result<(), &'static str>;
 
 #[derive(Debug)]
 pub(crate) struct Hello {
-    frame: Vec<u8>,
-    person: Option<PersonId>,
-    log: Option<Arc<KeyLog>>,
+    own: Arc<Own>,
     registry: Arc<Registry>,
-}
-
-impl Hello {
-    pub(crate) fn new(proof: Option<&DeviceProof>, registry: Arc<Registry>) -> Self {
-        Self {
-            frame: frame(proof),
-            person: proof.map(|proof| proof.cert().person_id()),
-            log: proof.map(|proof| Arc::new(proof.log().clone())),
-            registry,
-        }
-    }
-
-    fn admitted(
-        &self,
-        conn: &Connection,
-        (peer, standing): &(Peer, Standing),
-        direction: Direction,
-    ) -> Result<Entry, Refusal> {
-        let person = peer.person();
-        let rejected = |reason| Refusal::Rejected { person, reason };
-
-        admit(self.person, person).map_err(rejected)?;
-        standing.map_err(rejected)?;
-        self.registry
-            .enter(conn, peer.node(), person, direction)
-            .ok_or_else(|| rejected(REVOKED))
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -89,6 +67,20 @@ pub(crate) enum Refusal {
         reason: &'static str,
     },
     RejectedByPeer,
+    Conflict,
+    CaughtUp {
+        root_seq: u32,
+    },
+    PeerCaughtUp {
+        root_seq: u32,
+    },
+    NotReissued,
+}
+
+impl Refusal {
+    pub(crate) fn is_catch_up(&self) -> bool {
+        matches!(self, Self::CaughtUp { .. } | Self::PeerCaughtUp { .. })
+    }
 }
 
 impl From<&'static str> for Refusal {
@@ -97,46 +89,306 @@ impl From<&'static str> for Refusal {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Head {
+    person: PersonId,
+    root_seq: u32,
+    tip: [u8; 32],
+}
+
+impl Head {
+    pub(crate) fn of(log: &KeyLog) -> Self {
+        Self {
+            person: log.person_id(),
+            root_seq: log.root_seq(),
+            tip: log.tip(),
+        }
+    }
+}
+
+pub(crate) fn head_frame(head: Option<&Head>) -> Vec<u8> {
+    let Some(head) = head else {
+        return vec![VERSION, NO_HEAD];
+    };
+    let mut bytes = Vec::with_capacity(2 + 32 + 4 + 32);
+    bytes.push(VERSION);
+    bytes.push(HAS_HEAD);
+    bytes.extend_from_slice(head.person.as_bytes());
+    bytes.extend_from_slice(&head.root_seq.to_be_bytes());
+    bytes.extend_from_slice(&head.tip);
+    bytes
+}
+
+pub(crate) fn cert_frame(cert: &DeviceCert) -> Vec<u8> {
+    let cert = cert.to_canonical_bytes();
+    let mut bytes = Vec::with_capacity(2 + cert.len());
+    bytes.extend_from_slice(&(cert.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(&cert);
+    bytes
+}
+
+pub(crate) fn records_frame(records: &[RotationRecord]) -> Vec<u8> {
+    let mut bytes = vec![records.len() as u8];
+    for record in records {
+        let record = record.to_canonical_bytes();
+        bytes.extend_from_slice(&(record.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(&record);
+    }
+    bytes
+}
+
+pub(crate) fn reissued_frame(cert: Option<&DeviceCert>) -> Vec<u8> {
+    match cert {
+        Some(cert) => [&[REISSUED][..], &cert_frame(cert)].concat(),
+        None => vec![NOT_REISSUED],
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn frame(proof: Option<&DeviceProof>) -> Vec<u8> {
     let Some(proof) = proof else {
-        return vec![VERSION, NO_PROOF];
+        return head_frame(None);
     };
-    let proof = proof.to_canonical_bytes();
-
-    let mut bytes = Vec::with_capacity(2 + 4 + proof.len());
-    bytes.push(VERSION);
-    bytes.push(HAS_PROOF);
-    bytes.extend_from_slice(&(proof.len() as u32).to_be_bytes());
-    bytes.extend_from_slice(&proof);
-    bytes
+    [
+        head_frame(Some(&Head::of(proof.log()))),
+        cert_frame(proof.cert()),
+    ]
+    .concat()
 }
 
 pub(crate) type Admitted = (Peer, Entry);
 
+struct Streams<'a> {
+    conn: &'a Connection,
+    send: SendStream,
+    recv: RecvStream,
+    remote: NodeId,
+    direction: Direction,
+}
+
+impl Hello {
+    pub(crate) fn new(own: Arc<Own>, registry: Arc<Registry>) -> Self {
+        Self { own, registry }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of(node: NodeId, proof: Option<DeviceProof>) -> Self {
+        let own = Own::new(node, proof, None, crate::own::Files::default());
+        Self::new(Arc::new(own), Arc::default())
+    }
+
+    fn admitted(&self, streams: &Streams<'_>, peer: &Peer) -> Result<Entry, Refusal> {
+        let person = peer.person();
+        self.registry
+            .enter(streams.conn, peer.node(), person, streams.direction)
+            .ok_or(Refusal::Rejected {
+                person,
+                reason: REVOKED,
+            })
+    }
+
+    async fn proceed(
+        &self,
+        mut streams: Streams<'_>,
+        proof: Option<Arc<DeviceProof>>,
+        theirs: Option<Head>,
+    ) -> Result<Admitted, Refusal> {
+        let rejected = |reason| Refusal::Rejected {
+            person: theirs.map(|head| head.person),
+            reason,
+        };
+        if self.registry.revokes(&streams.remote) {
+            return Err(rejected(REVOKED));
+        }
+        let (proof, theirs) = match (proof, theirs) {
+            (None, None) => {
+                finish(&mut streams.send)?;
+                end(&mut streams.recv).await?;
+                let peer = Peer::new(streams.remote, None);
+                let entry = self.admitted(&streams, &peer)?;
+                return Ok((peer, entry));
+            }
+            (None, Some(_)) => {
+                finish(&mut streams.send)?;
+                return Err(match array::<1>(&mut streams.recv).await {
+                    Err(CLOSED) => CLOSED.into(),
+                    _ => MALFORMED.into(),
+                });
+            }
+            (Some(_), None) => return Err(rejected(NO_PROOF)),
+            (Some(proof), Some(theirs)) => (proof, theirs),
+        };
+
+        let mine = Head::of(proof.log());
+        admit(Some(mine.person), Some(theirs.person)).map_err(rejected)?;
+        if mine.root_seq > theirs.root_seq {
+            self.lead(streams, &proof, theirs).await
+        } else if mine.root_seq < theirs.root_seq {
+            self.lag(streams, &proof, theirs).await
+        } else if mine.tip == theirs.tip {
+            self.show(streams, proof).await
+        } else {
+            Err(Refusal::Conflict)
+        }
+    }
+
+    async fn show(
+        &self,
+        mut streams: Streams<'_>,
+        proof: Arc<DeviceProof>,
+    ) -> Result<Admitted, Refusal> {
+        let own = cert_frame(proof.cert());
+        if streams.direction == Direction::Outgoing {
+            write(&mut streams.send, &own).await?;
+            finish(&mut streams.send)?;
+        }
+
+        let bytes = part(&mut streams.recv, MAX_CERT, TOO_LARGE).await?;
+        end(&mut streams.recv).await?;
+        let (remote, log) = (streams.remote, proof.clone());
+        let cert = tokio::task::spawn_blocking(move || check(&bytes, remote, log.log()))
+            .await
+            .map_err(|_| NOT_CHECKED)??;
+        let peer = Peer::new(remote, Some(DeviceProof::new(proof.log().clone(), cert)));
+        let entry = self.admitted(&streams, &peer)?;
+
+        if streams.direction == Direction::Incoming {
+            write(&mut streams.send, &own).await?;
+            finish(&mut streams.send)?;
+        }
+        Ok((peer, entry))
+    }
+
+    async fn lead(
+        &self,
+        mut streams: Streams<'_>,
+        proof: &Arc<DeviceProof>,
+        theirs: Head,
+    ) -> Result<Admitted, Refusal> {
+        let log = proof.log();
+        let continued = log
+            .prefix(theirs.root_seq)
+            .is_some_and(|older| older.tip() == theirs.tip);
+        if !continued {
+            return Err(Refusal::Conflict);
+        }
+        write(
+            &mut streams.send,
+            &records_frame(log.after(theirs.root_seq)),
+        )
+        .await?;
+
+        let [ready] = array(&mut streams.recv).await?;
+        if ready != READY {
+            return Err(MALFORMED.into());
+        }
+        end(&mut streams.recv).await?;
+
+        let remote = streams.remote;
+        let bundle = self.own.bundle().filter(|bundle| bundle.log() == log);
+        let cert = bundle.as_ref().and_then(|bundle| bundle.cert_for(remote));
+        write(&mut streams.send, &reissued_frame(cert)).await?;
+        finish(&mut streams.send)?;
+        if !caught_up(&streams.conn.closed().await) {
+            return Err(CLOSED.into());
+        }
+        Err(match cert {
+            Some(_) => Refusal::PeerCaughtUp {
+                root_seq: log.root_seq(),
+            },
+            None => Refusal::Rejected {
+                person: Some(theirs.person),
+                reason: PEER_NOT_REISSUED,
+            },
+        })
+    }
+
+    async fn lag(
+        &self,
+        mut streams: Streams<'_>,
+        proof: &Arc<DeviceProof>,
+        theirs: Head,
+    ) -> Result<Admitted, Refusal> {
+        let missing = theirs.root_seq - proof.log().root_seq();
+        let records = records(&mut streams.recv, missing).await?;
+        let older = proof.clone();
+        let log = tokio::task::spawn_blocking(move || older.log().extended(records))
+            .await
+            .map_err(|_| NOT_CHECKED)?
+            .ok()
+            .filter(|log| Head::of(log) == theirs)
+            .ok_or(NOT_CONTINUED)?;
+
+        write(&mut streams.send, &[READY]).await?;
+        finish(&mut streams.send)?;
+
+        let [reissued] = array(&mut streams.recv).await?;
+        let bytes = match reissued {
+            NOT_REISSUED => {
+                end(&mut streams.recv).await?;
+                return Err(Refusal::NotReissued);
+            }
+            REISSUED => part(&mut streams.recv, MAX_CERT, TOO_LARGE).await?,
+            _ => return Err(MALFORMED.into()),
+        };
+        end(&mut streams.recv).await?;
+
+        let (own, root_seq) = (self.own.node(), log.root_seq());
+        let new = tokio::task::spawn_blocking(move || {
+            check(&bytes, own, &log).map(|cert| DeviceProof::new(log, cert))
+        })
+        .await
+        .map_err(|_| NOT_CHECKED)??;
+        self.own.adopt(new, Origin::Peer).await?;
+        Err(Refusal::CaughtUp { root_seq })
+    }
+}
+
 pub(crate) async fn greet(conn: &Connection, own: &Hello) -> Result<Admitted, Refusal> {
-    let remote = NodeId::new(conn.remote_id());
     let outcome = within(async {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|_| CLOSED)?;
-        write(&mut send, &own.frame).await?;
-        let seen = read(&mut recv, remote, own.log.clone()).await?;
-        let entry = own.admitted(conn, &seen, Direction::Outgoing)?;
-        Ok((seen.0, entry))
+        let proof = own.own.proof();
+        let mine = proof.as_deref().map(|proof| Head::of(proof.log()));
+        write(&mut send, &head_frame(mine.as_ref())).await?;
+        let theirs = head(&mut recv).await?;
+        let streams = Streams {
+            conn,
+            send,
+            recv,
+            remote: NodeId::new(conn.remote_id()),
+            direction: Direction::Outgoing,
+        };
+        own.proceed(streams, proof, theirs).await
     })
     .await;
     settle(conn, outcome.map_err(|refusal| heard(conn, refusal)))
 }
 
 pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Admitted, Refusal> {
-    let remote = NodeId::new(conn.remote_id());
     let outcome = within(async {
         let (mut send, mut recv) = conn.accept_bi().await.map_err(|_| CLOSED)?;
-        let seen = read(&mut recv, remote, own.log.clone()).await?;
-        let entry = own.admitted(conn, &seen, Direction::Incoming)?;
-        write(&mut send, &own.frame).await?;
-        Ok((seen.0, entry))
+        let theirs = head(&mut recv).await?;
+        let person = theirs.map(|head| head.person);
+        let rejected = |reason| Refusal::Rejected { person, reason };
+        admit(own.own.person(), person).map_err(rejected)?;
+        if own.registry.revokes(&NodeId::new(conn.remote_id())) {
+            return Err(rejected(REVOKED));
+        }
+
+        let proof = own.own.proof();
+        let mine = proof.as_deref().map(|proof| Head::of(proof.log()));
+        write(&mut send, &head_frame(mine.as_ref())).await?;
+        let streams = Streams {
+            conn,
+            send,
+            recv,
+            remote: NodeId::new(conn.remote_id()),
+            direction: Direction::Incoming,
+        };
+        own.proceed(streams, proof, theirs).await
     })
     .await;
-    settle(conn, outcome)
+    settle(conn, outcome.map_err(|refusal| heard(conn, refusal)))
 }
 
 async fn within(
@@ -147,73 +399,100 @@ async fn within(
         .unwrap_or(Err(Refusal::Failed(NO_HELLO)))
 }
 
-pub(crate) fn rejected_by_peer(conn: &Connection) -> bool {
+fn closed_with(reason: Option<&ConnectionError>, code: u32) -> bool {
     matches!(
-        conn.close_reason(),
-        Some(ConnectionError::ApplicationClosed(close))
-            if close.error_code == CLOSED_AFTER_REJECTION.into()
+        reason,
+        Some(ConnectionError::ApplicationClosed(close)) if close.error_code == code.into()
     )
 }
 
+pub(crate) fn rejected_by_peer(conn: &Connection) -> bool {
+    closed_with(conn.close_reason().as_ref(), CLOSED_AFTER_REJECTION)
+}
+
+fn caught_up(reason: &ConnectionError) -> bool {
+    closed_with(Some(reason), CLOSED_AFTER_CATCH_UP)
+}
+
 fn heard(conn: &Connection, refusal: Refusal) -> Refusal {
-    if rejected_by_peer(conn) && refusal == Refusal::Failed(CLOSED) {
+    if refusal != Refusal::Failed(CLOSED) {
+        return refusal;
+    }
+    let reason = conn.close_reason();
+    if closed_with(reason.as_ref(), CLOSED_AFTER_REJECTION) {
         Refusal::RejectedByPeer
+    } else if closed_with(reason.as_ref(), CLOSED_AFTER_CONFLICT) {
+        Refusal::Conflict
     } else {
         refusal
     }
 }
 
 fn settle(conn: &Connection, outcome: Result<Admitted, Refusal>) -> Result<Admitted, Refusal> {
-    match &outcome {
-        Ok(_) | Err(Refusal::RejectedByPeer) => {}
-        Err(Refusal::Failed(_)) => conn.close(CLOSED_AFTER_HELLO_FAILED.into(), b"hello"),
-        Err(Refusal::Rejected { .. }) => conn.close(CLOSED_AFTER_REJECTION.into(), b"rejected"),
-    }
+    let code = match &outcome {
+        Ok(_) | Err(Refusal::RejectedByPeer | Refusal::PeerCaughtUp { .. }) => return outcome,
+        Err(Refusal::Failed(_)) => CLOSED_AFTER_HELLO_FAILED,
+        Err(Refusal::Rejected { .. }) => CLOSED_AFTER_REJECTION,
+        Err(Refusal::Conflict) => CLOSED_AFTER_CONFLICT,
+        Err(Refusal::CaughtUp { .. } | Refusal::NotReissued) => CLOSED_AFTER_CATCH_UP,
+    };
+    conn.close(code.into(), b"hello");
     outcome
 }
 
 async fn write(send: &mut SendStream, frame: &[u8]) -> Outcome<()> {
-    send.write_all(frame).await.map_err(|_| CLOSED)?;
+    send.write_all(frame).await.map_err(|_| CLOSED)
+}
+
+fn finish(send: &mut SendStream) -> Outcome<()> {
     send.finish().map_err(|_| CLOSED)
 }
 
-async fn read(
-    recv: &mut RecvStream,
-    remote: NodeId,
-    own: Option<Arc<KeyLog>>,
-) -> Outcome<(Peer, Standing)> {
-    let [version, has_proof] = array(recv).await?;
+async fn head(recv: &mut RecvStream) -> Outcome<Option<Head>> {
+    let [version, kind] = array(recv).await?;
     if version != VERSION {
         return Err(UNKNOWN_VERSION);
     }
-
-    let proof = match has_proof {
-        NO_PROOF => None,
-        HAS_PROOF => {
-            let length = u32::from_be_bytes(array(recv).await?) as usize;
-            if length > MAX_PROOF {
-                return Err(TOO_LARGE);
-            }
-            let mut bytes = vec![0u8; length];
-            recv.read_exact(&mut bytes).await.map_err(cut_short)?;
-            Some(bytes)
-        }
-        _ => return Err(MALFORMED),
-    };
-    match recv.read_to_end(0).await {
-        Ok(_) => {}
-        Err(ReadToEndError::TooLong) => return Err(MALFORMED),
-        Err(ReadToEndError::Read(_)) => return Err(CLOSED),
+    match kind {
+        NO_HEAD => Ok(None),
+        HAS_HEAD => Ok(Some(Head {
+            person: PersonId::from_bytes(array(recv).await?),
+            root_seq: u32::from_be_bytes(array(recv).await?),
+            tip: array(recv).await?,
+        })),
+        _ => Err(MALFORMED),
     }
+}
 
-    let Some(bytes) = proof else {
-        return Ok((Peer::new(remote, None), Ok(())));
-    };
-    let (proof, standing) =
-        tokio::task::spawn_blocking(move || check(&bytes, remote, own.as_deref()))
-            .await
-            .map_err(|_| NOT_CHECKED)??;
-    Ok((Peer::new(remote, Some(proof)), standing))
+async fn part(recv: &mut RecvStream, limit: usize, too_large: &'static str) -> Outcome<Vec<u8>> {
+    let length = usize::from(u16::from_be_bytes(array(recv).await?));
+    if length > limit {
+        return Err(too_large);
+    }
+    let mut bytes = vec![0u8; length];
+    recv.read_exact(&mut bytes).await.map_err(cut_short)?;
+    Ok(bytes)
+}
+
+async fn records(recv: &mut RecvStream, missing: u32) -> Outcome<Vec<RotationRecord>> {
+    let [count] = array(recv).await?;
+    if u32::from(count) != missing || usize::from(count) > MAX_ROTATIONS {
+        return Err(NOT_RECORDS);
+    }
+    let mut records = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let bytes = part(recv, MAX_RECORD, RECORD_TOO_LARGE).await?;
+        records.push(RotationRecord::from_canonical_bytes(&bytes).map_err(|_| NOT_RECORDS)?);
+    }
+    Ok(records)
+}
+
+async fn end(recv: &mut RecvStream) -> Outcome<()> {
+    match recv.read_to_end(0).await {
+        Ok(_) => Ok(()),
+        Err(ReadToEndError::TooLong) => Err(MALFORMED),
+        Err(ReadToEndError::Read(_)) => Err(CLOSED),
+    }
 }
 
 async fn array<const N: usize>(recv: &mut RecvStream) -> Outcome<[u8; N]> {
@@ -229,32 +508,19 @@ fn cut_short(error: ReadExactError) -> &'static str {
     }
 }
 
-fn check(bytes: &[u8], remote: NodeId, own: Option<&KeyLog>) -> Outcome<(DeviceProof, Standing)> {
-    let proof = DeviceProof::from_canonical_bytes(bytes).map_err(|_| NOT_A_PROOF)?;
-    proof.verify().map_err(|_| NOT_VALID)?;
-    if proof.cert().node() != remote {
+fn check(bytes: &[u8], node: NodeId, log: &KeyLog) -> Outcome<DeviceCert> {
+    let cert = DeviceCert::from_canonical_bytes(bytes).map_err(|_| NOT_A_CERT)?;
+    if cert.node() != node {
         return Err(FOREIGN);
     }
-    let standing = standing(&proof, own);
-    Ok((proof, standing))
-}
-
-fn standing(proof: &DeviceProof, own: Option<&KeyLog>) -> Standing {
-    let Some(own) = own.filter(|own| own.person_id() == proof.cert().person_id()) else {
-        return Ok(());
-    };
-    match proof.cert().verify(own) {
-        Ok(()) => Ok(()),
-        Err(Error::OutdatedRootSeq { .. }) => Err(OUTDATED_ROOT),
-        Err(Error::UnknownRootSeq(_)) => Err(NEWER_ROOT),
-        Err(_) => Err(OTHER_ROOT),
-    }
+    cert.verify(log).map_err(|_| NOT_VALID)?;
+    Ok(cert)
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
-        sync::Arc,
+        fs::{read, write},
         time::{Duration, Instant},
     };
 
@@ -264,24 +530,33 @@ mod tests {
     };
 
     use super::{
-        ALPN, CLOSED, FOREIGN, Hello, MALFORMED, NEWER_ROOT, NO_HELLO, NOT_A_PROOF, NOT_VALID,
-        OTHER_ROOT, OUTDATED_ROOT, Refusal, TOO_LARGE, UNKNOWN_VERSION, check, frame, greet,
-        standing,
+        ALPN, CLOSED, FOREIGN, Head, Hello, MALFORMED, NO_HELLO, NOT_A_CERT, NOT_CONTINUED,
+        NOT_RECORDS, NOT_VALID, PEER_NOT_REISSUED, READY, RECORD_TOO_LARGE, Refusal, TOO_LARGE,
+        UNKNOWN_VERSION, cert_frame, check, frame, greet, head_frame, records_frame,
+        reissued_frame,
     };
     use crate::{
         access::{ANOTHER_PERSON, Access, NO_PROOF},
+        bundle::RotationBundle,
         config::{Discovery, LocalDirectory, NodeConfig},
         device_proof::{
             DeviceProof,
-            testing::{proof_after_rotation, proof_for, proof_of},
+            testing::{
+                ROTATED, bundle_with, cert_with, list_with, proof_after_rotation, proof_for,
+                proof_of, proof_with, rotated,
+            },
         },
         error::Error,
         event::{Direction, Events, NetEvent},
+        fs::testing::TempDir,
         id::NodeId,
         identity::Identity,
         node::{Node, bind_local},
+        own::PROOF_NOT_STORED,
         person::PersonId,
         ping::ping,
+        registry::REVOKED,
+        revocation::RevocationList,
     };
 
     const ALICE: u8 = 1;
@@ -301,6 +576,9 @@ mod tests {
             proof,
             revocation: None,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         })
         .await
         .unwrap()
@@ -322,7 +600,11 @@ mod tests {
                         event @ (NetEvent::PeerIdentified { .. }
                         | NetEvent::HelloFailed { .. }
                         | NetEvent::PeerRejected { .. }
-                        | NetEvent::RejectedByPeer { .. }),
+                        | NetEvent::RejectedByPeer { .. }
+                        | NetEvent::KeyLogConflict { .. }
+                        | NetEvent::CaughtUp { .. }
+                        | NetEvent::PeerCaughtUp { .. }
+                        | NetEvent::NotReissued { .. }),
                     ) => return event,
                     Some(_) => continue,
                     None => panic!("the node closed"),
@@ -342,7 +624,7 @@ mod tests {
 
         assert_eq!(conn.peer().node(), listening.id());
         assert_eq!(conn.peer().person(), listener.map(person));
-        assert_eq!(conn.peer().proof(), listening.proof());
+        assert_eq!(conn.peer().proof(), listening.proof().as_ref());
         assert_eq!(
             hello_event(&mut events).await,
             NetEvent::PeerIdentified {
@@ -361,38 +643,87 @@ mod tests {
     }
 
     #[test]
-    fn a_hello_without_a_proof_is_the_version_and_a_zero() {
-        assert_eq!(frame(None), [0x01, 0x00]);
+    fn a_head_is_the_version_the_kind_the_person_the_number_and_the_tip() {
+        let (log, _) = rotated(ALICE, &[ROTATED]);
+        let head = head_frame(Some(&Head::of(&log)));
+
+        assert_eq!(head_frame(None), [0x02, 0x00]);
+        assert_eq!(head.len(), 70);
+        assert_eq!(head[..2], [0x02, 0x01]);
+        assert_eq!(head[2..34], *log.person_id().as_bytes());
+        assert_eq!(head[34..38], 1u32.to_be_bytes());
+        assert_eq!(head[38..], log.tip());
     }
 
     #[test]
-    fn a_hello_with_a_proof_is_the_version_a_one_the_length_and_the_proof() {
-        let proof = proof_for(Identity::generate().id());
-        let bytes = proof.to_canonical_bytes();
+    fn the_frames_of_a_certificate_and_of_records_put_a_length_before_each_part() {
+        let node = Identity::generate().id();
+        let cert = cert_with(ALICE, &[], node);
+        let bytes = cert.to_canonical_bytes();
+        let (log, _) = rotated(ALICE, &[ROTATED, 101]);
+        let [first, second] = log.rotations() else {
+            panic!("two rotations");
+        };
+        let (first, second) = (first.to_canonical_bytes(), second.to_canonical_bytes());
 
-        let hello = frame(Some(&proof));
+        let framed = cert_frame(&cert);
+        let records = records_frame(log.rotations());
 
-        assert_eq!(hello[..2], [0x01, 0x01]);
-        assert_eq!(hello[2..6], (bytes.len() as u32).to_be_bytes());
-        assert_eq!(hello[6..], bytes);
-    }
-
-    #[test]
-    fn a_received_proof_must_parse_verify_and_name_the_peer() {
-        let peer = Identity::generate().id();
-        let proof = proof_for(peer);
-        let bytes = proof.to_canonical_bytes();
-        let mut changed = bytes.clone();
-        changed[3 + 69 + 2 + 85] ^= 0x01;
-
-        assert_eq!(check(&bytes, peer, None), Ok((proof, Ok(()))));
-        assert_eq!(check(&bytes, Identity::generate().id(), None), Err(FOREIGN));
-        assert_eq!(check(&changed, peer, None), Err(NOT_VALID));
+        assert_eq!(framed[..2], (bytes.len() as u16).to_be_bytes());
+        assert_eq!(framed[2..], bytes);
+        assert_eq!(reissued_frame(None), [0x00]);
+        assert_eq!(reissued_frame(Some(&cert)), [&[0x01][..], &framed].concat());
+        assert_eq!(records_frame(&[]), [0x00]);
         assert_eq!(
-            check(&bytes[..bytes.len() - 1], peer, None),
-            Err(NOT_A_PROOF)
+            records,
+            [
+                &[0x02][..],
+                &(first.len() as u16).to_be_bytes(),
+                &first,
+                &(second.len() as u16).to_be_bytes(),
+                &second,
+            ]
+            .concat()
         );
-        assert_eq!(check(&[], peer, None), Err(NOT_A_PROOF));
+        assert_eq!(
+            frame(Some(&proof_for(node))),
+            [
+                head_frame(Some(&Head::of(proof_for(node).log()))),
+                cert_frame(proof_for(node).cert())
+            ]
+            .concat()
+        );
+    }
+
+    #[test]
+    fn a_received_certificate_must_parse_name_the_peer_and_verify_with_the_log() {
+        let peer = Identity::generate().id();
+        let (old, new) = (proof_of(ALICE, peer), proof_after_rotation(ALICE, peer));
+        let bytes = old.cert().to_canonical_bytes();
+        let mut changed = bytes.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 0x01;
+
+        assert_eq!(check(&bytes, peer, old.log()), Ok(old.cert().clone()));
+        assert_eq!(
+            check(&bytes, Identity::generate().id(), old.log()),
+            Err(FOREIGN)
+        );
+        assert_eq!(check(&changed, peer, old.log()), Err(NOT_VALID));
+        assert_eq!(check(&bytes, peer, new.log()), Err(NOT_VALID));
+        assert_eq!(
+            check(&new.cert().to_canonical_bytes(), peer, old.log()),
+            Err(NOT_VALID)
+        );
+        assert_eq!(
+            check(&bytes, peer, proof_of(BOB, peer).log()),
+            Err(NOT_VALID)
+        );
+        assert_eq!(
+            check(&bytes[..bytes.len() - 1], peer, old.log()),
+            Err(NOT_A_CERT)
+        );
+        assert_eq!(check(&[], peer, old.log()), Err(NOT_A_CERT));
     }
 
     #[tokio::test]
@@ -444,6 +775,10 @@ mod tests {
                 | NetEvent::HelloFailed { .. }
                 | NetEvent::PeerRejected { .. }
                 | NetEvent::RejectedByPeer { .. }
+                | NetEvent::KeyLogConflict { .. }
+                | NetEvent::CaughtUp { .. }
+                | NetEvent::PeerCaughtUp { .. }
+                | NetEvent::NotReissued { .. }
                 | NetEvent::Disconnected { .. }
         )
     }
@@ -602,7 +937,7 @@ mod tests {
         let directory = LocalDirectory::new();
         let dialer = node(&directory, None).await;
         let mut events = dialer.events();
-        let (peer, _closed) = acceptor(&directory, |_| vec![0x02, 0x00]).await;
+        let (peer, _closed) = acceptor(&directory, |_| vec![0x01, 0x00]).await;
 
         dialer.dial(peer).await.unwrap_err();
 
@@ -645,7 +980,7 @@ mod tests {
         assert_eq!(hello_event(&mut events).await, rejected);
 
         let conn = dialing.connect(listening.id()).await.unwrap();
-        let hello = frame(dialing.proof());
+        let hello = frame(dialing.proof().as_ref());
         let (_send, mut recv) = send(&conn, &hello, true).await;
 
         assert_eq!(hello_event(&mut events).await, rejected);
@@ -677,17 +1012,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_acceptor_rejects_a_device_of_another_person_and_sends_no_hello() {
+    async fn an_acceptor_rejects_a_device_of_another_person_and_sends_no_head() {
         turned_away(Some(BOB), ALICE, ANOTHER_PERSON).await;
     }
 
     #[tokio::test]
-    async fn an_acceptor_with_a_proof_rejects_a_dialer_without_a_proof_and_sends_no_hello() {
+    async fn an_acceptor_with_a_proof_rejects_a_dialer_without_a_proof_and_sends_no_head() {
         turned_away(None, ALICE, NO_PROOF).await;
     }
 
     #[tokio::test]
-    async fn a_dialer_with_a_proof_rejects_an_acceptor_without_a_proof() {
+    async fn a_dialer_with_a_proof_rejects_an_acceptor_without_a_proof_and_shows_no_certificate() {
         let (dialer, listener) = pair(Some(ALICE), None).await;
         let mut events = dialer.events();
         let mut heard = listener.events();
@@ -713,16 +1048,37 @@ mod tests {
         );
         assert_eq!(
             hello_event(&mut heard).await,
-            NetEvent::PeerIdentified {
+            NetEvent::RejectedByPeer {
                 peer: dialer.id(),
-                person: Some(person(ALICE)),
                 direction: Direction::Incoming
             }
         );
         listener.close().await;
         while let Some(event) = heard.next().await {
-            assert!(!matches!(event, NetEvent::PeerRejected { .. }), "{event:?}");
+            assert!(
+                !matches!(
+                    event,
+                    NetEvent::PeerRejected { .. } | NetEvent::PeerIdentified { .. }
+                ),
+                "{event:?}"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn an_open_acceptor_fails_the_hello_of_a_peer_that_sends_more_than_a_head() {
+        let shown = |own| frame(Some(&proof_for(own)));
+
+        assert_eq!(refused_by(None, shown, true).await, MALFORMED);
+        assert_eq!(
+            refused_by(
+                None,
+                |own| frame(Some(&proof_for(own)))[..70].to_vec(),
+                true
+            )
+            .await,
+            MALFORMED
+        );
     }
 
     #[tokio::test]
@@ -757,23 +1113,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_broken_proof_of_another_person_is_a_failed_hello_and_not_a_rejection() {
-        let tampered = |own| {
-            let mut hello = frame(Some(&proof_of(BOB, own)));
-            hello[6 + 3 + 69 + 2 + 85] ^= 0x01;
-            hello
-        };
-        let foreign = |_| frame(Some(&proof_of(BOB, Identity::generate().id())));
-
-        assert_eq!(refused_by(Some(ALICE), tampered, true).await, NOT_VALID);
-        assert_eq!(refused_by(Some(ALICE), foreign, true).await, FOREIGN);
-        assert_eq!(
-            refused_by(Some(ALICE), |_| vec![0x02, 0x00], true).await,
-            UNKNOWN_VERSION
-        );
-    }
-
     async fn send(conn: &Connection, bytes: &[u8], finish: bool) -> (SendStream, RecvStream) {
         let (mut send, recv) = conn.open_bi().await.unwrap();
         send.write_all(bytes).await.unwrap();
@@ -784,7 +1123,7 @@ mod tests {
     }
 
     async fn refused(bytes_for: impl FnOnce(NodeId) -> Vec<u8>, finish: bool) -> &'static str {
-        refused_by(None, bytes_for, finish).await
+        refused_by(Some(ALICE), bytes_for, finish).await
     }
 
     async fn refused_by(
@@ -810,8 +1149,9 @@ mod tests {
         assert_eq!(peer, dialer.id());
         assert!(started.elapsed() < Duration::from_secs(3), "{reason}");
         let reply = recv.read_to_end(64 * 1024).await;
+        let head = frame(listener.proof().as_ref());
         assert!(
-            !matches!(&reply, Ok(bytes) if !bytes.is_empty()),
+            !matches!(&reply, Ok(bytes) if !bytes.is_empty() && bytes[..] != head[..70.min(head.len())]),
             "{reply:?}"
         );
         assert!(
@@ -826,18 +1166,23 @@ mod tests {
         reason
     }
 
+    fn head_of(own: NodeId) -> Vec<u8> {
+        frame(Some(&proof_for(own)))[..70].to_vec()
+    }
+
     #[tokio::test]
-    async fn a_proof_for_another_node_closes_the_connection() {
+    async fn a_certificate_for_another_node_closes_the_connection() {
         let foreign = |_| frame(Some(&proof_for(Identity::generate().id())));
 
         assert_eq!(refused(foreign, true).await, FOREIGN);
     }
 
     #[tokio::test]
-    async fn a_proof_with_a_changed_byte_closes_the_connection() {
+    async fn a_certificate_with_a_changed_byte_closes_the_connection() {
         let tampered = |own| {
             let mut hello = frame(Some(&proof_for(own)));
-            hello[6 + 3 + 69 + 2 + 85] ^= 0x01;
+            let last = hello.len() - 1;
+            hello[last] ^= 0x01;
             hello
         };
 
@@ -845,72 +1190,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bytes_that_are_not_a_proof_close_the_connection() {
-        let garbage = |_| [&[0x01, 0x01, 0, 0, 0, 3][..], b"abc"].concat();
+    async fn a_certificate_of_another_root_key_closes_the_connection() {
+        let other = |own| [head_of(own), cert_frame(&cert_with(ALICE, &[ROTATED], own))].concat();
 
-        assert_eq!(refused(garbage, true).await, NOT_A_PROOF);
+        assert_eq!(refused(other, true).await, NOT_VALID);
     }
 
     #[tokio::test]
-    async fn a_proof_longer_than_128_kib_closes_the_connection_before_it_is_read() {
-        let announced = |_| [&[0x01, 0x01][..], &(128 * 1024 + 1u32).to_be_bytes()].concat();
+    async fn bytes_that_are_not_a_certificate_close_the_connection() {
+        let garbage = |own| [&head_of(own)[..], &[0, 3], b"abc"].concat();
+
+        assert_eq!(refused(garbage, true).await, NOT_A_CERT);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_longer_than_8_kib_closes_the_connection_before_it_is_read() {
+        let announced = |own| [&head_of(own)[..], &(8 * 1024 + 1u16).to_be_bytes()].concat();
 
         assert_eq!(refused(announced, false).await, TOO_LARGE);
     }
 
     #[tokio::test]
-    async fn a_proof_of_128_kib_is_read_and_then_checked() {
-        let largest = |_| {
+    async fn a_certificate_of_8_kib_is_read_and_then_checked() {
+        let largest = |own| {
             [
-                &[0x01, 0x01][..],
-                &(128 * 1024u32).to_be_bytes(),
-                &vec![0u8; 128 * 1024],
+                &head_of(own)[..],
+                &(8 * 1024u16).to_be_bytes(),
+                &vec![0u8; 8 * 1024],
             ]
             .concat()
         };
 
-        assert_eq!(refused(largest, true).await, NOT_A_PROOF);
-    }
-
-    #[tokio::test]
-    async fn a_proof_of_version_1_from_an_older_node_is_accepted() {
-        let (dialer, listener) = pair(None, Some(ALICE)).await;
-        let mut events = listener.events();
-        let proof = proof_for(dialer.id());
-        let record = proof.log().inception().to_canonical_bytes();
-        let cert = proof.cert().to_canonical_bytes();
-        let older = [
-            &[0x01][..],
-            &(record.len() as u16).to_be_bytes(),
-            &record,
-            &(cert.len() as u16).to_be_bytes(),
-            &cert,
-        ]
-        .concat();
-        let hello = [
-            &[0x01, 0x01][..],
-            &(older.len() as u32).to_be_bytes(),
-            &older,
-        ]
-        .concat();
-        let conn = dialer.connect(listener.id()).await.unwrap();
-
-        let _streams = send(&conn, &hello, true).await;
-
-        assert_ne!(hello, frame(Some(&proof)));
-        assert_eq!(
-            hello_event(&mut events).await,
-            NetEvent::PeerIdentified {
-                peer: dialer.id(),
-                person: Some(person(ALICE)),
-                direction: Direction::Incoming
-            }
-        );
+        assert_eq!(refused(largest, true).await, NOT_A_CERT);
     }
 
     #[tokio::test]
     async fn an_unknown_version_closes_the_connection() {
-        assert_eq!(refused(|_| vec![0x02, 0x00], true).await, UNKNOWN_VERSION);
+        assert_eq!(refused(|_| vec![0x01, 0x00], true).await, UNKNOWN_VERSION);
+        assert_eq!(refused(|_| vec![0x03, 0x00], true).await, UNKNOWN_VERSION);
         assert_eq!(refused(|_| vec![0x00, 0x00], true).await, UNKNOWN_VERSION);
     }
 
@@ -926,11 +1243,18 @@ mod tests {
             hello.push(0);
             hello
         };
+        let half_a_head = |own| head_of(own)[..69].to_vec();
+        let no_certificate = |own| [&head_of(own)[..], &[0]].concat();
 
-        assert_eq!(refused(|_| vec![0x01, 0x02], true).await, MALFORMED);
-        assert_eq!(refused(|_| vec![0x01], true).await, MALFORMED);
-        assert_eq!(refused(|_| vec![0x01, 0x00, 0x00], true).await, MALFORMED);
-        assert_eq!(refused(|_| vec![0x01, 0x01, 0, 0], true).await, MALFORMED);
+        assert_eq!(refused(|_| vec![0x02, 0x02], true).await, MALFORMED);
+        assert_eq!(refused(|_| vec![0x02], true).await, MALFORMED);
+        assert_eq!(refused(|_| vec![], true).await, MALFORMED);
+        assert_eq!(
+            refused_by(None, |_| vec![0x02, 0x00, 0x00], true).await,
+            MALFORMED
+        );
+        assert_eq!(refused(half_a_head, true).await, MALFORMED);
+        assert_eq!(refused(no_certificate, true).await, MALFORMED);
         assert_eq!(refused(cut, true).await, MALFORMED);
         assert_eq!(refused(trailing, true).await, MALFORMED);
     }
@@ -948,7 +1272,7 @@ mod tests {
             hello_event(&mut events).await,
             NetEvent::HelloFailed {
                 peer: dialer.id(),
-                reason: MALFORMED,
+                reason: UNKNOWN_VERSION,
                 direction: Direction::Incoming
             }
         );
@@ -983,7 +1307,7 @@ mod tests {
 
         dialer.dial(listener.id()).await.unwrap().close();
         let conn = dialer.connect(listener.id()).await.unwrap();
-        send(&conn, &[0x02, 0x00], true).await;
+        send(&conn, &[0x01, 0x00], true).await;
         conn.closed().await;
         let conn = dialer.connect(listener.id()).await.unwrap();
         send(&conn, &frame(None), true).await;
@@ -1055,6 +1379,15 @@ mod tests {
         directory: &LocalDirectory,
         reply: impl FnOnce(NodeId) -> Vec<u8>,
     ) -> (NodeId, tokio::task::JoinHandle<ConnectionError>) {
+        let (id, closed) = recording(directory, reply, None).await;
+        (id, tokio::spawn(async move { closed.await.unwrap().1 }))
+    }
+
+    async fn recording(
+        directory: &LocalDirectory,
+        reply: impl FnOnce(NodeId) -> Vec<u8>,
+        close: Option<u32>,
+    ) -> (NodeId, tokio::task::JoinHandle<(Vec<u8>, ConnectionError)>) {
         let endpoint = bind_local(SecretKey::generate(), directory, None)
             .await
             .unwrap();
@@ -1064,12 +1397,27 @@ mod tests {
             let conn = endpoint.accept().await.unwrap().await.unwrap();
             assert_eq!(conn.alpn(), ALPN);
             let (mut send, mut recv) = conn.accept_bi().await.unwrap();
-            recv.read_to_end(64 * 1024).await.unwrap();
+            let mut head = [0u8; 2];
+            recv.read_exact(&mut head).await.unwrap();
             send.write_all(&reply).await.unwrap();
             send.finish().unwrap();
-            conn.closed().await
+            let rest = drain(&mut recv).await;
+            if let Some(code) = close {
+                conn.close(code.into(), b"test");
+                endpoint.close().await;
+            }
+            ([&head[..], &rest].concat(), conn.closed().await)
         });
         (id, closed)
+    }
+
+    async fn drain(recv: &mut RecvStream) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while let Ok(Some(read)) = recv.read(&mut buffer).await {
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+        bytes
     }
 
     async fn dial(reply: impl FnOnce(NodeId) -> Vec<u8>) -> crate::error::Result<Option<PersonId>> {
@@ -1082,34 +1430,56 @@ mod tests {
         Ok(conn.peer().person())
     }
 
+    async fn dial_as(
+        person: Option<u8>,
+        reply: impl FnOnce(NodeId) -> Vec<u8>,
+    ) -> crate::error::Result<Option<PersonId>> {
+        let directory = LocalDirectory::new();
+        let dialer = node(&directory, person).await;
+        let (id, _closed) = acceptor(&directory, reply).await;
+
+        let conn = dialer.dial(id).await?;
+        assert_eq!(conn.peer().node(), id);
+        Ok(conn.peer().person())
+    }
+
     #[tokio::test]
     async fn the_dialer_accepts_a_good_hello_of_the_acceptor() {
         assert_eq!(dial(|_| frame(None)).await.unwrap(), None);
         assert_eq!(
-            dial(|own| frame(Some(&proof_of(BOB, own)))).await.unwrap(),
+            dial_as(Some(BOB), |own| frame(Some(&proof_of(BOB, own))))
+                .await
+                .unwrap(),
             Some(person(BOB))
         );
     }
 
     #[tokio::test]
     async fn the_dialer_refuses_a_bad_hello_of_the_acceptor() {
+        type Reply = Box<dyn FnOnce(NodeId) -> Vec<u8>>;
         let foreign = |_| frame(Some(&proof_for(Identity::generate().id())));
         let tampered = |own| {
             let mut hello = frame(Some(&proof_for(own)));
-            hello[6 + 3 + 69 + 2 + 85] ^= 0x01;
+            let last = hello.len() - 1;
+            hello[last] ^= 0x01;
             hello
         };
+        let trailing = |own| [frame(Some(&proof_for(own))), vec![0]].concat();
 
-        for (reply, reason) in [
+        for (person, reply, reason) in [
+            (Some(ALICE), Box::new(foreign) as Reply, FOREIGN),
+            (Some(ALICE), Box::new(tampered), NOT_VALID),
+            (Some(ALICE), Box::new(trailing), MALFORMED),
+            (None, Box::new(|_| vec![0x01, 0x00]), UNKNOWN_VERSION),
+            (None, Box::new(|_| vec![]), MALFORMED),
+            (None, Box::new(|_| vec![0x02, 0x00, 0x00]), MALFORMED),
             (
-                Box::new(foreign) as Box<dyn FnOnce(NodeId) -> Vec<u8>>,
-                FOREIGN,
+                None,
+                Box::new(|own| frame(Some(&proof_for(own)))),
+                MALFORMED,
             ),
-            (Box::new(tampered), NOT_VALID),
-            (Box::new(|_| vec![0x02, 0x00]), UNKNOWN_VERSION),
-            (Box::new(|_| vec![]), MALFORMED),
         ] {
-            let error = dial(reply).await.unwrap_err();
+            let error = dial_as(person, reply).await.unwrap_err();
 
             assert!(
                 matches!(error, Error::HelloFailed(found) if found == reason),
@@ -1121,16 +1491,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_dialer_whose_hello_is_refused_learns_that_the_peer_closed() {
-        let (dialer, listener) = pair(None, None).await;
+        let (dialer, listener) = pair(None, Some(ALICE)).await;
         let conn = dialer.connect(listener.id()).await.unwrap();
-        let foreign = frame(Some(&proof_for(Identity::generate().id())));
-
-        let hello = Hello {
-            frame: foreign,
-            person: None,
-            log: None,
-            registry: Arc::default(),
-        };
+        let hello = Hello::of(dialer.id(), Some(proof_for(Identity::generate().id())));
 
         assert_eq!(
             greet(&conn, &hello).await.unwrap_err(),
@@ -1138,137 +1501,918 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_certificate_is_checked_against_the_log_of_this_device_only_for_its_own_person() {
-        let peer = Identity::generate().id();
-        let (old, new) = (proof_of(ALICE, peer), proof_after_rotation(ALICE, peer));
+    const FORK: u8 = 101;
+    const SECOND: u8 = 102;
 
-        assert_eq!(standing(&old, None), Ok(()));
-        assert_eq!(standing(&old, Some(old.log())), Ok(()));
-        assert_eq!(standing(&new, Some(new.log())), Ok(()));
-        assert_eq!(standing(&old, Some(new.log())), Err(OUTDATED_ROOT));
-        assert_eq!(standing(&new, Some(old.log())), Err(NEWER_ROOT));
-        assert_eq!(standing(&proof_of(BOB, peer), Some(new.log())), Ok(()));
-        assert_eq!(
-            check(&old.to_canonical_bytes(), peer, Some(new.log())),
-            Ok((old, Err(OUTDATED_ROOT)))
-        );
+    struct Disk {
+        dir: TempDir,
     }
 
-    #[test]
-    fn a_certificate_of_another_branch_of_the_log_is_not_of_the_root_key_that_is_known() {
-        use crate::{
-            device_cert::{DeviceCert, DeviceRole},
-            person::InceptionRecord,
-            root::RootKey,
-            rotation::KeyLog,
-        };
-        let key = |seed: u8| RootKey::from_seed([seed; 32]);
-        let start = KeyLog::from(InceptionRecord::new(&key(1).public(), &key(2).public()));
-        let branch = |second: u8| {
-            let log = start.rotate_to(&key(2), &key(second).public()).unwrap();
-            log.rotate_to(&key(second), &key(second + 1).public())
-                .unwrap()
-        };
-        let (own, other) = (branch(10), branch(20));
-        let peer = Identity::generate().id();
-        let name = "laptop".parse().unwrap();
-        let cert = DeviceCert::issue(&key(20), &other, peer, DeviceRole::Full, name, 1).unwrap();
-        let proof = DeviceProof::new(other, cert);
-        proof.verify().unwrap();
+    impl Disk {
+        fn new(name: &str) -> Self {
+            Self {
+                dir: TempDir::new(name),
+            }
+        }
 
-        assert_eq!(standing(&proof, Some(&own)), Err(OTHER_ROOT));
+        fn proof(&self) -> std::path::PathBuf {
+            self.dir.file("node.proof")
+        }
+
+        fn bundle(&self) -> std::path::PathBuf {
+            self.dir.file("node.bundle")
+        }
+
+        fn revoked(&self) -> std::path::PathBuf {
+            self.dir.file("node.revoked")
+        }
     }
 
-    async fn device(directory: &LocalDirectory, proof: fn(u8, NodeId) -> DeviceProof) -> Node {
-        let identity = Identity::generate();
-        let proof = Some(proof(ALICE, identity.id()));
+    #[derive(Default)]
+    struct Setup<'a> {
+        branch: &'a [u8],
+        bundle: Option<RotationBundle>,
+        list: Option<RevocationList>,
+        disk: Option<&'a Disk>,
+    }
+
+    async fn start(directory: &LocalDirectory, identity: Identity, setup: Setup<'_>) -> Node {
+        let proof = proof_with(ALICE, setup.branch, identity.id());
+        if let Some(disk) = setup.disk {
+            proof.save(&disk.proof()).unwrap();
+            if let Some(list) = &setup.list {
+                list.store(&disk.revoked()).unwrap();
+            }
+        }
         Node::bind(NodeConfig {
             identity,
             discovery: Discovery::Local(directory.clone()),
             port: None,
-            proof,
-            revocation: None,
-            revocation_file: None,
+            proof: Some(proof),
+            revocation: setup.list,
+            revocation_file: setup.disk.map(Disk::revoked),
+            proof_file: setup.disk.map(Disk::proof),
+            bundle: setup.bundle,
+            bundle_file: setup.disk.map(Disk::bundle),
         })
         .await
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn after_a_rotation_a_node_accepts_a_new_proof_and_rejects_an_old_one() {
-        let directory = LocalDirectory::new();
-        let root = device(&directory, proof_after_rotation).await;
-        let updated = device(&directory, proof_after_rotation).await;
-        let behind = device(&directory, proof_of).await;
-        let mut events = root.events();
+    async fn old(directory: &LocalDirectory, identity: Identity) -> Node {
+        start(directory, identity, Setup::default()).await
+    }
 
-        let mut conn = updated.dial(root.id()).await.unwrap();
+    async fn root_with(directory: &LocalDirectory, devices: &[NodeId]) -> (Node, RotationBundle) {
+        let identity = Identity::generate();
+        let nodes = [&[identity.id()][..], devices].concat();
+        let bundle = bundle_with(ALICE, &[ROTATED], &nodes);
+        let setup = Setup {
+            branch: &[ROTATED],
+            bundle: Some(bundle.clone()),
+            ..Setup::default()
+        };
+        (start(directory, identity, setup).await, bundle)
+    }
+
+    fn seq(node: &Node) -> u32 {
+        node.proof().unwrap().log().root_seq()
+    }
+
+    async fn eventually(what: &str, done: impl Fn() -> bool) {
+        let waiting = async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap_or_else(|_| panic!("{what}"));
+    }
+
+    fn behind(proof: &DeviceProof) -> Vec<u8> {
+        [head_frame(Some(&Head::of(proof.log()))), vec![READY]].concat()
+    }
+
+    fn holds(bytes: &[u8], part: &[u8]) -> bool {
+        bytes.windows(part.len()).any(|window| window == part)
+    }
+
+    #[tokio::test]
+    async fn a_device_that_missed_a_rotation_catches_up_from_the_root_machine_and_connects() {
+        let directory = LocalDirectory::new();
+        let identity = Identity::generate();
+        let own = identity.id();
+        let (root, bundle) = root_with(&directory, &[own]).await;
+        let laptop = old(&directory, identity).await;
+        let (mut events, mut heard) = (laptop.events(), root.events());
+        let peer = root.id();
+
+        let mut conn = laptop.dial(peer).await.unwrap();
+
         conn.ping().await.unwrap();
+        assert_eq!(conn.peer().proof(), root.proof().as_ref());
+        assert_eq!(laptop.proof(), bundle.proof_for(own));
+        assert_eq!(seq(&laptop), 1);
         assert_eq!(
-            hello_event(&mut events).await,
+            lifecycle(&mut events, 5).await,
+            [
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::CaughtUp {
+                    peer,
+                    root_seq: 1,
+                    direction: OUT
+                },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::PeerIdentified {
+                    peer,
+                    person: Some(person(ALICE)),
+                    direction: OUT
+                },
+            ]
+        );
+        assert_eq!(
+            hello_event(&mut heard).await,
+            NetEvent::PeerCaughtUp {
+                peer: own,
+                root_seq: 1,
+                direction: Direction::Incoming
+            }
+        );
+        assert_eq!(
+            hello_event(&mut heard).await,
             NetEvent::PeerIdentified {
-                peer: updated.id(),
+                peer: own,
                 person: Some(person(ALICE)),
-                direction: Direction::Incoming
-            }
-        );
-
-        let error = behind.dial(root.id()).await.unwrap_err();
-        assert!(matches!(error, Error::RejectedByPeer), "{error}");
-        assert_eq!(
-            hello_event(&mut events).await,
-            NetEvent::PeerRejected {
-                peer: behind.id(),
-                person: Some(person(ALICE)),
-                reason: OUTDATED_ROOT,
                 direction: Direction::Incoming
             }
         );
     }
 
     #[tokio::test]
-    async fn a_node_that_missed_a_rotation_rejects_a_peer_with_a_newer_proof() {
+    async fn a_device_that_missed_a_rotation_catches_up_when_the_root_machine_dials_it() {
         let directory = LocalDirectory::new();
-        let root = device(&directory, proof_after_rotation).await;
-        let behind = device(&directory, proof_of).await;
-        let mut events = behind.events();
+        let identity = Identity::generate();
+        let own = identity.id();
+        let (root, bundle) = root_with(&directory, &[own]).await;
+        let laptop = old(&directory, identity).await;
+        let (mut events, mut heard) = (root.events(), laptop.events());
 
-        let error = root.dial(behind.id()).await.unwrap_err();
+        let mut conn = root.dial(own).await.unwrap();
 
-        assert!(matches!(error, Error::RejectedByPeer), "{error}");
+        conn.ping().await.unwrap();
+        assert_eq!(conn.peer().proof(), bundle.proof_for(own).as_ref());
+        assert_eq!(laptop.proof(), bundle.proof_for(own));
+        let seen = lifecycle(&mut events, 5).await;
         assert_eq!(
-            hello_event(&mut events).await,
-            NetEvent::PeerRejected {
+            seen[1],
+            NetEvent::PeerCaughtUp {
+                peer: own,
+                root_seq: 1,
+                direction: OUT
+            }
+        );
+        assert!(matches!(seen[4], NetEvent::PeerIdentified { .. }));
+        assert_eq!(
+            hello_event(&mut heard).await,
+            NetEvent::CaughtUp {
                 peer: root.id(),
+                root_seq: 1,
+                direction: Direction::Incoming
+            }
+        );
+        assert_eq!(seq(&root), 1);
+    }
+
+    #[tokio::test]
+    async fn a_device_catches_up_from_a_device_that_caught_up_before_it() {
+        let directory = LocalDirectory::new();
+        let (first, second) = (Identity::generate(), Identity::generate());
+        let (laptop_id, phone_id) = (first.id(), second.id());
+        let (root, bundle) = root_with(&directory, &[laptop_id, phone_id]).await;
+        let laptop = old(&directory, first).await;
+        let phone = old(&directory, second).await;
+        let mut events = laptop.events();
+
+        let conn = laptop.dial(root.id()).await.unwrap();
+        eventually("the laptop did not get the bundle", || {
+            laptop.rotation_bundle().is_some()
+        })
+        .await;
+        drop(conn);
+        let from = root.id();
+        root.close().await;
+        let mut conn = phone.dial(laptop_id).await.unwrap();
+
+        conn.ping().await.unwrap();
+        assert_eq!(laptop.rotation_bundle(), Some(bundle.clone()));
+        assert_eq!(phone.proof(), bundle.proof_for(phone_id));
+        assert_eq!(conn.peer().proof(), bundle.proof_for(laptop_id).as_ref());
+        let updated = async {
+            loop {
+                if let Some(event @ NetEvent::RotationBundleUpdated { .. }) = events.next().await {
+                    return event;
+                }
+            }
+        };
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), updated)
+                .await
+                .unwrap(),
+            NetEvent::RotationBundleUpdated {
+                from: Some(from),
+                root_seq: 1
+            }
+        );
+        eventually("the phone did not get the bundle", || {
+            phone.rotation_bundle() == Some(bundle.clone())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn two_devices_that_both_missed_a_rotation_still_connect() {
+        let directory = LocalDirectory::new();
+        let (first, second) = (Identity::generate(), Identity::generate());
+        let (_root, _bundle) = root_with(&directory, &[first.id(), second.id()]).await;
+        let laptop = old(&directory, first).await;
+        let phone = old(&directory, second).await;
+
+        let mut conn = phone.dial(laptop.id()).await.unwrap();
+
+        conn.ping().await.unwrap();
+        assert_eq!(conn.peer().proof(), laptop.proof().as_ref());
+        assert_eq!((seq(&laptop), seq(&phone)), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn the_lagging_dialer_gets_the_records_and_its_certificate_and_not_that_of_the_peer() {
+        let directory = LocalDirectory::new();
+        let identity = Identity::generate();
+        let own = identity.id();
+        let (root, bundle) = root_with(&directory, &[own]).await;
+        let laptop = old(&directory, identity).await;
+        let conn = laptop.connect(root.id()).await.unwrap();
+
+        let (_send, mut recv) = send(&conn, &behind(&laptop.proof().unwrap()), true).await;
+        let got = recv.read_to_end(256 * 1024).await.unwrap();
+
+        let theirs = root.proof().unwrap();
+        assert_eq!(
+            got,
+            [
+                head_frame(Some(&Head::of(bundle.log()))),
+                records_frame(bundle.log().rotations()),
+                reissued_frame(bundle.cert_for(own)),
+            ]
+            .concat()
+        );
+        assert!(holds(
+            &got,
+            &bundle.cert_for(own).unwrap().to_canonical_bytes()
+        ));
+        assert!(!holds(&got, &theirs.cert().to_canonical_bytes()));
+        assert!(!holds(&got, root.id().endpoint_id().as_bytes()));
+        assert!(ping(&conn, 1).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_lagging_acceptor_gets_the_records_and_its_certificate_and_not_that_of_the_peer() {
+        let directory = LocalDirectory::new();
+        let reply = |own| behind(&proof_for(own));
+        let (laptop, recorded) = recording(&directory, reply, Some(4)).await;
+        let (root, bundle) = root_with(&directory, &[laptop]).await;
+        let conn = root.connect(laptop).await.unwrap();
+
+        let refusal = greet(&conn, root.hello()).await.unwrap_err();
+        let (got, _) = recorded.await.unwrap();
+
+        assert_eq!(refusal, Refusal::PeerCaughtUp { root_seq: 1 });
+        assert_eq!(
+            got,
+            [
+                head_frame(Some(&Head::of(bundle.log()))),
+                records_frame(bundle.log().rotations()),
+                reissued_frame(bundle.cert_for(laptop)),
+            ]
+            .concat()
+        );
+        assert!(!holds(
+            &got,
+            &root.proof().unwrap().cert().to_canonical_bytes()
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_that_missed_a_rotation_does_not_catch_up() {
+        let directory = LocalDirectory::new();
+        let identity = Identity::generate();
+        let own = identity.id();
+        let root_identity = Identity::generate();
+        let setup = Setup {
+            branch: &[ROTATED],
+            bundle: Some(bundle_with(ALICE, &[ROTATED], &[root_identity.id(), own])),
+            list: Some(list_with(ALICE, &[ROTATED], 2, &[own])),
+            disk: None,
+        };
+        let root = start(&directory, root_identity, setup).await;
+        let laptop = old(&directory, identity).await;
+        let mut heard = root.events();
+        let rejected = |direction| NetEvent::PeerRejected {
+            peer: own,
+            person: Some(person(ALICE)),
+            reason: REVOKED,
+            direction,
+        };
+
+        let error = laptop.dial(root.id()).await.unwrap_err();
+        assert!(matches!(error, Error::RejectedByPeer), "{error}");
+        assert_eq!(hello_event(&mut heard).await, rejected(Direction::Incoming));
+
+        let error = root.dial(own).await.unwrap_err();
+        assert!(
+            matches!(error, Error::PeerRejected(reason) if reason == REVOKED),
+            "{error}"
+        );
+        assert_eq!(hello_event(&mut heard).await, rejected(OUT));
+        assert_eq!(seq(&laptop), 0);
+
+        let conn = laptop.connect(root.id()).await.unwrap();
+        let (_send, mut recv) = send(&conn, &behind(&laptop.proof().unwrap()), true).await;
+        let reply = recv.read_to_end(64 * 1024).await;
+        assert!(
+            !matches!(&reply, Ok(bytes) if !bytes.is_empty()),
+            "{reply:?}"
+        );
+    }
+
+    async fn conflict(name: &str, ours: &[u8], theirs: &[u8]) {
+        let directory = LocalDirectory::new();
+        let disk = Disk::new(name);
+        let setup = Setup {
+            branch: ours,
+            disk: Some(&disk),
+            ..Setup::default()
+        };
+        let dialer = start(&directory, Identity::generate(), setup).await;
+        let other = Setup {
+            branch: theirs,
+            ..Setup::default()
+        };
+        let listener = start(&directory, Identity::generate(), other).await;
+        let (mut events, mut heard) = (dialer.events(), listener.events());
+        let (before, stored) = (dialer.proof(), read(disk.proof()).unwrap());
+        let peer = listener.id();
+
+        let error = dialer.dial(peer).await.unwrap_err();
+
+        assert!(matches!(error, Error::KeyLogConflict), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "the key log of the peer conflicts with the key log of this node"
+        );
+        assert_eq!(
+            lifecycle(&mut events, 3).await,
+            [
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::KeyLogConflict {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: OUT
+                },
+            ]
+        );
+        assert_eq!(
+            hello_event(&mut heard).await,
+            NetEvent::KeyLogConflict {
+                peer: dialer.id(),
+                direction: Direction::Incoming
+            }
+        );
+        assert_eq!(dialer.proof(), before);
+        assert_eq!(read(disk.proof()).unwrap(), stored);
+        assert_eq!(
+            listener.proof().unwrap().log().rotations().len(),
+            theirs.len()
+        );
+        assert!(!disk.bundle().exists());
+    }
+
+    #[tokio::test]
+    async fn two_logs_with_different_rotations_of_one_number_close_the_connection_on_both_sides() {
+        conflict("hello-conflict-same", &[ROTATED], &[FORK]).await;
+    }
+
+    #[tokio::test]
+    async fn a_longer_log_that_does_not_continue_the_shorter_one_is_a_conflict() {
+        conflict("hello-conflict-shorter", &[FORK], &[ROTATED, SECOND]).await;
+        conflict("hello-conflict-longer", &[ROTATED, SECOND], &[FORK]).await;
+    }
+
+    #[tokio::test]
+    async fn a_conflict_closes_the_connection_with_the_code_3_and_shows_no_certificate() {
+        let directory = LocalDirectory::new();
+        let setup = Setup {
+            branch: &[ROTATED],
+            ..Setup::default()
+        };
+        let listener = start(&directory, Identity::generate(), setup).await;
+        let dialer = node(&directory, None).await;
+        let forked = proof_with(ALICE, &[FORK], dialer.id());
+        let conn = dialer.connect(listener.id()).await.unwrap();
+
+        let (_send, mut recv) = send(&conn, &frame(Some(&forked)), true).await;
+        let reply = recv.read_to_end(64 * 1024).await;
+
+        assert!(
+            !matches!(&reply, Ok(bytes) if bytes.len() > 70),
+            "{reply:?}"
+        );
+        assert!(
+            matches!(
+                conn.closed().await,
+                ConnectionError::ApplicationClosed(close) if close.error_code == 3u32.into()
+            ),
+            "{:?}",
+            conn.close_reason()
+        );
+    }
+
+    async fn not_reissued(name: &str, bundle: Option<RotationBundle>) {
+        let directory = LocalDirectory::new();
+        let disk = Disk::new(name);
+        let setup = Setup {
+            disk: Some(&disk),
+            ..Setup::default()
+        };
+        let laptop = start(&directory, Identity::generate(), setup).await;
+        let setup = Setup {
+            branch: &[ROTATED],
+            bundle,
+            ..Setup::default()
+        };
+        let root = start(&directory, Identity::generate(), setup).await;
+        let (mut events, mut heard) = (laptop.events(), root.events());
+        let (before, stored) = (laptop.proof(), read(disk.proof()).unwrap());
+        let peer = root.id();
+
+        let error = laptop.dial(peer).await.unwrap_err();
+
+        assert!(matches!(error, Error::NotReissued), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "this device missed a rotation of the root key and was not re-issued"
+        );
+        assert_eq!(
+            lifecycle(&mut events, 3).await,
+            [
+                NetEvent::Connected {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::NotReissued {
+                    peer,
+                    direction: OUT
+                },
+                NetEvent::Disconnected {
+                    peer,
+                    direction: OUT
+                },
+            ]
+        );
+        assert_eq!(
+            hello_event(&mut heard).await,
+            NetEvent::PeerRejected {
+                peer: laptop.id(),
                 person: Some(person(ALICE)),
-                reason: NEWER_ROOT,
+                reason: PEER_NOT_REISSUED,
+                direction: Direction::Incoming
+            }
+        );
+        assert_eq!(laptop.proof(), before);
+        assert_eq!(read(disk.proof()).unwrap(), stored);
+    }
+
+    #[tokio::test]
+    async fn a_device_without_a_new_certificate_in_the_bundle_is_not_reissued() {
+        let other = Identity::generate().id();
+
+        let without = Some(bundle_with(ALICE, &[ROTATED], &[other]));
+
+        not_reissued("hello-not-reissued-other", without).await;
+        not_reissued("hello-not-reissued-none", None).await;
+    }
+
+    #[tokio::test]
+    async fn a_bundle_of_an_older_rotation_gives_no_certificate() {
+        let directory = LocalDirectory::new();
+        let identity = Identity::generate();
+        let own = identity.id();
+        let setup = Setup {
+            branch: &[ROTATED, SECOND],
+            ..Setup::default()
+        };
+        let root = start(&directory, Identity::generate(), setup).await;
+        let stale = bundle_with(ALICE, &[ROTATED], &[own]);
+        let hello = Hello::new(
+            std::sync::Arc::new(crate::own::Own::new(
+                root.id(),
+                root.proof(),
+                None,
+                crate::own::Files::default(),
+            )),
+            std::sync::Arc::default(),
+        );
+        let laptop = old(&directory, identity).await;
+
+        assert!(
+            !hello
+                .own
+                .keep(stale, crate::own::Origin::File)
+                .await
+                .unwrap()
+        );
+        let error = laptop.dial(root.id()).await.unwrap_err();
+
+        assert!(matches!(error, Error::NotReissued), "{error}");
+    }
+
+    #[tokio::test]
+    async fn catching_up_replaces_the_proof_file_and_removes_the_outdated_list() {
+        let directory = LocalDirectory::new();
+        let disk = Disk::new("hello-catch-up-files");
+        let identity = Identity::generate();
+        let own = identity.id();
+        let revoked = Identity::generate().id();
+        let setup = Setup {
+            list: Some(list_with(ALICE, &[], 1, &[revoked])),
+            disk: Some(&disk),
+            ..Setup::default()
+        };
+        let laptop = start(&directory, identity, setup).await;
+        let (root, bundle) = root_with(&directory, &[own]).await;
+
+        let conn = laptop.dial(root.id()).await.unwrap();
+
+        assert_eq!(
+            DeviceProof::load(&disk.proof()).unwrap(),
+            bundle.proof_for(own).unwrap()
+        );
+        assert!(!disk.revoked().exists());
+        assert!(laptop.revocation_list().unwrap().contains(&revoked));
+        eventually("the bundle was not stored", || {
+            RotationBundle::load(&disk.bundle()).ok().flatten() == Some(bundle.clone())
+        })
+        .await;
+        drop(conn);
+    }
+
+    #[tokio::test]
+    async fn a_list_of_the_new_root_key_stays_in_its_file_after_a_catch_up() {
+        let directory = LocalDirectory::new();
+        let disk = Disk::new("hello-catch-up-list");
+        let identity = Identity::generate();
+        let own = identity.id();
+        let laptop = start(
+            &directory,
+            identity,
+            Setup {
+                disk: Some(&disk),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let (root, _bundle) = root_with(&directory, &[own]).await;
+        let current = list_with(ALICE, &[ROTATED], 2, &[Identity::generate().id()]);
+        write(disk.revoked(), current.to_canonical_bytes()).unwrap();
+
+        let error = laptop.dial(root.id()).await;
+
+        assert!(error.is_ok());
+        assert_eq!(RevocationList::load(&disk.revoked()).unwrap(), current);
+    }
+
+    #[tokio::test]
+    async fn a_new_proof_that_cannot_be_stored_is_not_taken() {
+        let directory = LocalDirectory::new();
+        let disk = Disk::new("hello-catch-up-not-stored");
+        let identity = Identity::generate();
+        let own = identity.id();
+        let laptop = start(
+            &directory,
+            identity,
+            Setup {
+                disk: Some(&disk),
+                ..Setup::default()
+            },
+        )
+        .await;
+        let (root, _bundle) = root_with(&directory, &[own]).await;
+        std::fs::remove_file(disk.proof()).unwrap();
+        let mut heard = root.events();
+
+        let error = laptop.dial(root.id()).await.unwrap_err();
+
+        assert!(
+            matches!(error, Error::HelloFailed(reason) if reason == PROOF_NOT_STORED),
+            "{error}"
+        );
+        assert_eq!(seq(&laptop), 0);
+        assert!(!disk.proof().exists());
+        assert_eq!(
+            hello_event(&mut heard).await,
+            NetEvent::HelloFailed {
+                peer: own,
+                reason: CLOSED,
                 direction: Direction::Incoming
             }
         );
     }
 
-    #[tokio::test]
-    async fn a_dialer_rejects_an_acceptor_whose_proof_is_older_or_newer_than_its_log() {
-        for (own, theirs, reason) in [
-            (
-                proof_after_rotation as fn(u8, NodeId) -> DeviceProof,
-                proof_of as fn(u8, NodeId) -> DeviceProof,
-                OUTDATED_ROOT,
-            ),
-            (proof_of, proof_after_rotation, NEWER_ROOT),
-        ] {
-            let directory = LocalDirectory::new();
-            let dialer = device(&directory, own).await;
-            let (id, _closed) =
-                acceptor(&directory, move |own| frame(Some(&theirs(ALICE, own)))).await;
+    async fn lagging(reply: impl FnOnce(NodeId, NodeId) -> Vec<u8>) -> Refusal {
+        let directory = LocalDirectory::new();
+        let laptop = old(&directory, Identity::generate()).await;
+        let own = laptop.id();
+        let (peer, _closed) = recording(&directory, move |peer| reply(own, peer), None).await;
+        let conn = laptop.connect(peer).await.unwrap();
 
-            let error = dialer.dial(id).await.unwrap_err();
+        let refusal = greet(&conn, laptop.hello()).await.unwrap_err();
+
+        assert_eq!(seq(&laptop), 0);
+        refusal
+    }
+
+    fn leading(branch: &[u8], records: Vec<u8>, reissued: Vec<u8>) -> Vec<u8> {
+        let head = head_frame(Some(&Head::of(&rotated(ALICE, branch).0)));
+        [head, records, reissued].concat()
+    }
+
+    fn records_of(branch: &[u8]) -> Vec<u8> {
+        records_frame(rotated(ALICE, branch).0.rotations())
+    }
+
+    #[tokio::test]
+    async fn the_lagging_side_takes_one_or_more_rotations_and_closes_with_the_code_4() {
+        for branch in [&[ROTATED][..], &[ROTATED, SECOND]] {
+            let directory = LocalDirectory::new();
+            let laptop = old(&directory, Identity::generate()).await;
+            let own = laptop.id();
+            let reply = move |_| {
+                let cert = cert_with(ALICE, branch, own);
+                leading(branch, records_of(branch), reissued_frame(Some(&cert)))
+            };
+            let (peer, recorded) = recording(&directory, reply, None).await;
+            let conn = laptop.connect(peer).await.unwrap();
+
+            let refusal = greet(&conn, laptop.hello()).await.unwrap_err();
+
+            let root_seq = branch.len() as u32;
+            assert_eq!(refusal, Refusal::CaughtUp { root_seq });
+            assert_eq!(laptop.proof(), Some(proof_with(ALICE, branch, own)));
+            let (_, closed) = recorded.await.unwrap();
+            assert!(
+                matches!(
+                    &closed,
+                    ConnectionError::ApplicationClosed(close) if close.error_code == 4u32.into()
+                ),
+                "{closed:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_lagging_side_refuses_records_that_do_not_continue_its_log() {
+        let other_branch = |own, _| {
+            let cert = cert_with(ALICE, &[ROTATED], own);
+            leading(&[ROTATED], records_of(&[FORK]), reissued_frame(Some(&cert)))
+        };
+        let another_person = |own, _| {
+            let cert = cert_with(ALICE, &[ROTATED], own);
+            let records = records_frame(rotated(BOB, &[ROTATED]).0.rotations());
+            leading(&[ROTATED], records, reissued_frame(Some(&cert)))
+        };
+        let too_few = |_, _| leading(&[ROTATED, SECOND], records_of(&[ROTATED]), vec![0x00]);
+        let too_many = |_, _| leading(&[ROTATED], records_of(&[ROTATED, SECOND]), vec![0x00]);
+        let none = |_, _| leading(&[ROTATED], vec![0x00], vec![0x00]);
+        let garbage = |_, _| leading(&[ROTATED], vec![0x01, 0, 3, 1, 2, 3], vec![0x00]);
+        let too_large = |_, _| {
+            leading(
+                &[ROTATED],
+                [&[0x01][..], &(8 * 1024 + 1u16).to_be_bytes()].concat(),
+                Vec::new(),
+            )
+        };
+        let wrong_tip = |_, _| {
+            let mut frame = leading(&[ROTATED], records_of(&[ROTATED]), vec![0x00]);
+            frame[69] ^= 0x01;
+            frame
+        };
+
+        assert_eq!(lagging(other_branch).await, Refusal::Failed(NOT_CONTINUED));
+        assert_eq!(
+            lagging(another_person).await,
+            Refusal::Failed(NOT_CONTINUED)
+        );
+        assert_eq!(lagging(wrong_tip).await, Refusal::Failed(NOT_CONTINUED));
+        assert_eq!(lagging(too_few).await, Refusal::Failed(NOT_RECORDS));
+        assert_eq!(lagging(too_many).await, Refusal::Failed(NOT_RECORDS));
+        assert_eq!(lagging(none).await, Refusal::Failed(NOT_RECORDS));
+        assert_eq!(lagging(garbage).await, Refusal::Failed(NOT_RECORDS));
+        assert_eq!(lagging(too_large).await, Refusal::Failed(RECORD_TOO_LARGE));
+    }
+
+    #[tokio::test]
+    async fn the_lagging_side_refuses_a_new_certificate_that_is_not_its_own_valid_one() {
+        let with = |reissued: fn(NodeId, NodeId) -> Vec<u8>| {
+            move |own, peer| leading(&[ROTATED], records_of(&[ROTATED]), reissued(own, peer))
+        };
+        let foreign = with(|_, peer| reissued_frame(Some(&cert_with(ALICE, &[ROTATED], peer))));
+        let outdated = with(|own, _| reissued_frame(Some(&cert_with(ALICE, &[], own))));
+        let unknown = with(|own, _| {
+            let mut frame = reissued_frame(Some(&cert_with(ALICE, &[ROTATED], own)));
+            frame[0] = 0x02;
+            frame
+        });
+        let trailing = with(|own, _| {
+            let cert = cert_with(ALICE, &[ROTATED], own);
+            [reissued_frame(Some(&cert)), vec![0]].concat()
+        });
+        let trailing_refusal = with(|_, _| vec![0x00, 0x00]);
+        let garbage = with(|_, _| vec![0x01, 0, 3, 1, 2, 3]);
+        let too_large = with(|_, _| [&[0x01][..], &(8 * 1024 + 1u16).to_be_bytes()].concat());
+        let cut = with(|_, _| Vec::new());
+
+        assert_eq!(lagging(foreign).await, Refusal::Failed(FOREIGN));
+        assert_eq!(lagging(outdated).await, Refusal::Failed(NOT_VALID));
+        assert_eq!(lagging(unknown).await, Refusal::Failed(MALFORMED));
+        assert_eq!(lagging(trailing).await, Refusal::Failed(MALFORMED));
+        assert_eq!(lagging(trailing_refusal).await, Refusal::Failed(MALFORMED));
+        assert_eq!(lagging(garbage).await, Refusal::Failed(NOT_A_CERT));
+        assert_eq!(lagging(too_large).await, Refusal::Failed(TOO_LARGE));
+        assert_eq!(lagging(cut).await, Refusal::Failed(MALFORMED));
+        assert_eq!(lagging(with(|_, _| vec![0x00])).await, Refusal::NotReissued);
+    }
+
+    async fn shown_after(records: Vec<u8>) -> (Vec<u8>, ConnectionError, DeviceProof) {
+        let directory = LocalDirectory::new();
+        let laptop = old(&directory, Identity::generate()).await;
+        let endpoint = bind_local(SecretKey::generate(), &directory, None)
+            .await
+            .unwrap();
+        let peer = NodeId::new(endpoint.id());
+        let leading = tokio::spawn(async move {
+            let conn = endpoint.accept().await.unwrap().await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut head = [0u8; 70];
+            recv.read_exact(&mut head).await.unwrap();
+            let sent = leading(&[ROTATED], records, Vec::new());
+            send.write_all(&sent).await.unwrap();
+            let shown = drain(&mut recv).await;
+            let _ = send.write_all(&[0x00]).await;
+            let _ = send.finish();
+            ([&head[..], &shown].concat(), conn.closed().await)
+        });
+
+        let conn = laptop.connect(peer).await.unwrap();
+        greet(&conn, laptop.hello()).await.unwrap_err();
+        let (sent, closed) = leading.await.unwrap();
+        (sent, closed, laptop.proof().unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_lagging_side_says_that_it_is_ready_only_after_good_records() {
+        let (sent, closed, proof) = shown_after(records_of(&[FORK])).await;
+        assert_eq!(sent, head_frame(Some(&Head::of(proof.log()))));
+        assert!(
+            matches!(
+                &closed,
+                ConnectionError::ApplicationClosed(close) if close.error_code == 1u32.into()
+            ),
+            "{closed:?}"
+        );
+
+        let (sent, closed, proof) = shown_after(records_of(&[ROTATED])).await;
+        assert_eq!(sent, behind(&proof));
+        assert!(
+            matches!(
+                &closed,
+                ConnectionError::ApplicationClosed(close) if close.error_code == 4u32.into()
+            ),
+            "{closed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_lagging_side_sends_no_certificate_and_no_name_in_a_catch_up() {
+        let (sent, _closed, proof) = shown_after(records_of(&[ROTATED])).await;
+        let cert = proof.cert();
+        let name = cert.name().as_str().as_bytes();
+
+        assert_eq!(sent.len(), 71);
+        assert_eq!(sent[70], READY);
+        assert!(!name.is_empty());
+        assert!(!holds(&sent, name));
+        assert!(!holds(&sent, &cert.to_canonical_bytes()));
+        assert!(!holds(&sent, cert.node().endpoint_id().as_bytes()));
+    }
+
+    #[tokio::test]
+    async fn a_node_without_a_proof_that_names_an_older_head_gets_the_records_and_nothing_else() {
+        let directory = LocalDirectory::new();
+        let device = Identity::generate().id();
+        let (root, bundle) = root_with(&directory, &[device]).await;
+        let stranger = node(&directory, None).await;
+        let mut events = root.events();
+        let conn = stranger.connect(root.id()).await.unwrap();
+
+        let named = behind(&proof_for(stranger.id()));
+        let (_send, mut recv) = send(&conn, &named, true).await;
+        let got = recv.read_to_end(256 * 1024).await.unwrap();
+        conn.close(4u32.into(), b"test");
+
+        assert_eq!(
+            got,
+            [
+                head_frame(Some(&Head::of(bundle.log()))),
+                records_frame(bundle.log().rotations()),
+                reissued_frame(None),
+            ]
+            .concat()
+        );
+        for node in [root.id(), device] {
+            let cert = bundle.cert_for(node).unwrap();
+            assert!(!holds(&got, &cert.to_canonical_bytes()));
+            assert!(!holds(&got, cert.name().as_str().as_bytes()));
+            assert!(!holds(&got, node.endpoint_id().as_bytes()));
+        }
+        assert_eq!(
+            hello_event(&mut events).await,
+            NetEvent::PeerRejected {
+                peer: stranger.id(),
+                person: Some(person(ALICE)),
+                reason: "the peer has an older key log and the rotation bundle has no certificate for it; \
+                         if it is your device, pair it again",
+                direction: Direction::Incoming
+            }
+        );
+        assert!(ping(&conn, 1).await.is_err());
+    }
+
+    async fn leading_refuses(shown: impl FnOnce(NodeId) -> Vec<u8>) -> (NetEvent, Vec<u8>) {
+        let directory = LocalDirectory::new();
+        let dialer = node(&directory, None).await;
+        let (root, _bundle) = root_with(&directory, &[dialer.id()]).await;
+        let mut events = root.events();
+        let conn = dialer.connect(root.id()).await.unwrap();
+        let shown = shown(dialer.id());
+        let mut before = vec![0u8; 70 + records_of(&[ROTATED]).len()];
+
+        let (mut send, mut recv) = send(&conn, &shown[..70], false).await;
+        recv.read_exact(&mut before).await.unwrap();
+        send.write_all(&shown[70..]).await.unwrap();
+        send.finish().unwrap();
+        let event = hello_event(&mut events).await;
+
+        (event, [before, drain(&mut recv).await].concat())
+    }
+
+    #[tokio::test]
+    async fn the_leading_side_answers_only_the_one_byte_that_says_ready() {
+        let old_head = |own| behind(&proof_for(own))[..70].to_vec();
+        let with = move |rest: Vec<u8>| move |own| [old_head(own), rest].concat();
+        let records = records_of(&[ROTATED]);
+
+        for rest in [
+            Vec::new(),
+            vec![0x00],
+            vec![0x02],
+            vec![READY, 0x00],
+            cert_frame(&proof_for(Identity::generate().id()).cert().clone()),
+        ] {
+            let (event, got) = leading_refuses(with(rest.clone())).await;
 
             assert!(
-                matches!(error, Error::PeerRejected(found) if found == reason),
-                "{error}"
+                matches!(event, NetEvent::HelloFailed { reason, .. } if reason == MALFORMED),
+                "{event:?} after {rest:?}"
             );
+            assert_eq!(got.len(), 70 + records.len(), "{rest:?}");
+            assert_eq!(got[70..], records);
         }
     }
 }

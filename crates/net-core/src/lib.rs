@@ -20,6 +20,7 @@ mod identity;
 mod invite;
 mod issued;
 mod node;
+mod own;
 mod pair;
 mod passphrase;
 mod paths;

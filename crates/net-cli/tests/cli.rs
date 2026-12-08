@@ -1508,6 +1508,7 @@ fn device_reset_forgets_the_proof_and_the_list_and_prints_both_keys() {
     assert!(revoke.status.success(), "{}", stderr(&revoke));
     let key = machine.dir.file("node.key");
     assert!(machine.dir.file("node.proof").exists() && machine.dir.file("node.revoked").exists());
+    std::fs::write(machine.dir.file("node.bundle"), b"a bundle").unwrap();
     let root_before = files(&machine.dir.file("root"));
     let secret_before = std::fs::read(&key).unwrap();
 
@@ -1537,6 +1538,7 @@ fn device_reset_forgets_the_proof_and_the_list_and_prints_both_keys() {
     assert!(!err.contains("continue"), "{err}");
     assert!(!machine.dir.file("node.proof").exists());
     assert!(!machine.dir.file("node.revoked").exists());
+    assert!(!machine.dir.file("node.bundle").exists());
     assert!(!machine.dir.file("node.key.tmp").exists());
     assert_eq!(files(&machine.dir.file("root")), root_before);
     let secret = std::fs::read(&key).unwrap();
@@ -2134,7 +2136,8 @@ fn a_second_install_fails_and_leaves_the_proof_unchanged() {
     assert_eq!(second.status.code(), Some(1));
     assert!(
         stderr(&second).contains(&format!(
-            "{} already exists. Nothing was changed.",
+            "{} already holds a proof, and this proof is not newer than the installed one. \
+             Nothing was changed.",
             stored.display()
         )),
         "{}",
@@ -2594,15 +2597,17 @@ fn root_rotate_moves_the_machine_to_the_next_key_and_reports_it() {
             "The new proof of this machine is stored in {}",
             proof_file.display()
         ),
-        "A `net listen` that runs on this machine keeps the old proof. Stop it and start it again."
+        "A `net listen` that runs on this machine takes the new proof by itself in a few seconds."
             .to_string(),
         "A device that got its proof before the registry existed has no new certificate. Pair it again."
             .to_string(),
         "Keep a copy of the new next key off this device: `net root export --next`.".to_string(),
-        "The other devices take their new proofs by themselves in a later version of The Net."
+        "The other devices take their new proofs by themselves: the next time one of them\n\
+         connects to this machine, or to a device that already has its new proof."
             .to_string(),
-        "on this machine: net root bundle --for <NAME> --out <FILE>".to_string(),
-        "on the device  : net device install --from-file <FILE>".to_string(),
+        "Run `net listen` here, or `net devices` to reach the devices that are online now."
+            .to_string(),
+        "To bring a device its new proof by hand: `net root bundle --for <NAME>`.".to_string(),
         format!("Devices with a new proof:\n  {}  phone\n", &phone[..10]),
     ] {
         assert!(err.contains(&text), "missing `{text}` in:\n{err}");
@@ -2627,6 +2632,10 @@ fn root_rotate_moves_the_machine_to_the_next_key_and_reports_it() {
     let own = net_core::DeviceProof::load(&proof_file).unwrap();
     assert_eq!(own.log().root_seq(), 1);
     assert_eq!(own.cert().node().to_string(), paired.machine.own);
+    assert_eq!(
+        std::fs::read(dir.file("node.bundle")).unwrap(),
+        std::fs::read(dir.file("root").join("rotation.bundle")).unwrap()
+    );
     let list = paired.machine.own_list().unwrap();
     assert_eq!((list.root_seq(), list.version()), (1, 2));
     assert_eq!(list.nodes().len(), 1);
@@ -2734,7 +2743,8 @@ fn a_device_installs_its_new_proof_from_the_bundle_in_place_of_the_old_one() {
         ),
         "The revocation list of this device was signed by the old root key and was removed."
             .to_string(),
-        "Stop it and start it again.".to_string(),
+        "A `net listen` that runs on this machine takes the new proof by itself in a few seconds."
+            .to_string(),
     ] {
         assert!(err.contains(&expected), "missing `{expected}` in:\n{err}");
     }
@@ -2746,7 +2756,8 @@ fn a_device_installs_its_new_proof_from_the_bundle_in_place_of_the_old_one() {
         assert_eq!(refused.status.code(), Some(1));
         assert!(
             stderr(&refused).contains(&format!(
-                "{} already exists. Nothing was changed.",
+                "{} already holds a proof, and this proof is not newer than the installed one. \
+                 Nothing was changed.",
                 stored.display()
             )),
             "{}",
@@ -2754,6 +2765,36 @@ fn a_device_installs_its_new_proof_from_the_bundle_in_place_of_the_old_one() {
         );
         assert_eq!(std::fs::read(&stored).unwrap(), new.to_canonical_bytes());
     }
+}
+
+#[test]
+fn a_command_after_a_rotation_brings_the_files_of_the_machine_up_to_date() {
+    let paired = paired("rotate-own-files");
+    let dir = &paired.machine.dir;
+    let old = std::fs::read(dir.file("node.proof")).unwrap();
+    let rotate = paired.machine.run(&["root", "rotate", "--yes"]);
+    assert!(rotate.status.success(), "{}", stderr(&rotate));
+    std::fs::write(dir.file("node.proof"), old).unwrap();
+    std::fs::remove_file(dir.file("node.bundle")).unwrap();
+
+    let revoke = paired.machine.run(&["device", "revoke", "phone"]);
+
+    assert!(revoke.status.success(), "{}", stderr(&revoke));
+    let stored = dir.file("node.proof");
+    assert!(
+        stderr(&revoke).contains(&format!(
+            "The root key was rotated. The new proof of this machine is now in {}",
+            stored.display()
+        )),
+        "{}",
+        stderr(&revoke)
+    );
+    let own = net_core::DeviceProof::load(&stored).unwrap();
+    assert_eq!(own.log().root_seq(), 1);
+    assert_eq!(
+        std::fs::read(dir.file("node.bundle")).unwrap(),
+        std::fs::read(dir.file("root").join("rotation.bundle")).unwrap()
+    );
 }
 
 #[test]
@@ -2770,7 +2811,10 @@ fn a_new_proof_of_another_device_does_not_replace_a_proof() {
 
     assert_eq!(refused.status.code(), Some(1));
     assert!(
-        stderr(&refused).contains("already exists. Nothing was changed."),
+        stderr(&refused).contains(
+            "already holds a proof, and this proof is of another person or device. \
+             Nothing was changed."
+        ),
         "{}",
         stderr(&refused)
     );

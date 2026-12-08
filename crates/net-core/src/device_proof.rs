@@ -217,9 +217,11 @@ fn invalid(reason: &'static str) -> Error {
 pub(crate) mod testing {
     use super::DeviceProof;
     use crate::{
+        bundle::RotationBundle,
         device_cert::{DeviceCert, DeviceRole},
         id::NodeId,
         person::InceptionRecord,
+        revocation::RevocationList,
         root::RootKey,
         rotation::KeyLog,
     };
@@ -244,19 +246,51 @@ pub(crate) mod testing {
         DeviceProof::new(record, cert)
     }
 
+    pub(crate) const ROTATED: u8 = 100;
+
+    pub(crate) fn rotated(person: u8, branch: &[u8]) -> (KeyLog, RootKey) {
+        let mut signer = RootKey::from_seed([person; 32]);
+        let mut next = RootKey::from_seed([person.wrapping_add(2); 32]);
+        let mut log = KeyLog::from(InceptionRecord::new(&signer.public(), &next.public()));
+        for seed in branch {
+            let following = RootKey::from_seed([*seed; 32]);
+            log = log.rotate_to(&next, &following.public()).unwrap();
+            signer = next;
+            next = following;
+        }
+        (log, signer)
+    }
+
+    pub(crate) fn cert_with(person: u8, branch: &[u8], node: NodeId) -> DeviceCert {
+        let (log, root) = rotated(person, branch);
+        let name = "laptop".parse().unwrap();
+        DeviceCert::issue(&root, &log, node, DeviceRole::Full, name, 1_770_000_000).unwrap()
+    }
+
+    pub(crate) fn proof_with(person: u8, branch: &[u8], node: NodeId) -> DeviceProof {
+        DeviceProof::new(rotated(person, branch).0, cert_with(person, branch, node))
+    }
+
     pub(crate) fn proof_after_rotation(person: u8, node: NodeId) -> DeviceProof {
-        let next = RootKey::from_seed([person.wrapping_add(2); 32]);
-        let (log, _) = proof_of(person, node).log().rotate(&next).unwrap();
-        let cert = DeviceCert::issue(
-            &next,
-            &log,
-            node,
-            DeviceRole::Full,
-            "laptop".parse().unwrap(),
-            1_770_000_000,
-        )
-        .unwrap();
-        DeviceProof::new(log, cert)
+        proof_with(person, &[ROTATED], node)
+    }
+
+    pub(crate) fn bundle_with(person: u8, branch: &[u8], nodes: &[NodeId]) -> RotationBundle {
+        let certs = nodes
+            .iter()
+            .map(|node| cert_with(person, branch, *node))
+            .collect();
+        RotationBundle::new(rotated(person, branch).0, certs)
+    }
+
+    pub(crate) fn list_with(
+        person: u8,
+        branch: &[u8],
+        version: u64,
+        nodes: &[NodeId],
+    ) -> RevocationList {
+        let (log, root) = rotated(person, branch);
+        RevocationList::sign(&root, &log, version, nodes.to_vec()).unwrap()
     }
 }
 

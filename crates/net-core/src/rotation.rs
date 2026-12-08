@@ -350,6 +350,37 @@ impl KeyLog {
                 .any(|(own, theirs)| own != theirs)
     }
 
+    pub(crate) fn tip(&self) -> [u8; 32] {
+        match self.rotations.last() {
+            Some(record) => record.link(),
+            None => hash(ROTATION_PREV, &self.inception.to_canonical_bytes()),
+        }
+    }
+
+    pub(crate) fn prefix(&self, root_seq: u32) -> Option<Self> {
+        let rotations = self.rotations.get(..usize::try_from(root_seq).ok()?)?;
+        Some(Self {
+            inception: self.inception.clone(),
+            rotations: rotations.to_vec(),
+        })
+    }
+
+    pub(crate) fn after(&self, root_seq: u32) -> &[RotationRecord] {
+        usize::try_from(root_seq)
+            .ok()
+            .and_then(|from| self.rotations.get(from..))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn extended(&self, records: Vec<RotationRecord>) -> Result<Self> {
+        let mut rotations = self.rotations.clone();
+        rotations.extend(records);
+        if rotations.len() > MAX_ROTATIONS {
+            return Err(Error::InvalidKeyLog(LOG_TOO_LONG));
+        }
+        Self::new(self.inception.clone(), rotations)
+    }
+
     pub(crate) fn rotate(&self, revealed: &RootKey) -> Result<(Self, RootKey)> {
         let next = RootKey::generate()?;
         let log = self.rotate_to(revealed, &next.public())?;
@@ -381,7 +412,7 @@ impl KeyLog {
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{Body, CONTEXT, KeyLog, RotationRecord, State};
+    use super::{Body, CONTEXT, KeyLog, LOG_TOO_LONG, RotationRecord, State};
     use crate::{
         domain::{ROTATION_PREV, hash},
         error::Error,
@@ -809,6 +840,81 @@ mod tests {
         assert_eq!(second.current().algorithm(), RootAlgorithm::Ed25519MlDsa65);
         assert_eq!(second.person_id(), log.person_id());
         KeyLog::new(second.inception().clone(), second.rotations().to_vec()).unwrap();
+    }
+
+    #[test]
+    fn the_tip_is_the_hash_that_the_next_rotation_must_name() {
+        let (none, one, two) = (rotated(10, 0), rotated(10, 1), rotated(10, 2));
+
+        assert_eq!(
+            none.tip(),
+            hash(ROTATION_PREV, &none.inception().to_canonical_bytes())
+        );
+        assert_eq!(
+            one.tip(),
+            hash(ROTATION_PREV, &one.rotations()[0].to_canonical_bytes())
+        );
+        assert_eq!(two.tip(), two.rotations()[1].link());
+        assert_ne!(one.tip(), two.tip());
+        assert_ne!(none.tip(), one.tip());
+    }
+
+    #[test]
+    fn a_prefix_is_the_log_as_it_was_at_an_earlier_number() {
+        let two = rotated(10, 2);
+
+        assert_eq!(two.prefix(0), Some(rotated(10, 0)));
+        assert_eq!(two.prefix(1), Some(rotated(10, 1)));
+        assert_eq!(two.prefix(2), Some(two.clone()));
+        assert_eq!(two.prefix(3), None);
+        assert_eq!(two.prefix(u32::MAX), None);
+    }
+
+    #[test]
+    fn the_records_after_a_number_are_the_ones_that_a_shorter_log_misses() {
+        let two = rotated(10, 2);
+
+        assert_eq!(two.after(0), two.rotations());
+        assert_eq!(two.after(1), &two.rotations()[1..]);
+        assert_eq!(two.after(2), []);
+        assert_eq!(two.after(3), []);
+    }
+
+    #[test]
+    fn a_log_is_extended_only_with_records_that_follow_it() {
+        let (none, one, two) = (rotated(10, 0), rotated(10, 1), rotated(10, 2));
+        let fork = one.rotate_to(&plain(12), &plain(40).public()).unwrap();
+
+        assert_eq!(none.extended(two.rotations().to_vec()).unwrap(), two);
+        assert_eq!(one.extended(two.after(1).to_vec()).unwrap(), two);
+        assert_eq!(one.extended(Vec::new()).unwrap(), one);
+        assert_eq!(one.extended(fork.after(1).to_vec()).unwrap(), fork);
+        assert!(matches!(
+            none.extended(two.after(1).to_vec()),
+            Err(Error::RotationOutOfOrder { .. })
+        ));
+        assert!(matches!(
+            fork.extended(rotated(10, 3).after(2).to_vec()),
+            Err(Error::RotationNotLinked { .. })
+        ));
+        assert!(matches!(
+            one.extended(rotated(20, 2).after(1).to_vec()),
+            Err(Error::RotationPersonMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn a_log_is_not_extended_past_16_rotations() {
+        let full = rotated(10, 16);
+        let fifteen = full.prefix(15).unwrap();
+        let more = fifteen.rotate_to(&plain(26), &plain(60).public()).unwrap();
+        let past = more.rotate_to(&plain(60), &plain(61).public()).unwrap();
+
+        assert_eq!(fifteen.extended(full.after(15).to_vec()).unwrap(), full);
+        assert!(matches!(
+            fifteen.extended(past.after(15).to_vec()),
+            Err(Error::InvalidKeyLog(LOG_TOO_LONG))
+        ));
     }
 
     #[test]

@@ -12,15 +12,17 @@ use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
     access::Access,
+    bundle::RotationBundle,
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
     device_cert::{DeviceName, DeviceRole},
     device_proof::DeviceProof,
     error::{Error, Result, report},
     event::{ConnectionFailure, Direction, Events, NetEvent},
-    hello::{ALPN, Hello, Refusal, answer, greet, rejected_by_peer},
+    hello::{ALPN, Hello, NOT_FINISHED, Refusal, answer, greet, rejected_by_peer},
     id::NodeId,
     invite::Invite,
+    own::{Files, Own},
     pair::{
         self, Admit, Hosting, Issuer, LIFETIME, PairCode, PairFailure, Pairing, join,
         serve as serve_pairing,
@@ -46,7 +48,7 @@ pub struct Node {
     backlog: Mutex<Option<broadcast::Receiver<NetEvent>>>,
     accepting: JoinHandle<()>,
     announcing: Option<JoinHandle<()>>,
-    proof: Option<DeviceProof>,
+    own: Arc<Own>,
     hello: Arc<Hello>,
     pairing: Arc<Pairing>,
     registry: Arc<Registry>,
@@ -60,7 +62,11 @@ impl Node {
     /// A proof in the configuration is verified first. The node does not start with a proof
     /// that is not valid or that was issued for another node. A revocation list is verified
     /// with the key log of the proof. The node does not start with a list that is not valid,
-    /// with a list and no proof, or with a list that names the node.
+    /// with a list and no proof, or with a list that names the node. A rotation bundle is kept
+    /// only if its key log is the key log of the proof.
+    ///
+    /// A node with a proof watches the files of the configuration. It takes a newer proof, a
+    /// newer rotation bundle and a newer revocation list that appear there.
     pub async fn bind(config: NodeConfig) -> Result<Self> {
         let own = config.identity.id();
         if let Some(proof) = &config.proof {
@@ -74,7 +80,13 @@ impl Node {
             }
         }
         let registry = Arc::new(Registry::new(config.revocation));
-        let hello = Arc::new(Hello::new(config.proof.as_ref(), registry.clone()));
+        let files = Files {
+            proof: config.proof_file,
+            bundle: config.bundle_file,
+            revoked: config.revocation_file,
+        };
+        let own = Arc::new(Own::new(own, config.proof, config.bundle, files));
+        let hello = Arc::new(Hello::new(own.clone(), registry.clone()));
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
@@ -94,11 +106,7 @@ impl Node {
         let pairing = Arc::new(Pairing::new(endpoint.clone()));
         let syncer = Arc::new(Syncer {
             registry: registry.clone(),
-            log: config
-                .proof
-                .as_ref()
-                .map(|proof| Arc::new(proof.log().clone())),
-            file: config.revocation_file,
+            own: own.clone(),
             endpoint: endpoint.clone(),
             directory: directory.clone(),
             pairing: pairing.clone(),
@@ -113,7 +121,7 @@ impl Node {
         );
 
         Ok(Self {
-            watching: tokio::spawn(syncer.clone().watch_file()),
+            watching: tokio::spawn(syncer.clone().watch_files()),
             syncer,
             accepting: tokio::spawn(accepting),
             announcing,
@@ -121,7 +129,7 @@ impl Node {
             directory,
             endpoint,
             events,
-            proof: config.proof,
+            own,
             hello,
             pairing,
             registry,
@@ -133,12 +141,21 @@ impl Node {
     /// A node with a proof talks only to the devices of its person. A node without a proof
     /// talks to every peer.
     pub fn access(&self) -> Access {
-        Access::of(self.proof.as_ref().map(|proof| proof.cert().person_id()))
+        Access::of(self.own.person())
     }
 
     /// The proof that this node is a device of a person, if the node has one.
-    pub fn proof(&self) -> Option<&DeviceProof> {
-        self.proof.as_ref()
+    ///
+    /// The proof changes when the node catches up with a rotation of the root key: it takes
+    /// a newer proof from a device of its person or from its proof file.
+    pub fn proof(&self) -> Option<DeviceProof> {
+        self.own.proof().map(|proof| (*proof).clone())
+    }
+
+    /// The rotation bundle that this node gives certificates from to the devices that
+    /// missed the last rotation, if it has one.
+    pub fn rotation_bundle(&self) -> Option<RotationBundle> {
+        self.own.bundle().map(|bundle| (*bundle).clone())
     }
 
     /// The revocation list that this node checks its peers against, if it has one.
@@ -177,10 +194,34 @@ impl Node {
 
     /// Connects to the node with the given key and exchanges the hello with it.
     ///
-    /// The node sends its proof, if it has one, and checks the proof that the peer sends.
+    /// The node names its person and the head of its key log, and shows its certificate
+    /// only to a peer with the same head. It checks the certificate that the peer shows.
     /// The connection is returned only after a good hello with a peer that the access
     /// policy of both nodes admits. The node also emits the events of the connection.
+    ///
+    /// If one of the two nodes missed a rotation of the root key, the hello gives that node
+    /// the new rotation records and its new certificate, and the connection closes. This
+    /// node then connects one more time. A peer whose key log conflicts with the key log of
+    /// this node gives [`Error::KeyLogConflict`]. If this node missed a rotation and the
+    /// peer has no new certificate for it, the error is [`Error::NotReissued`].
     pub async fn dial(&self, id: NodeId) -> Result<Connection> {
+        let mut outcome = self.attempt(id).await?;
+        if outcome.as_ref().is_err_and(Refusal::is_catch_up) {
+            outcome = self.attempt(id).await?;
+        }
+        outcome.map_err(|refusal| match refusal {
+            Refusal::Failed(reason) => Error::HelloFailed(reason),
+            Refusal::Rejected { reason, .. } => Error::PeerRejected(reason),
+            Refusal::RejectedByPeer => Error::RejectedByPeer,
+            Refusal::Conflict => Error::KeyLogConflict,
+            Refusal::NotReissued => Error::NotReissued,
+            Refusal::CaughtUp { .. } | Refusal::PeerCaughtUp { .. } => {
+                Error::HelloFailed(NOT_FINISHED)
+            }
+        })
+    }
+
+    async fn attempt(&self, id: NodeId) -> Result<std::result::Result<Connection, Refusal>> {
         let conn = self.connect(id).await?;
         let direction = Direction::Outgoing;
         let events = &self.events;
@@ -197,7 +238,7 @@ impl Node {
                     person: peer.person(),
                     direction,
                 });
-                tokio::spawn(self.syncer.clone().offer(conn.clone(), id));
+                tokio::spawn(self.syncer.clone().greeted(conn.clone(), id));
                 tokio::spawn(watch_close(
                     conn.clone(),
                     id,
@@ -205,7 +246,7 @@ impl Node {
                     self.syncer.clone(),
                     events.clone(),
                 ));
-                Ok(Connection::new(conn, peer))
+                Ok(Ok(Connection::new(conn, peer)))
             }
             Err(refusal) => {
                 let _ = events.send(refused(id, direction, &refusal));
@@ -213,11 +254,7 @@ impl Node {
                     peer: id,
                     direction,
                 });
-                Err(match refusal {
-                    Refusal::Failed(reason) => Error::HelloFailed(reason),
-                    Refusal::Rejected { reason, .. } => Error::PeerRejected(reason),
-                    Refusal::RejectedByPeer => Error::RejectedByPeer,
-                })
+                Ok(Err(refusal))
             }
         }
     }
@@ -225,7 +262,8 @@ impl Node {
     /// Finds out which of the given nodes are online.
     ///
     /// For each node, this node connects, does the hello, sends a ping and closes the
-    /// connection. A node is online only if both nodes admit each other in the hello, as in
+    /// connection. If the hello ends in a catch-up after a rotation of the root key, on
+    /// either side, this node connects one more time. A node is online only if both nodes admit each other in the hello, as in
     /// [`Node::dial`]. If the route of an online node is still a relay after the first ping,
     /// the probe waits up to 1 second for a direct route and then sends a second ping.
     ///
@@ -275,6 +313,11 @@ impl Node {
     }
 
     #[cfg(test)]
+    pub(crate) fn hello(&self) -> &Hello {
+        &self.hello
+    }
+
+    #[cfg(test)]
     pub(crate) fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
@@ -287,10 +330,10 @@ impl Node {
         issuer: Arc<Issuer>,
     ) -> Result<Hosting> {
         let own = self
-            .proof
-            .as_ref()
+            .own
+            .proof()
             .ok_or(Error::PairFailed(PairFailure::NoOwnProof))?;
-        self.pairing.host(lifetime, own, role, admit, issuer)
+        self.pairing.host(lifetime, &own, role, admit, issuer)
     }
 
     /// Joins the person of the node that made `invite`, and returns the proof of this node.
@@ -304,7 +347,7 @@ impl Node {
         name: DeviceName,
         on_code: impl FnOnce(PairCode),
     ) -> Result<DeviceProof> {
-        if self.proof.is_some() {
+        if self.own.person().is_some() {
             return Err(Error::PairFailed(PairFailure::HasProof));
         }
         join(&self.endpoint, invite, name, on_code).await
@@ -502,6 +545,18 @@ fn refused(peer: NodeId, direction: Direction, refusal: &Refusal) -> NetEvent {
             direction,
         },
         Refusal::RejectedByPeer => NetEvent::RejectedByPeer { peer, direction },
+        Refusal::Conflict => NetEvent::KeyLogConflict { peer, direction },
+        Refusal::CaughtUp { root_seq } => NetEvent::CaughtUp {
+            peer,
+            root_seq,
+            direction,
+        },
+        Refusal::PeerCaughtUp { root_seq } => NetEvent::PeerCaughtUp {
+            peer,
+            root_seq,
+            direction,
+        },
+        Refusal::NotReissued => NetEvent::NotReissued { peer, direction },
     }
 }
 
@@ -523,6 +578,9 @@ mod tests {
             proof,
             revocation: None,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         }
     }
 
@@ -544,7 +602,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(node.proof(), Some(&proof));
+        assert_eq!(node.proof(), Some(proof));
         assert_eq!(node.proof().unwrap().cert().node(), node.id());
     }
 

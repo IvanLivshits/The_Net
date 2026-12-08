@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     backup::RootSlot,
-    bundle::{self, RotationBundle},
+    bundle::RotationBundle,
     device_cert::{DeviceCert, DeviceName, DeviceRole},
     device_proof::{self, DeviceProof},
     error::{Error, Result},
@@ -399,23 +399,14 @@ impl RootStore {
         let log = self.load_log()?;
 
         let path = self.dir.join(BUNDLE);
-        let refused = |path: PathBuf, reason| Error::InvalidBundleFile { path, reason };
-        let bytes = match read_limited(&path, bundle::MAX_BYTES) {
-            Ok(bytes) => bytes,
-            Err(source) => {
-                return match source.kind() {
-                    io::ErrorKind::NotFound => Ok(None),
-                    io::ErrorKind::InvalidData => Err(refused(path, "the file is too large")),
-                    _ => Err(Error::ReadFile { path, source }),
-                };
-            }
-        };
-        let bundle = match RotationBundle::decode(&bytes) {
-            Ok(bundle) => bundle,
-            Err(reason) => return Err(refused(path, reason)),
+        let Some(bundle) = RotationBundle::load(&path)? else {
+            return Ok(None);
         };
         if *bundle.log() != log {
-            return Err(refused(path, "the bundle holds another key log"));
+            return Err(Error::InvalidBundleFile {
+                path,
+                reason: "the bundle holds another key log",
+            });
         }
         Ok(Some(bundle))
     }

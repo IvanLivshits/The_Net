@@ -78,6 +78,15 @@ pub enum Error {
     #[error("the peer rejected this node")]
     RejectedByPeer,
 
+    /// The key log of the peer and the key log of this node have different rotations with
+    /// the same number.
+    #[error("the key log of the peer conflicts with the key log of this node")]
+    KeyLogConflict,
+
+    /// This node missed a rotation of the root key, and the peer has no new certificate for it.
+    #[error("this device missed a rotation of the root key and was not re-issued")]
+    NotReissued,
+
     /// The peer went silent in the middle of an exchange.
     #[error("no answer from the peer within {0:?}")]
     PeerTimeout(Duration),

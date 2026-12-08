@@ -41,11 +41,11 @@ use crate::{
     },
     input::read_backups,
     output::{
-        NO_PROOF, THIS_DEVICE_IS_REVOKED, access_line, current_route_text, dial_event_line,
-        dial_hint, dial_refusal, ends_the_node, event_line, export_warning, file_exists,
-        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
-        issue_notice, passphrase_refusal, peer_line, person_line, ping_line, revoked_line,
-        root_refusal, save_refusal, show_text, status_text,
+        NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, current_route_text,
+        dial_event_line, dial_hint, dial_refusal, ends_the_node, event_line, export_warning,
+        file_exists, identity_exists, import_notice, import_prompt, init_notice, input_refusal,
+        install_notice, issue_notice, not_replaced, passphrase_refusal, peer_line, person_line,
+        ping_line, revoked_line, root_refusal, save_refusal, show_text, status_text,
     },
     pair::{
         Console, NEW_FALLBACK, Own, ROOT_FALLBACK, confirmed, deadline, host, host_name, issuer,
@@ -57,8 +57,8 @@ use crate::{
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{
-        catch_up, drop_outdated_list, installed, node_config, own_copy, proof_path, read_text,
-        refresh_own, refuse_proof, revocation, revoked_path, seed_list,
+        catch_up, drop_bundle, drop_outdated_list, installed, node_config, own_copy, proof_path,
+        read_text, refresh_own, refuse_proof, revocation, revoked_path, seed_bundle, seed_list,
     },
     qr::Matrix,
     reset::{
@@ -324,6 +324,7 @@ fn rotate(dir: &Path, key_file: &Path, issued_at: u64, yes: bool) -> Result<()> 
         if let Some(list) = seed_list(&store, key_file, own)? {
             eprintln!("{}", seeded_notice(&list));
         }
+        seed_bundle(&store, key_file, own).map_err(refuse)?;
     }
     eprintln!("{}", own_text(own_proof, &path));
     if let Some(bundle) = store.rotation_bundle().map_err(refuse)? {
@@ -469,7 +470,17 @@ fn install(
             Ok((proof, Some(list_removed)))
         }
         Err(error @ Error::WriteFile { .. }) => Err(error.into()),
-        Err(_) => bail!(file_exists(path)),
+        Err(_) => {
+            let same_owner = installed(path, Some(own))
+                .ok()
+                .flatten()
+                .is_some_and(|held| {
+                    proof.cert().node() == own
+                        && proof.cert().person_id() == held.cert().person_id()
+                });
+            let reason = if same_owner { NOT_NEWER } else { OTHER_OWNER };
+            bail!(not_replaced(path, reason))
+        }
     }
 }
 
@@ -595,6 +606,7 @@ fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
     .map_err(|refusal| anyhow!(refusal))?;
 
     let reset = Identity::reset(key_file, &proof_file, &list_file).map_err(refuse)?;
+    drop_bundle(key_file);
     println!("{}", report(&reset));
     eprintln!("{}", forgot(owner));
     if dir.try_exists()? {
@@ -867,7 +879,7 @@ fn own_files(root_dir: &Path, key_file: &Path, own: NodeId) {
 async fn listen(node: &Node) -> Result<()> {
     println!("node key : {}", node.id());
     if let Some(proof) = node.proof() {
-        println!("{}", person_line(proof));
+        println!("{}", person_line(&proof));
     }
     println!("{}", access_line(node.access()));
     println!("\n waiting for connections. on the other machine run:");

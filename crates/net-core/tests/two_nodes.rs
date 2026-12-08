@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use net_core::{
-    DeviceRole, Direction, Discovery, Error, Events, Identity, Invite, LocalDirectory, NetEvent,
-    Node, NodeConfig, Passphrase, RootStore, Route,
+    DeviceProof, DeviceRole, Direction, Discovery, Error, Events, Identity, Invite, LocalDirectory,
+    NetEvent, Node, NodeConfig, Passphrase, RootStore, RotationBundle, Route,
 };
 
 async fn node(directory: &LocalDirectory) -> Node {
@@ -13,6 +13,9 @@ async fn node(directory: &LocalDirectory) -> Node {
         proof: None,
         revocation: None,
         revocation_file: None,
+        proof_file: None,
+        bundle: None,
+        bundle_file: None,
     };
     Node::bind(config).await.unwrap()
 }
@@ -43,6 +46,9 @@ async fn a_node_has_the_id_of_its_identity() {
         proof: None,
         revocation: None,
         revocation_file: None,
+        proof_file: None,
+        bundle: None,
+        bundle_file: None,
     })
     .await
     .unwrap();
@@ -197,6 +203,9 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
         proof: Some(own),
         revocation: None,
         revocation_file: None,
+        proof_file: None,
+        bundle: None,
+        bundle_file: None,
     })
     .await
     .unwrap();
@@ -208,6 +217,9 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
             proof: None,
             revocation: None,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         })
         .await
         .unwrap();
@@ -304,6 +316,9 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             proof: Some(own),
             revocation: None,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         })
         .await
         .unwrap();
@@ -317,6 +332,9 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             proof: None,
             revocation: None,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         })
         .await
         .unwrap();
@@ -415,6 +433,9 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
         proof: Some(own),
         revocation: None,
         revocation_file: None,
+        proof_file: None,
+        bundle: None,
+        bundle_file: None,
     })
     .await
     .unwrap();
@@ -471,7 +492,7 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
 }
 
 #[tokio::test]
-async fn after_a_rotation_the_root_machine_accepts_a_new_proof_and_rejects_the_old_one() {
+async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_machine() {
     let dir = std::env::temp_dir().join(format!("the-net-rotate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -520,51 +541,63 @@ async fn after_a_rotation_the_root_machine_accepts_a_new_proof_and_rejects_the_o
         proof: bundle.proof_for(own),
         revocation: Some(list),
         revocation_file: None,
+        proof_file: None,
+        bundle: Some(bundle.clone()),
+        bundle_file: None,
     })
     .await
     .unwrap();
     let mut events = root.events();
-    let with = async |proof| {
-        Node::bind(NodeConfig {
-            identity: Identity::load_or_create(&key).unwrap(),
-            discovery: Discovery::Local(directory.clone()),
-            port: None,
-            proof: Some(proof),
-            revocation: None,
-            revocation_file: None,
-        })
-        .await
-        .unwrap()
-    };
+    let proof_file = dir.join("laptop.proof");
+    old.save(&proof_file).unwrap();
+    let behind = Node::bind(NodeConfig {
+        identity: Identity::load_or_create(&key).unwrap(),
+        discovery: Discovery::Local(directory.clone()),
+        port: None,
+        proof: Some(old),
+        revocation: None,
+        revocation_file: None,
+        proof_file: Some(proof_file.clone()),
+        bundle: None,
+        bundle_file: Some(dir.join("laptop.bundle")),
+    })
+    .await
+    .unwrap();
 
-    let updated = with(bundle.proof_for(device).unwrap()).await;
-    let mut conn = updated.dial(root.id()).await.unwrap();
+    let mut conn = behind.dial(root.id()).await.unwrap();
     conn.ping().await.unwrap();
-    assert_eq!(conn.peer().proof(), root.proof());
-    drop(conn);
-    updated.close().await;
 
-    let behind = with(old).await;
-    let error = behind.dial(root.id()).await.unwrap_err();
-    assert!(matches!(error, Error::RejectedByPeer), "{error}");
-    let rejected = async {
+    assert_eq!(conn.peer().proof(), root.proof().as_ref());
+    assert_eq!(behind.proof(), bundle.proof_for(device));
+    assert_eq!(DeviceProof::load(&proof_file).unwrap().log().root_seq(), 1);
+    let caught_up = async {
         loop {
             match events.next().await {
-                Some(NetEvent::PeerRejected { peer, reason, .. }) => return (peer, reason),
+                Some(NetEvent::PeerCaughtUp { peer, root_seq, .. }) => return (peer, root_seq),
                 Some(_) => continue,
                 None => panic!("the node closed"),
             }
         }
     };
-    let (peer, reason) = tokio::time::timeout(Duration::from_secs(5), rejected)
+    let seen = tokio::time::timeout(Duration::from_secs(5), caught_up)
         .await
-        .expect("no rejection within 5 s");
+        .expect("no catch-up within 5 s");
+    assert_eq!(seen, (device, 1));
+    let stored = async {
+        while RotationBundle::load(&dir.join("laptop.bundle"))
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(&bundle)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), stored)
+        .await
+        .expect("the bundle was not stored within 5 s");
+    assert_eq!(behind.rotation_bundle(), Some(bundle));
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(peer, device);
-    assert_eq!(
-        reason,
-        "the certificate of the peer is of a root key that the person rotated away from"
-    );
 
     behind.close().await;
     root.close().await;
