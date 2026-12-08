@@ -7,6 +7,7 @@ use crate::{
     phrase::RecoveryPhrase,
     root::{RootKey, RootPublicKey},
     rotation::KeyLog,
+    shamir::{self, DISAGREE, NO_SHARES, PHRASE_X, Share},
 };
 
 const SEED: usize = 32;
@@ -64,7 +65,6 @@ impl Recipe {
         RootKey::hybrid_from_seeds(&ed25519, &ml_dsa)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     fn share(&self, seed: &[u8; SEED], set: u32) -> Zeroizing<[u8; 32]> {
         let mut bytes = Zeroizing::new([0u8; SEED + 4]);
         bytes[..SEED].copy_from_slice(seed);
@@ -81,6 +81,102 @@ impl Recipe {
         let seed = self.seed(phrase, &self.salt(current, seq))?;
         self.key(&seed)
     }
+}
+
+impl Recipe {
+    fn phrase_share(
+        &self,
+        phrase: &RecoveryPhrase,
+        current: &RootPublicKey,
+        seq: u32,
+        set: u32,
+    ) -> Result<Zeroizing<[u8; 32]>> {
+        let seed = self.seed(phrase, &self.salt(current, seq))?;
+        Ok(self.share(&seed, set))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create(
+        &self,
+        phrase: &RecoveryPhrase,
+        current: &RootPublicKey,
+        seq: u32,
+        threshold: u8,
+        xs: &[u8],
+        set: u32,
+        mut random: impl FnMut(&mut [u8; SEED]) -> Result<()>,
+    ) -> Result<(RootKey, Vec<Share>)> {
+        shamir::check_split(threshold, xs, &[PHRASE_X])?;
+        let mut seed = Zeroizing::new([0u8; SEED]);
+        random(&mut seed)?;
+        let key = self.key(&seed)?;
+        let given = self.phrase_share(phrase, current, seq, set)?;
+        let shares = shamir::split_with(&seed, threshold, xs, &[(PHRASE_X, &given)], set, random)?;
+        Ok((key, shares))
+    }
+
+    fn recover(
+        &self,
+        phrase: Option<&RecoveryPhrase>,
+        shares: &[Share],
+        log: &KeyLog,
+    ) -> Result<RootKey> {
+        let seed = match phrase {
+            Some(phrase) => {
+                let first = shares.first().ok_or(Error::SharesDoNotCombine(NO_SHARES))?;
+                let seq = log.root_seq().saturating_add(1);
+                let y = self.phrase_share(phrase, log.current(), seq, first.set())?;
+                let own = Share::new(first.set(), first.threshold(), PHRASE_X, y)?;
+                let all: Vec<&Share> = std::iter::once(&own).chain(shares).collect();
+                shamir::combine(&all)?
+            }
+            None => shamir::combine(shares)?,
+        };
+        let key = self.key(&seed)?;
+        if !log.commits_to(&key.public()) {
+            return Err(Error::RecoveryMismatch);
+        }
+        Ok(key)
+    }
+}
+
+fn recovered(
+    recipes: &[Recipe],
+    phrase: Option<&RecoveryPhrase>,
+    shares: &[Share],
+    log: &KeyLog,
+) -> Result<RootKey> {
+    let mut last = Error::RecoveryMismatch;
+    for recipe in recipes {
+        match recipe.recover(phrase, shares, log) {
+            Err(error @ (Error::RecoveryMismatch | Error::SharesDoNotCombine(DISAGREE))) => {
+                last = error;
+            }
+            outcome => return outcome,
+        }
+    }
+    Err(last)
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn create(
+    phrase: &RecoveryPhrase,
+    current: &RootPublicKey,
+    seq: u32,
+    threshold: u8,
+    xs: &[u8],
+    set: u32,
+) -> Result<(RootKey, Vec<Share>)> {
+    V1.create(phrase, current, seq, threshold, xs, set, shamir::os_random)
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) fn recover(
+    phrase: Option<&RecoveryPhrase>,
+    shares: &[Share],
+    log: &KeyLog,
+) -> Result<RootKey> {
+    recovered(&VERSIONS, phrase, shares, log)
 }
 
 fn committed(recipes: &[Recipe], phrase: &RecoveryPhrase, log: &KeyLog) -> Result<bool> {
@@ -122,14 +218,18 @@ mod tests {
     use argon2::Version;
     use sha2::{Digest, Sha256};
 
-    use super::{ARGON2_VERSION, Recipe, V1, VERSIONS, committed};
+    use super::{ARGON2_VERSION, Recipe, V1, VERSIONS, committed, create, recover, recovered};
     use crate::{
         domain::frame,
-        error::Error,
+        error::{Error, Result},
         person::InceptionRecord,
         phrase::RecoveryPhrase,
         root::{RootKey, RootPublicKey},
         rotation::KeyLog,
+        shamir::{
+            BELOW_THRESHOLD, DISAGREE, DUPLICATE_X, LOW_THRESHOLD, MIXED_SETS, NO_SHARES, PHRASE_X,
+            RESERVED_X, Share, ZERO_X,
+        },
     };
 
     const PHRASE: &str = "abacus drop-down zoom yo-yo felt-tip t-shirt abdomen";
@@ -419,6 +519,408 @@ mod tests {
         assert!(!shown.contains("abacus"), "{shown}");
     }
 
+    const QUORUM_PHRASE_SHARE: &str =
+        "8c45f8512253a770b4110a008f95fac5b90d3547d1967cdc73ae814686dd542b";
+    const QUORUM_SHARE_1: &str = "13316ea0e0d634656d330bceabb5ca15c25beaf8bab2231131b8860c9cdf8618";
+    const QUORUM_SHARE_2: &str = "e6a11a9e1778a20302bdc85a99a65dfb6f45391e9380bcdb8a80f9f5c742f5d1";
+    const QUORUM_ED25519_PUBLIC: &str =
+        "4860fb45d12f7a2e3ac96358f70d54bbe13d58dfb132ea079e7047ce6cc0248b";
+
+    fn seeded(calls: &mut usize) -> impl FnMut(&mut [u8; 32]) -> Result<()> + '_ {
+        move |bytes| {
+            for (place, byte) in bytes.iter_mut().enumerate() {
+                *byte = (0x40 + place + 0x20 * *calls) as u8;
+            }
+            *calls += 1;
+            Ok(())
+        }
+    }
+
+    fn quorum(threshold: u8, xs: &[u8], seq: u32, set: u32) -> (RootKey, Vec<Share>) {
+        SMALL
+            .create(
+                &phrase(),
+                &current(),
+                seq,
+                threshold,
+                xs,
+                set,
+                seeded(&mut 0),
+            )
+            .unwrap()
+    }
+
+    fn copy(of: &Share) -> Share {
+        relabelled(of, of.set(), of.threshold())
+    }
+
+    fn relabelled(of: &Share, set: u32, threshold: u8) -> Share {
+        Share::new(set, threshold, of.x(), zeroize::Zeroizing::new(*of.y())).unwrap()
+    }
+
+    fn picked(shares: &[Share], places: &[usize]) -> Vec<Share> {
+        places.iter().map(|place| copy(&shares[*place])).collect()
+    }
+
+    fn subsets(of: usize, size: usize) -> Vec<Vec<usize>> {
+        (0u32..1 << of)
+            .filter(|mask| mask.count_ones() as usize == size)
+            .map(|mask| (0..of).filter(|place| mask >> place & 1 == 1).collect())
+            .collect()
+    }
+
+    fn mismatch(outcome: Result<RootKey>) {
+        let error = outcome.unwrap_err();
+        assert!(matches!(error, Error::RecoveryMismatch), "{error}");
+    }
+
+    fn refused(outcome: Result<RootKey>, expected: &str) {
+        let error = outcome.unwrap_err();
+        assert!(
+            matches!(error, Error::SharesDoNotCombine(reason) if reason == expected),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_quorum_with_a_fixed_seed_gives_the_golden_shares_and_key() {
+        let mut calls = 0;
+
+        let (key, shares) = SMALL
+            .create(&phrase(), &current(), 1, 2, &[1, 2], 1, seeded(&mut calls))
+            .unwrap();
+
+        assert_eq!(calls, 1);
+        let seed: [u8; 32] = std::array::from_fn(|place| 0x40 + place as u8);
+        assert_eq!(key.public(), SMALL.key(&seed).unwrap().public());
+        assert_eq!(ed25519_public(&key), QUORUM_ED25519_PUBLIC);
+        let of_phrase = SMALL.phrase_share(&phrase(), &current(), 1, 1).unwrap();
+        assert_eq!(hex(of_phrase.as_slice()), QUORUM_PHRASE_SHARE);
+        assert_eq!(QUORUM_PHRASE_SHARE, SHARE_1);
+        assert_eq!(shares.len(), 2);
+        for (share, x) in shares.iter().zip([1, 2]) {
+            assert_eq!((share.set(), share.threshold(), share.x()), (1, 2, x));
+        }
+        assert_eq!(hex(shares[0].y()), QUORUM_SHARE_1);
+        assert_eq!(hex(shares[1].y()), QUORUM_SHARE_2);
+    }
+
+    #[test]
+    fn the_phrase_and_one_device_or_two_devices_restore_the_key_and_one_device_does_not() {
+        let (key, shares) = quorum(2, &[1, 2], 1, 1);
+        let log = log_with(&key.public());
+
+        for place in [0, 1] {
+            let one = picked(&shares, &[place]);
+            assert_eq!(
+                SMALL.recover(Some(&phrase()), &one, &log).unwrap().public(),
+                key.public()
+            );
+            refused(SMALL.recover(None, &one, &log), BELOW_THRESHOLD);
+        }
+        assert_eq!(
+            SMALL.recover(None, &shares, &log).unwrap().public(),
+            key.public()
+        );
+        assert_eq!(
+            SMALL
+                .recover(Some(&phrase()), &shares, &log)
+                .unwrap()
+                .public(),
+            key.public()
+        );
+        refused(SMALL.recover(None, &[], &log), NO_SHARES);
+        refused(SMALL.recover(Some(&phrase()), &[], &log), NO_SHARES);
+    }
+
+    #[test]
+    fn with_the_threshold_3_the_phrase_and_any_2_devices_or_any_3_devices_restore_the_key() {
+        let (key, shares) = quorum(3, &[1, 2, 3, 4], 1, 1);
+        let log = log_with(&key.public());
+
+        for pair in subsets(4, 2) {
+            let two = picked(&shares, &pair);
+            assert_eq!(
+                SMALL.recover(Some(&phrase()), &two, &log).unwrap().public(),
+                key.public(),
+                "{pair:?}"
+            );
+            refused(SMALL.recover(None, &two, &log), BELOW_THRESHOLD);
+        }
+        for three in subsets(4, 3) {
+            let chosen = picked(&shares, &three);
+            assert_eq!(
+                SMALL.recover(None, &chosen, &log).unwrap().public(),
+                key.public(),
+                "{three:?}"
+            );
+        }
+        for place in 0..4 {
+            let one = picked(&shares, &[place]);
+            refused(SMALL.recover(Some(&phrase()), &one, &log), BELOW_THRESHOLD);
+        }
+        assert_eq!(
+            SMALL
+                .recover(Some(&phrase()), &shares, &log)
+                .unwrap()
+                .public(),
+            key.public()
+        );
+    }
+
+    #[test]
+    fn a_wrong_phrase_gives_an_error_and_never_a_key() {
+        let (key, shares) = quorum(2, &[1, 2], 1, 1);
+        let log = log_with(&key.public());
+        let other = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+
+        mismatch(SMALL.recover(Some(&other), &picked(&shares, &[0]), &log));
+        mismatch(SMALL.recover(Some(&other), &picked(&shares, &[1]), &log));
+        refused(
+            SMALL.recover(Some(&other), &picked(&shares, &[1, 0]), &log),
+            DISAGREE,
+        );
+        let (_, three) = quorum(3, &[1, 2, 3], 1, 1);
+        refused(SMALL.recover(Some(&other), &three, &log), DISAGREE);
+        assert_eq!(
+            SMALL
+                .recover(Some(&other), &picked(&shares, &[0]), &log)
+                .unwrap_err()
+                .to_string(),
+            "the shares and the phrase do not give the next root key of this person"
+        );
+    }
+
+    #[test]
+    fn shares_with_a_changed_threshold_give_an_error() {
+        let (key, shares) = quorum(3, &[1, 2, 3], 1, 1);
+        let log = log_with(&key.public());
+        let lower: Vec<Share> = shares.iter().map(|share| relabelled(share, 1, 2)).collect();
+        let higher: Vec<Share> = shares.iter().map(|share| relabelled(share, 1, 4)).collect();
+
+        mismatch(SMALL.recover(None, &picked(&lower, &[0, 1]), &log));
+        mismatch(SMALL.recover(Some(&phrase()), &picked(&lower, &[0]), &log));
+        refused(SMALL.recover(None, &higher, &log), BELOW_THRESHOLD);
+        assert_eq!(
+            SMALL.recover(None, &shares, &log).unwrap().public(),
+            key.public()
+        );
+    }
+
+    #[test]
+    fn a_share_of_another_set_gives_an_error() {
+        let (key, first) = quorum(2, &[1, 2], 1, 1);
+        let (same_key, second) = quorum(2, &[1, 2], 1, 2);
+        let log = log_with(&key.public());
+        assert_eq!(key.public(), same_key.public());
+        assert_ne!(first[0].y(), second[0].y());
+
+        refused(
+            SMALL.recover(None, &[copy(&first[0]), copy(&second[1])], &log),
+            MIXED_SETS,
+        );
+        let forged = [copy(&first[0]), relabelled(&second[1], 1, 2)];
+        mismatch(SMALL.recover(None, &forged, &log));
+        mismatch(SMALL.recover(Some(&phrase()), &forged[1..], &log));
+        assert_eq!(
+            SMALL
+                .recover(Some(&phrase()), &picked(&second, &[1]), &log)
+                .unwrap()
+                .public(),
+            key.public()
+        );
+    }
+
+    #[test]
+    fn shares_made_for_another_rotation_give_an_error() {
+        let (key, shares) = quorum(2, &[1, 2], 2, 1);
+        let log = log_with(&key.public());
+        let (other_key, _) = SMALL
+            .create(&phrase(), &current(), 1, 2, &[1, 2], 1, seeded(&mut 3))
+            .unwrap();
+        let other_log = log_with(&other_key.public());
+
+        mismatch(SMALL.recover(Some(&phrase()), &picked(&shares, &[0]), &log));
+        mismatch(SMALL.recover(Some(&phrase()), &picked(&shares, &[0]), &other_log));
+        mismatch(SMALL.recover(None, &shares, &other_log));
+        let moved = log_with(&key.public())
+            .rotate_to(&key, &other_key.public())
+            .unwrap();
+        mismatch(SMALL.recover(None, &shares, &moved));
+    }
+
+    #[test]
+    fn the_share_of_the_phrase_is_never_among_the_returned_shares() {
+        for (threshold, xs) in [
+            (2u8, vec![1u8, 2]),
+            (3, vec![1, 2, 3, 4]),
+            (5, vec![9, 8, 7, 6]),
+        ] {
+            let (_, shares) = quorum(threshold, &xs, 1, 7);
+            let of_phrase = SMALL.phrase_share(&phrase(), &current(), 1, 7).unwrap();
+
+            let positions: Vec<u8> = shares.iter().map(Share::x).collect();
+            assert_eq!(positions, xs);
+            for share in &shares {
+                assert_ne!(share.x(), PHRASE_X);
+                assert_ne!(share.y(), &*of_phrase);
+                assert_eq!((share.set(), share.threshold()), (7, threshold));
+            }
+        }
+    }
+
+    #[test]
+    fn a_device_share_at_the_position_of_the_phrase_is_refused() {
+        let (key, shares) = quorum(2, &[1, 2], 1, 1);
+        let log = log_with(&key.public());
+        let at_phrase =
+            Share::new(1, 2, PHRASE_X, zeroize::Zeroizing::new(*shares[0].y())).unwrap();
+
+        refused(
+            SMALL.recover(Some(&phrase()), &[at_phrase], &log),
+            DUPLICATE_X,
+        );
+    }
+
+    #[test]
+    fn bad_parameters_are_refused_before_the_seed_and_before_argon2id() {
+        let broken = Recipe {
+            memory_kib: 1,
+            ..SMALL
+        };
+        let many: Vec<u8> = (1..=254).collect();
+        for (threshold, xs, expected) in [
+            (1u8, &[1u8, 2][..], LOW_THRESHOLD),
+            (0, &[1, 2], LOW_THRESHOLD),
+            (2, &[0, 1], ZERO_X),
+            (2, &[1, PHRASE_X], RESERVED_X),
+            (2, &[1, 1], DUPLICATE_X),
+            (3, &[1], BELOW_THRESHOLD),
+            (2, &[], BELOW_THRESHOLD),
+            (2, &many, crate::shamir::TOO_MANY_SHARES),
+        ] {
+            let mut calls = 0;
+
+            let error = broken
+                .create(
+                    &phrase(),
+                    &current(),
+                    1,
+                    threshold,
+                    xs,
+                    1,
+                    seeded(&mut calls),
+                )
+                .unwrap_err();
+
+            assert!(
+                matches!(error, Error::InvalidSplit(reason) if reason == expected),
+                "{error}"
+            );
+            assert_eq!(calls, 0);
+        }
+
+        let mut calls = 0;
+        let error = broken
+            .create(&phrase(), &current(), 1, 2, &[1, 2], 1, seeded(&mut calls))
+            .unwrap_err();
+        assert!(matches!(error, Error::RecoveryDerivation), "{error}");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_source_that_fails_gives_its_error_and_no_quorum() {
+        let error = SMALL
+            .create(&phrase(), &current(), 1, 2, &[1, 2], 1, |_| {
+                Err(Error::EchoMismatch)
+            })
+            .unwrap_err();
+
+        assert!(matches!(error, Error::EchoMismatch), "{error}");
+    }
+
+    #[test]
+    fn the_source_gives_the_seed_first_and_then_the_free_points_of_the_split() {
+        let mut calls = 0;
+
+        let (key, shares) = SMALL
+            .create(
+                &phrase(),
+                &current(),
+                1,
+                4,
+                &[1, 2, 3, 4],
+                1,
+                seeded(&mut calls),
+            )
+            .unwrap();
+
+        assert_eq!(calls, 3);
+        let seed: [u8; 32] = std::array::from_fn(|place| 0x40 + place as u8);
+        assert_eq!(key.public(), SMALL.key(&seed).unwrap().public());
+        assert_eq!(shares[0].y()[0], 0x60);
+        assert_eq!(shares[1].y()[0], 0x80);
+        let log = log_with(&key.public());
+        assert_eq!(
+            SMALL.recover(None, &shares, &log).unwrap().public(),
+            key.public()
+        );
+    }
+
+    #[test]
+    fn recovery_tries_each_version_and_gives_the_last_error() {
+        let newer = Recipe { passes: 3, ..SMALL };
+        let (key, shares) = newer
+            .create(&phrase(), &current(), 1, 2, &[1, 2], 1, seeded(&mut 0))
+            .unwrap();
+        let log = log_with(&key.public());
+        let one = picked(&shares, &[0]);
+
+        mismatch(recovered(&[SMALL], Some(&phrase()), &one, &log));
+        mismatch(recovered(&[], Some(&phrase()), &one, &log));
+        for versions in [[SMALL, newer], [newer, SMALL]] {
+            assert_eq!(
+                recovered(&versions, Some(&phrase()), &one, &log)
+                    .unwrap()
+                    .public(),
+                key.public()
+            );
+        }
+        refused(
+            recovered(&[SMALL, newer], None, &one, &log),
+            BELOW_THRESHOLD,
+        );
+        let (_, three) = quorum(3, &[1, 2, 3], 1, 1);
+        let other = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+        refused(
+            recovered(&[SMALL, newer], Some(&other), &three, &log),
+            DISAGREE,
+        );
+    }
+
+    #[test]
+    fn an_error_of_a_recovery_and_a_share_show_no_secret() {
+        let (key, shares) = quorum(2, &[1, 2], 1, 1);
+        let other = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+        let error = SMALL
+            .recover(
+                Some(&other),
+                &picked(&shares, &[0]),
+                &log_with(&key.public()),
+            )
+            .unwrap_err();
+
+        for shown in [
+            error.to_string(),
+            format!("{error:?}"),
+            format!("{shares:?}"),
+        ] {
+            assert!(!shown.contains(&hex(shares[0].y())), "{shown}");
+            assert!(!shown.contains("abacus"), "{shown}");
+            assert!(!shown.contains("zoom"), "{shown}");
+        }
+    }
+
     #[test]
     #[ignore = "one real Argon2id run takes 512 MiB and about 2 seconds for each call: \
                 cargo test -p net-core --release -- --ignored version_1"]
@@ -432,5 +934,17 @@ mod tests {
         assert!(phrase().check(&log_with(&key.public())).unwrap());
         let other = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
         assert!(!other.check(&log_with(&key.public())).unwrap());
+        let (quorum_key, shares) = create(&phrase(), &current(), 1, 2, &[1, 2], 1).unwrap();
+        let log = log_with(&quorum_key.public());
+        assert_eq!(
+            recover(Some(&phrase()), &picked(&shares, &[1]), &log)
+                .unwrap()
+                .public(),
+            quorum_key.public()
+        );
+        assert_eq!(
+            recover(None, &shares, &log).unwrap().public(),
+            quorum_key.public()
+        );
     }
 }
