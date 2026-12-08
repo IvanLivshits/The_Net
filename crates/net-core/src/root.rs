@@ -99,9 +99,13 @@ impl RootKey {
         Self(Secret::Ed25519(SigningKey::from_bytes(&seed)))
     }
 
+    pub(crate) fn hybrid_from_seeds(ed25519: &[u8; SEED], ml_dsa: &[u8; SEED]) -> Result<Self> {
+        hybrid(ed25519, ml_dsa)
+    }
+
     #[cfg(test)]
     pub(crate) fn from_seeds(ed25519: [u8; 32], ml_dsa: [u8; 32]) -> Self {
-        hybrid(&ed25519, &ml_dsa).unwrap()
+        Self::hybrid_from_seeds(&ed25519, &ml_dsa).unwrap()
     }
 
     pub(crate) fn to_secret_bytes(&self) -> Zeroizing<Vec<u8>> {

@@ -246,6 +246,10 @@ pub enum Error {
         position: usize,
     },
 
+    /// A key could not be derived from a recovery phrase.
+    #[error("the key could not be derived from the recovery phrase")]
+    RecoveryDerivation,
+
     /// The text is not a backup of a root key.
     #[error("the text is not a backup of a root key")]
     InvalidBackup,
