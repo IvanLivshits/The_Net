@@ -71,7 +71,9 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 
 - The seed of the next key is 32 random bytes. The two key seeds come from it as in step 3 of the derivation.
 - The seed is split with Shamir's scheme. Any shares at the threshold or above restore the seed. Fewer shares tell nothing about it.
-- The phrase gives one share. Its value comes from the phrase through the derivation above and the number of the set of shares. No device stores it.
+- The phrase gives one share. No device stores it.
+- The share of the phrase is SHA-256 over `frame("thenet/recovery-share/v1", bytes)`. The bytes are the seed, then the number of the set of shares as a u32 in big-endian. The seed is the Argon2id output of steps 1 and 2 of the derivation above. So one Argon2id run serves both modes.
+- The share of the phrase never equals a key seed of phrase mode, because those use other tags. So a share that leaks never reveals a key of phrase mode, also when an identity changes its mode.
 - The other shares are on the own devices of the person, one on each. Shares at other people come with grants (part 5), and not before.
 - A share on a device is stored encrypted. The tasks 1.4.6 and 1.4.7 decide the key and the format.
 - The smallest quorum is two devices and the phrase: 3 shares with the threshold 2. The software offers quorum mode from 3 shares. With one or two devices, phrase mode is the default.
@@ -85,7 +87,9 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 ### What the person sees
 
 - One phrase of 7 words, shown once. The person writes it down or keeps it in a password manager of their own.
-- The software asks for the phrase at a rotation and at a recovery, and at no other time.
+- The software asks for the phrase at a rotation and at a recovery.
+- The person can check the phrase at any time. The software derives the key and compares it with the commitment in the key log. The check runs offline and says only "matches" or "does not match". Task 1.4.8 reminds the person to check the phrase from time to time.
+- In quorum mode the check compares the share of the phrase with the current set of shares. The tasks 1.4.6 and 1.4.7 decide how a device does this. What a device stores for the check must not make a guess of the phrase cheaper than the section on offline guessing says.
 - In quorum mode the person sees which things restore the identity, for example "any 2 of: your phrase, laptop, phone".
 - The person sees no technical terms: no seed, share, salt or key log.
 
