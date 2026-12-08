@@ -250,6 +250,14 @@ pub enum Error {
     #[error("the key could not be derived from the recovery phrase")]
     RecoveryDerivation,
 
+    /// A seed cannot be split into shares in the way that was asked.
+    #[error("the seed cannot be split into these shares: {0}")]
+    InvalidSplit(&'static str),
+
+    /// Shares do not combine into a seed.
+    #[error("the shares do not combine: {0}")]
+    SharesDoNotCombine(&'static str),
+
     /// The text is not a backup of a root key.
     #[error("the text is not a backup of a root key")]
     InvalidBackup,
