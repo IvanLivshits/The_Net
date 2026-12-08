@@ -136,8 +136,8 @@ pub fn proof_refusal(error: &Error) -> Option<String> {
 }
 
 const REVOKED_PEER: &str = "the peer is a revoked device";
-const PEER_NOT_REISSUED: &str =
-    "the peer missed a rotation of the root key, and the rotation made no certificate for it";
+const PEER_NOT_REISSUED: &str = "the peer has an older key log and the rotation bundle has no certificate for it; \
+     if it is your device, pair it again";
 pub const NOT_NEWER: &str = "this proof is not newer than the installed one";
 pub const OTHER_OWNER: &str = "this proof is of another person or device";
 
@@ -446,9 +446,9 @@ pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<Stri
             peer.short()
         )),
         Error::PeerRejected(PEER_NOT_REISSUED) => Some(format!(
-            "{} missed a rotation of the root key, and the rotation made no new certificate \
-             for it. Pair it again: `net pair invite` on the root machine, then \
-             `net pair join <invite>` on that device",
+            "{} has an older key log, and the rotation bundle of this device has no \
+             certificate for it. If it is your device, pair it again: `net pair invite` on the \
+             root machine, then `net pair join <invite>` on that device",
             peer.short()
         )),
         Error::KeyLogConflict => Some(format!(
@@ -806,15 +806,16 @@ mod tests {
         assert_eq!(
             dial_refusal(
                 &Error::PeerRejected(
-                    "the peer missed a rotation of the root key, and the rotation made no certificate for it"
+                    "the peer has an older key log and the rotation bundle has no certificate for it; \
+                     if it is your device, pair it again"
                 ),
                 peer,
                 true
             )
             .unwrap(),
-            "bf585af6f8 missed a rotation of the root key, and the rotation made no new certificate \
-             for it. Pair it again: `net pair invite` on the root machine, then \
-             `net pair join <invite>` on that device"
+            "bf585af6f8 has an older key log, and the rotation bundle of this device has no \
+             certificate for it. If it is your device, pair it again: `net pair invite` on the \
+             root machine, then `net pair join <invite>` on that device"
         );
         for has_proof in [true, false] {
             assert_eq!(

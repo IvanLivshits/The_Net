@@ -229,7 +229,7 @@ The access policy follows the proof of the node:
 - A node without a proof is open and admits every peer.
 - A node applies the policy to the head first and checks the certificate second. A peer that names another person is rejected with the code 2 before it shows a certificate. The `PersonId` in the event `PeerRejected` is then the one that the peer named, and the node did not check it.
 - A node with a revocation list also rejects a peer whose `NodeId` is on the list. It checks this after the person. So a device of another person gets the reason of another person, also when the list names it.
-- A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof", "the peer is a device of another person", "the peer is a revoked device", or "the peer missed a rotation of the root key, and the rotation made no certificate for it".
+- A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof", "the peer is a device of another person", "the peer is a revoked device", or "the peer has an older key log and the rotation bundle has no certificate for it; if it is your device, pair it again".
 - The acceptor sends its head only to a peer that names its person, and its certificate only after it admits the dialer. So it never shows its `PersonId`, its `root_seq` or its device name to a peer that it rejects. The acceptor checks the revocation list and puts the connection into its table in one step, before it sends its certificate. So it never sends its certificate to a device that its list revokes at that moment.
 - The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer` from `dial` and emits `NetEvent::RejectedByPeer`.
 
@@ -295,16 +295,16 @@ Two nodes of one person whose heads have another `root_seq` do not show each oth
 | Step | Sender | Message | Limit |
 |---|---|---|---|
 | 1 | Leading node | The rotation records that the other node misses: a u8 count, then each record behind a u16 length | 16 records of at most 8 KiB each |
-| 2 | Node behind | Its old certificate behind a u16 length | 8 KiB |
+| 2 | Node behind | Ready: the one byte `0x01` | 1 byte |
 | 3 | Leading node | `0x01` and the new certificate of the node behind, behind a u16 length. Or `0x00`: not re-issued | 8 KiB |
 
 - Before step 1 the leading node checks that the tip in the head of the other node is the tip of its own log at that `root_seq`. If it is not, the logs diverge: a conflict, and the node closes the connection with the code 3.
-- The node behind adds the records to its own log and verifies the result. The new log must have the `root_seq` and the tip of the head of the leading node. If it does not, the hello fails and nothing is stored. Only after this check does the node show its old certificate.
-- The leading node verifies the old certificate with its own log as it was at the old `root_seq`. The device must not be on its revocation list. It takes the new certificate from its rotation bundle, if the bundle belongs to its current log and holds a certificate for that device.
+- The node behind adds the records to its own log and verifies the result. The new log must have the `root_seq` and the tip of the head of the leading node. If it does not, the hello fails and nothing is stored. Only after this check does the node send the byte that says that it is ready. It sends no certificate, so it shows nothing about itself: the leading node knows only its `NodeId`, from the connection.
+- The leading node reads the one byte. Another byte, or more bytes, is a hello that is not well formed. The leading node does not see a certificate of the other node. It knows the `NodeId` from the connection, and it rejected a `NodeId` on its revocation list before it sent its head. It looks for that `NodeId` in its rotation bundle, if the bundle belongs to its current log. The new root key signed each certificate of the bundle, and the bundle holds no device that was revoked at the rotation.
 - The node behind verifies the new certificate with the new log. Then it stores the new proof in `NodeConfig::proof_file` with `DeviceProof::update`, removes a revocation list file that the old root key signed, and uses the new proof from that moment. If the file cannot be written, the node keeps the old proof and the hello fails.
 - The node behind then closes the connection with the code 4. The leading node waits for that close. The whole exchange has the 5 seconds of the hello.
 - The leading node never sends its own certificate. In the catch-up no ping, no sync and no other service runs, and the application gets no connection.
-- After `0x00` the node behind stores nothing: a log without a certificate is no proof. `Node::dial` returns `Error::NotReissued`. The leading node emits `PeerRejected`.
+- After `0x00` the node behind stores nothing: a log without a certificate is no proof. `Node::dial` returns `Error::NotReissued`. The leading node emits `PeerRejected`. Its reason does not call the peer a device of the person: the head is a claim, and a node of a stranger that names the public head gets the same answer. The `PersonId` in that event is the one that the peer named.
 - After a catch-up on either side, `Node::dial` connects one more time and returns the normal connection. If that hello ends in a catch-up again, `dial` returns `Error::HelloFailed`.
 - A conflict gives `Error::KeyLogConflict` from `dial` and the event `KeyLogConflict` on both nodes.
 - The revocation list that the node behind holds in memory stays in use as a set of revoked devices. The node does not offer it to its peers any more, because the old root key signed it: in the revocation sync such a node names the version 0. It takes the new list from a peer in the normal way.
