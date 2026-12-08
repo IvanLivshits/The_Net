@@ -256,6 +256,10 @@ Both nodes need internet access: they find each other through the public n0
 lookup servers and relays. A connection starts through a relay and moves to a
 direct path when one can be opened.
 
+## Word list
+
+The Net includes the EFF Large Wordlist for passphrases, © 2016 Electronic Frontier Foundation, under the [Creative Commons Attribution 3.0 United States](https://creativecommons.org/licenses/by/3.0/us/) licence. The file is not changed. [ATTRIBUTION.md](crates/net-core/src/wordlist/ATTRIBUTION.md) names its source.
+
 ## Documentation
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): rules for changing this repository.
