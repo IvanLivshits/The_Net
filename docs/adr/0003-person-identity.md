@@ -2,7 +2,7 @@
 
 ## Context
 
-Today a key identifies one device. A person has more than one device and must stay the same person when a device is lost or a key is replaced. The identity must also survive a quantum computer that breaks Ed25519. This record is the plan for phase 1.2. The hybrid root key is in the code since task 1.2.12. [ADR 0007](0007-rotation.md) decides the rotation, and the types of the key log are in the code since task 1.9.1.
+Today a key identifies one device. A person has more than one device and must stay the same person when a device is lost or a key is replaced. The identity must also survive a quantum computer that breaks Ed25519. This record is the plan for phase 1.2. The hybrid root key is in the code since task 1.2.12. [ADR 0007](0007-rotation.md) decides the rotation, and the types of the key log are in the code since task 1.9.1. [ADR 0008](0008-recovery.md) decides where the next key comes from: a phrase or shares.
 
 ## Decision
 
@@ -28,5 +28,5 @@ Today a key identifies one device. A person has more than one device and must st
 ## Consequences
 
 - A root signature is about 3.4 KB and a root public key is about 2 KB because of ML-DSA. This is fine for rare signatures such as device certificates and rotations. It is too large to sign every packet.
-- Until root keys are encrypted at rest (task 1.2.11), a stolen laptop means a stolen current root key. The next key must be stored apart from it.
+- Until root keys are encrypted at rest (task 1.2.11), a stolen laptop means a stolen current root key. The next key must be stored apart from it. ADR 0008 decides how: the next key is derived from a phrase or restored from shares, and it is not stored next to the current key.
 - Device keys and the TLS of iroh stay classical for now. A separate task checks if the TLS of iroh uses a hybrid ML-KEM key exchange.

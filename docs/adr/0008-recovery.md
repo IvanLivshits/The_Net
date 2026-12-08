@@ -1,0 +1,105 @@
+# 0008: recovery modes
+
+## Context
+
+A person recovers an identity with a rotation on a new machine ([ADR 0003](0003-person-identity.md), [ADR 0007](0007-rotation.md)). That rotation needs the next root key and the key log. Today the next key is random and lies in `root/next.key`, next to the current key. A person who loses the machine and has no copy of that file loses the identity.
+
+We do not trust the servers of other parties. A corporate cloud does not hold the next key, and paper is not the only copy of anything. This record decides where the next key comes from. It is the plan for the tasks 1.4.x and changes no code.
+
+## Decision
+
+### Two modes
+
+- Phrase mode is for a person with one or two devices and no other people. The next root key of each rotation is derived from a phrase.
+- Quorum mode is for a person with three or more shares. The seed of the next key is split into Shamir shares, and the threshold is at least 2. The phrase gives one share, and that share is never stored.
+- An identity is in one mode at a time. A rotation can change the mode.
+
+### The phrase
+
+- The phrase has 7 words from a list of 7776 words. The software generates it with randomness from the operating system. The person never chooses the words.
+- The list is the EFF Large Wordlist for passphrases (`eff_large_wordlist.txt`, 2016). The Electronic Frontier Foundation publishes it under the Creative Commons Attribution 3.0 United States licence.
+- We bundle the list as a file in the repository, with the attribution, and compile it into the binary. We add no crate for it.
+- The canonical form of a phrase is the 7 words in lowercase ASCII with one space between them. The software ignores case and extra white space in a phrase that a person types.
+- A phrase is a secret like a root key. It is never printed after the moment of creation, and it never reaches logs or errors.
+
+### Derivation of the next key
+
+The derivation has the version `recovery v1`. Its inputs are the phrase, the current root public key and the number of a rotation.
+
+1. The salt is 32 bytes: SHA-256 over `frame("thenet/recovery-salt/v1", bytes)`. The bytes are the canonical bytes of the current root public key, then the number of the rotation that reveals the derived key, as a u32 in big-endian.
+2. Argon2id (version 1.3) takes the canonical phrase and the salt and gives 32 bytes: the seed. The settings are 512 MiB of memory, 8 passes and 1 lane.
+3. The Ed25519 seed is SHA-256 over `frame("thenet/recovery-ed25519/v1", seed)`. The ML-DSA-65 seed is SHA-256 over `frame("thenet/recovery-ml-dsa/v1", seed)`. The two seeds make a hybrid root key, as in ADR 0003.
+
+- The canonical bytes of a root public key are those of `RootPublicKey::to_canonical_bytes` in `root.rs`: the algorithm id and then the key or the two keys. The current root public key is `KeyLog::current()` in `rotation.rs`: the key of the inception record, or the key that the last rotation revealed.
+- The number is `KeyLog::root_seq()` plus 1 at the moment of the derivation. It is the `seq` of the rotation record that will reveal the derived key.
+- The salt does not use the `PersonId`. The `PersonId` is the hash of the inception record, and the inception record commits to the next key. A next key that depends on the `PersonId` would depend on itself. The current root public key exists before the next key, so there is no cycle.
+- At the creation of an identity the current key is random. The first next key comes from the phrase, that current key and the number 1. Only then do the inception record and the `PersonId` exist.
+- The same phrase, key and number give the same key. Another number gives another salt and so another key. Another current key does the same.
+- The settings belong to the version in the tags. A later version, `v2`, can raise them. A derived key does not say which version made it, so the software tries each version that it knows and compares the result with the commitment in the key log.
+- A derived next key is always a hybrid. An identity with Ed25519 keys becomes a hybrid as ADR 0003 says.
+- In phrase mode the next key is not stored. `net root rotate` asks for the phrase, derives the key and checks it against the commitment of the key log. So a thief of the machine gets the current key and not the next one.
+- One phrase serves each rotation. After a rotation, the same phrase gives the new next key, because the current key and the number changed.
+
+### Offline guessing
+
+- The commitment to the next key is public in the key log. Someone who has the log can guess phrases and test each guess: derive the key, hash its public part and compare. No server limits the guesses.
+- A phrase has 7776^7 values. That is 90.5 bits. An attacker needs 2^89.5 guesses on average.
+- Each guess costs one Argon2id run with 512 MiB and 8 passes. We measured 1.65 seconds for one run on one core of an AMD Ryzen 7 9800X3D, with the `argon2` crate 0.6.0 in a release build. A run fills 512 MiB eight times, which is about 2^22 calls of its compression function.
+- So the search costs about 2^89.5 runs: about 4.6 × 10^19 years of one such core. Each guess that runs at the same time needs its own 512 MiB. A billion cores need about 4.6 × 10^10 years.
+- An illustration of why Argon2id is necessary: the Bitcoin network computes in the order of 2^94 SHA-256 hashes each year. A SHA-256 hash and an Argon2id guess are not the same unit, and that hardware cannot run Argon2id. But the number shows that 90 bits behind a fast hash alone would be too few against the largest attackers. The memory and the time of each guess carry the margin.
+- This is enough for a phrase that the software generated. It is not enough for words that a person chose, so the software never accepts a chosen phrase.
+- A quantum computer with Grover's algorithm would need about 2^45 Argon2id runs, one after the other. Each run is a quantum circuit with the memory of Argon2id. We do not treat this as practical. A later version of the derivation can add words.
+- In quorum mode a guess cannot be tested without the other shares: see below.
+
+### Moving an identity to phrase mode
+
+- An identity that exists has a random next key, and the key log already commits to it. No phrase can give that key.
+- So the phrase takes over at the next rotation. That rotation reveals the random key from `next.key`, as today, and commits to the key that the new phrase gives. After it, `next.key` is removed and not written again.
+- The person runs one command on the machine that holds the root keys, writes the 7 words down and types some of them again to confirm.
+- Until that rotation, the person recovers with the backup of the next key, as today.
+- The move costs one of the 16 rotations of the key log.
+- A new identity starts in phrase mode: `net root init` shows the phrase and writes no `next.key`.
+
+### Where recovery gets the key log
+
+- Recovery needs the key log: it gives the current root public key and the number for the salt, and the new rotation record continues it.
+- Each device of the person holds the log in its device proof. So any own device gives it, also a device with the limited role.
+- A backup that holds the log gives it too.
+- If all devices are lost and no backup holds the log, recovery is not possible. The phrase and the `PersonId` alone are not enough. Part 2 lifts this limit with a pointer in the DHT (ADR 0007).
+
+### Quorum shares
+
+- The seed of the next key is 32 random bytes. The two key seeds come from it as in step 3 of the derivation.
+- The seed is split with Shamir's scheme. Any shares at the threshold or above restore the seed. Fewer shares tell nothing about it.
+- The phrase gives one share. Its value comes from the phrase through the derivation above and the number of the set of shares. No device stores it.
+- The other shares are on the own devices of the person, one on each. Shares at other people come with grants (part 5), and not before.
+- A share on a device is stored encrypted. The tasks 1.4.6 and 1.4.7 decide the key and the format.
+- The smallest quorum is two devices and the phrase: 3 shares with the threshold 2. The software offers quorum mode from 3 shares. With one or two devices, phrase mode is the default.
+- With the threshold 2, two devices together restore the key without the phrase. A thief of both devices gets the identity. Task 1.4.8 warns the person when the shares at the threshold are in one place.
+- Someone who has only the phrase cannot guess the seed and cannot test a guess: each seed fits the share of the phrase. Someone who has enough device shares to lack only one can guess the phrase offline, at the cost above.
+- A set of shares has a number. Each new set uses a new polynomial, and the share of the phrase depends on the number of the set. So shares of different sets never combine, and the software refuses to mix them.
+- A new device gets a share in a new set of the same seed. This needs no rotation.
+- A full set that is older still restores the same seed until the seed changes. So a lost or revoked device needs a new set and a rotation. The rotation moves to a new seed, and the old shares then restore only a key that is already revealed.
+- Revocations of devices that hold shares now spend rotations. The key log holds 16, so the checkpoint of ADR 0007 becomes necessary later.
+
+### What the person sees
+
+- One phrase of 7 words, shown once. The person writes it down or keeps it in a password manager of their own.
+- The software asks for the phrase at a rotation and at a recovery, and at no other time.
+- In quorum mode the person sees which things restore the identity, for example "any 2 of: your phrase, laptop, phone".
+- The person sees no technical terms: no seed, share, salt or key log.
+
+## Consequences
+
+- A stolen machine no longer holds the next key in phrase mode. A rotation then protects against the theft of the device, which it does not do today ([threat model](../threat-model.md)).
+- The phrase is as strong as a root key. Someone who has the phrase and the key log controls the identity.
+- A leaked phrase is changed only by a rotation, because the log already commits to the key that the old phrase gives. The holder of the leaked phrase can rotate first. That gives two branches, and ADR 0007 handles them as a conflict.
+- In phrase mode a rotation needs the phrase. A person who loses the phrase keeps a machine that works and an identity that cannot rotate or recover. Quorum mode does not have this limit: the devices restore the key without the phrase.
+- Each rotation and each recovery costs one Argon2id run: about 2 seconds on a desktop and more on a phone, with 512 MiB of memory.
+- After a recovery, the new machine has no registry of devices, so it can re-issue no certificates. The person pairs the devices again, unless a backup holds the registry. A task of 1.4.x decides this.
+
+## Future work in the code
+
+- `RootStore::rotate` needs `next.key` on the machine and returns `NextNotOnDevice` without it. Phrase mode and quorum mode give it the next key in another way.
+- The key log holds at most 16 rotations (`MAX_ROTATIONS` in `rotation.rs`). The move to phrase mode and each revocation in quorum mode spend them.
+- The backup string `tnk_` holds one key and not the key log. Task 1.4.9 adds a backup that holds the log.
