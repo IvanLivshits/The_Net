@@ -31,10 +31,20 @@ Keys on the device:
 - `NET_ROOT_PASSPHRASE` gives the passphrase to scripts and tests. Other processes of the same user can read the environment.
 - `node.key` is not encrypted. A thief who has the device can act as this node.
 - Only Unix limits the key files to their owner (modes `0600` and `0700`). On Windows the files keep the permissions of their directory. Windows: not tested.
-- `next.key` lies next to `current.key` and the same passphrase opens both, so a rotation does not protect against the theft of the device yet: the thief has both keys. A rotation helps when the current key alone is lost or copied. Planned: the next key comes from a phrase or from shares (1.4.x).
+- `next.key` lies next to `current.key` and the same passphrase opens both, so a rotation does not protect against the theft of the device yet: the thief has both keys. A rotation helps when the current key alone is lost or copied. Planned: the next key comes from a phrase or from shares, and `next.key` leaves the machine ([ADR 0008](adr/0008-recovery.md), tasks 1.4.x).
 - `net root rotate` removes the old current key but does not wipe it. The key can stay readable on the disk until the disk overwrites it.
 - The 17th rotation is not possible: the key log holds at most 16 ([ADR 0007](adr/0007-rotation.md)).
 - A person who loses the device or forgets the passphrase, and has no backup, loses the identity.
+
+Recovery, as [ADR 0008](adr/0008-recovery.md) plans it. The code does not have it yet:
+
+- The key log is public and commits to the next root key. With a next key that comes from a phrase, someone who has the log can guess phrases offline, and no server limits the guesses. The protection is the phrase itself and the cost of a guess: 7 generated words from 7776 are 90.5 bits, and each guess is one Argon2id run with 512 MiB and 8 passes, about 1.65 seconds of one desktop core. A phrase that a person chose would not have these bits, so the software never accepts one.
+- The phrase is as strong as a root key. Someone who has the phrase and the key log controls the identity. A leaked phrase is changed only by a rotation, and its holder can rotate first: that is a conflict of key logs.
+- In phrase mode the next key is not stored, so a person who loses the phrase cannot rotate and cannot recover.
+- A person who lost all devices and has no backup that holds the key log cannot recover, also with the phrase: the phrase needs the current root public key and the number of the rotation from the log. Part 2 lifts this limit with a pointer in the DHT.
+- In quorum mode with the threshold 2, two devices together restore the next key without the phrase. A thief of both gets the identity. Someone who has all shares but one can guess the phrase offline, at the cost above.
+- A full set of older shares restores the next key until a rotation changes it. So a lost or revoked device that holds a share needs a rotation.
+- The backup string `tnk_` holds a key and not the key log (task 1.4.9).
 - The store needs hard links to save a root key, so `net root init` and `net root import` fail on FAT and exFAT.
 
 Backup commands:
