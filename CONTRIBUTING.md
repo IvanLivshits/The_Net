@@ -59,7 +59,6 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 - Tests do not use the internet. Everything run by `cargo test` works offline on localhost.
 - When a test fails, find and state the cause before changing the test.
 - Tests are meaningful. A test that mocks a result and then asserts that same result is not a test.
-- Tests catch mutations of the code a change touches. Check with `cargo mutants` ([cargo-mutants](https://mutants.rs)): a missed mutant means a missing or meaningless test. On pull requests into `main`, CI reports missed mutants as warnings.
 
 ## Reliability and security
 
