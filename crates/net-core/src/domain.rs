@@ -10,6 +10,10 @@ pub(crate) const NEXT_ROOT: Tag = Tag::new("thenet/next-root/v1");
 pub(crate) const PAIR_CODE: Tag = Tag::new("thenet/pair-code/v1");
 pub(crate) const PAIR_PROOF: Tag = Tag::new("thenet/pair-proof/v1");
 pub(crate) const PERSON: Tag = Tag::new("thenet/person/v1");
+pub(crate) const RECOVERY_ED25519: Tag = Tag::new("thenet/recovery-ed25519/v1");
+pub(crate) const RECOVERY_ML_DSA: Tag = Tag::new("thenet/recovery-ml-dsa/v1");
+pub(crate) const RECOVERY_SALT: Tag = Tag::new("thenet/recovery-salt/v1");
+pub(crate) const RECOVERY_SHARE: Tag = Tag::new("thenet/recovery-share/v1");
 pub(crate) const ROTATION_PREV: Tag = Tag::new("thenet/rotation-prev/v1");
 
 #[derive(Clone, Copy)]

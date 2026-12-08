@@ -29,6 +29,7 @@ mod person;
 mod phrase;
 mod ping;
 mod probe;
+mod recovery;
 mod registry;
 mod revocation;
 mod root;
