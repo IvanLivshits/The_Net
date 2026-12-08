@@ -1,6 +1,4 @@
-#![cfg_attr(not(test), expect(dead_code))]
-
-use std::fmt;
+use std::{borrow::Borrow, fmt};
 
 use zeroize::Zeroizing;
 
@@ -117,10 +115,12 @@ impl Share {
         self.threshold
     }
 
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn x(&self) -> u8 {
         self.x
     }
 
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn y(&self) -> &[u8; SEED] {
         &self.y
     }
@@ -136,6 +136,11 @@ impl fmt::Debug for Share {
     }
 }
 
+pub(crate) fn os_random(bytes: &mut [u8; SEED]) -> Result<()> {
+    getrandom::fill(bytes).map_err(|source| Error::Random(Box::new(source)))
+}
+
+#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn split(
     seed: &[u8; SEED],
     threshold: u8,
@@ -143,30 +148,19 @@ pub(crate) fn split(
     given: &[(u8, &[u8; SEED])],
     set: u32,
 ) -> Result<Vec<Share>> {
-    split_with(seed, threshold, xs, given, set, |bytes| {
-        getrandom::fill(bytes).map_err(|source| Error::Random(Box::new(source)))
-    })
+    split_with(seed, threshold, xs, given, set, os_random)
 }
 
-fn split_with(
-    seed: &[u8; SEED],
-    threshold: u8,
-    xs: &[u8],
-    given: &[(u8, &[u8; SEED])],
-    set: u32,
-    mut random: impl FnMut(&mut [u8; SEED]) -> Result<()>,
-) -> Result<Vec<Share>> {
+pub(crate) fn check_split(threshold: u8, xs: &[u8], given: &[u8]) -> Result<()> {
     let invalid = |reason| Err(Error::InvalidSplit(reason));
-    let needed = usize::from(threshold);
     let total = given.len() + xs.len();
     if threshold < 2 {
         return invalid(LOW_THRESHOLD);
     }
-    if given.len() >= needed {
+    if given.len() >= usize::from(threshold) {
         return invalid(TOO_MANY_GIVEN);
     }
-    let all = || given.iter().map(|(x, _)| *x).chain(xs.iter().copied());
-    if all().any(|x| x == 0) {
+    if given.iter().chain(xs).any(|x| *x == 0) {
         return invalid(ZERO_X);
     }
     if xs.contains(&PHRASE_X) {
@@ -175,12 +169,26 @@ fn split_with(
     if total > MAX_SHARES {
         return invalid(TOO_MANY_SHARES);
     }
-    if !distinct(all()) {
+    if !distinct(given.iter().chain(xs).copied()) {
         return invalid(DUPLICATE_X);
     }
-    if total < needed {
+    if total < usize::from(threshold) {
         return invalid(BELOW_THRESHOLD);
     }
+    Ok(())
+}
+
+pub(crate) fn split_with(
+    seed: &[u8; SEED],
+    threshold: u8,
+    xs: &[u8],
+    given: &[(u8, &[u8; SEED])],
+    set: u32,
+    mut random: impl FnMut(&mut [u8; SEED]) -> Result<()>,
+) -> Result<Vec<Share>> {
+    let positions: Vec<u8> = given.iter().map(|(x, _)| *x).collect();
+    check_split(threshold, xs, &positions)?;
+    let needed = usize::from(threshold);
 
     let (fresh, computed) = xs.split_at(needed - 1 - given.len());
     let mut ys = Vec::with_capacity(xs.len());
@@ -208,8 +216,9 @@ fn split_with(
         .collect())
 }
 
-pub(crate) fn combine(shares: &[Share]) -> Result<Secret> {
+pub(crate) fn combine<S: Borrow<Share>>(shares: &[S]) -> Result<Secret> {
     let refused = |reason| Err(Error::SharesDoNotCombine(reason));
+    let shares: Vec<&Share> = shares.iter().map(Borrow::borrow).collect();
     let Some(first) = shares.first() else {
         return refused(NO_SHARES);
     };
@@ -668,7 +677,7 @@ mod tests {
             DUPLICATE_X,
         );
         assert_eq!(
-            combine(&[]).unwrap_err().to_string(),
+            combine::<Share>(&[]).unwrap_err().to_string(),
             "the shares do not combine: there are no shares"
         );
     }

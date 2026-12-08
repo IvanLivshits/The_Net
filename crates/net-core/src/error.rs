@@ -258,6 +258,11 @@ pub enum Error {
     #[error("the shares do not combine: {0}")]
     SharesDoNotCombine(&'static str),
 
+    /// The shares, with or without the recovery phrase, do not give the next root key that
+    /// the key log commits to.
+    #[error("the shares and the phrase do not give the next root key of this person")]
+    RecoveryMismatch,
+
     /// The text is not a backup of a root key.
     #[error("the text is not a backup of a root key")]
     InvalidBackup,
