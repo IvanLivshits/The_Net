@@ -113,7 +113,9 @@ net device install -
 net device install --from-file <FILE>
 ```
 
-The proof is public, so it can be an argument. With `-`, the command reads the proof from standard input. With `--from-file`, it reads a file that `net device issue --out` wrote. The command creates the node key if there is none, as `net id` does. It refuses a proof that was issued for another node. It stores the proof next to the node key, as `~/.thenet/node.proof`, and never replaces a file.
+The proof is public, so it can be an argument. With `-`, the command reads the proof from standard input. With `--from-file`, it reads a file that `net device issue --out` wrote. The command creates the node key if there is none, as `net id` does. It refuses a proof that was issued for another node. It stores the proof next to the node key, as `~/.thenet/node.proof`.
+
+The command replaces a stored proof only with the new proof of the same device after a rotation of the root key.
 
 Show the proof that is stored on this device.
 
@@ -194,6 +196,37 @@ After your answer the new device stores its proof next to its node key and print
 `net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Two nodes exchange their proofs when they connect, and each prints a line for the other: `peer <key> person <id>`. A node with a proof talks only to the devices of its person and rejects every other node. A node without a proof is open: it talks to every node, and the person of such a peer is `none`. `net listen` prints its policy in the `access` line.
 
 A node keeps the revocation list of its person in the file `~/.thenet/node.revoked`. `net device revoke` writes this file on the machine that holds the root keys, and a `net listen` that runs there takes the new list within a few seconds. When two of your devices connect, the one with the newer list gives it to the other, and that device stores it. `net listen` and `net dial` print `revocation list v2 from <key>` for a list from another device and `revocation list v2 from file` for a list from the file. A node with the list rejects each device on it, and `net listen` prints `[x] <key> rejected: the peer is a revoked device`. A device that was off gets the list when it next connects to one of your devices that has it. A node does not start if the list is damaged, belongs to another person, or names the node itself. A running node that takes a list with its own name stops.
+
+Move to the next root key. Do this when the current root key is lost or stolen. Run the command on the machine that holds the root keys.
+
+```
+net root rotate
+```
+
+The command asks you to type `rotate`, and then it asks for the passphrase. `--yes` skips the question. Without a terminal and without `--yes`, the command changes nothing.
+
+The next root key becomes the current one, and the command makes a new next key. Each device in the list of `net devices` that is not revoked gets a new certificate. The revocation list is signed again with the new key. The old current key is removed. The id of the person does not change.
+
+The command prints one line: `Rotated to root key number 1. 2 devices got a new certificate.`
+
+After a rotation:
+
+- Keep a copy of the new next key off this device: `net root export --next`.
+- The machine stores its own new proof. Stop a `net listen` that runs on it and start it again.
+- This machine does not accept a device that still has its old proof, and such a device does not accept this machine. In a later version the devices take their new proofs by themselves. In this version, bring each device its new proof by hand, as shown below.
+- A device that is not in the list of `net devices` has no new certificate. Pair it again.
+- A root directory with plain keys gets encrypted keys. The command then asks for a new passphrase two times.
+
+A rotation needs the next key on this machine. If a crash or a power loss stops a rotation, the next command finishes it or goes back to the state before it. You repair nothing by hand.
+
+Print the new proof of a device after a rotation. Give the name of the device, or its full key.
+
+```
+net root bundle --for phone
+net root bundle --for phone --out <FILE>
+```
+
+The proof is public. Copy it to the device and store it there with `net device install`. The command on the device replaces the old proof. It also removes a revocation list that the old root key signed. The device takes the new list when it connects to another of your devices.
 
 ### Global flags
 

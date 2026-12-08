@@ -212,6 +212,8 @@ fn help_describes_every_command_and_flag() {
         "Show the stored identity and check that its keys belong to it",
         "Print the backup string of a root key, to keep a copy off this device",
         "Restore an identity from its two backup strings, read from standard input",
+        "Move to the next root key and make a new certificate for each device",
+        "Print the new proof of a device, as the last rotation made it",
     ] {
         assert!(root.contains(about), "missing `{about}` in:\n{root}");
     }
@@ -241,6 +243,31 @@ fn help_describes_every_command_and_flag() {
         "Write the proof to a new file instead of printing it",
     ] {
         assert!(issue.contains(text), "missing `{text}` in:\n{issue}");
+    }
+    let rotate = stdout(
+        &net(&key_file)
+            .args(["root", "rotate", "--help"])
+            .output()
+            .unwrap(),
+    );
+    for text in [
+        "Use this when the current root key is lost or stolen.",
+        "Devices that miss this rotation are not accepted by this machine",
+        "Do not ask for the confirmation",
+    ] {
+        assert!(rotate.contains(text), "missing `{text}` in:\n{rotate}");
+    }
+    let bundle = stdout(
+        &net(&key_file)
+            .args(["root", "bundle", "--help"])
+            .output()
+            .unwrap(),
+    );
+    for text in [
+        "Name of the device as `net devices` shows it, or its full public key",
+        "Write the proof to a new file instead of printing it",
+    ] {
+        assert!(bundle.contains(text), "missing `{text}` in:\n{bundle}");
     }
     assert!(!key_file.exists());
 }
@@ -2475,4 +2502,368 @@ fn pair_invite_without_an_identity_points_to_root_init() {
     assert!(stderr(&output).contains("net root init"));
     assert!(!dir.file("node.key").exists());
     assert!(!dir.file("node.proof").exists());
+}
+
+struct Paired {
+    machine: Machine,
+    phone: PathBuf,
+    old_proof: String,
+    lost: String,
+}
+
+fn paired(name: &str) -> Paired {
+    let machine = root_machine(name);
+    let phone = machine.dir.file("phone.key");
+    let output = device_issue(
+        &machine.dir,
+        &["--node", &node_id(&phone), "--name", "phone", "--limited"],
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    let old_proof = stdout(&output).trim().to_string();
+    let install = device(&phone, &["install", &old_proof]);
+    assert!(install.status.success(), "{}", stderr(&install));
+
+    let lost = machine.issue("lost", &[]);
+    let revoke = machine.run(&["device", "revoke", "lost"]);
+    assert!(revoke.status.success(), "{}", stderr(&revoke));
+    Paired {
+        machine,
+        phone,
+        old_proof,
+        lost,
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    files(dir).into_iter().map(|(name, _)| name).collect()
+}
+
+fn plain_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .filter(|entry| entry.file_name() != "rotation.lock")
+        .map(|entry| {
+            (
+                entry.file_name().into_string().unwrap(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn root_rotate_without_a_terminal_and_without_yes_changes_nothing() {
+    let paired = paired("rotate-no-terminal");
+    let dir = &paired.machine.dir;
+    let before = (files(&dir.file("root")), plain_files(&dir.0));
+
+    let output = paired.machine.run(&["root", "rotate"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert_eq!(
+        stderr(&output),
+        "Error: a rotation needs your answer, and standard input is not a terminal. \
+         Nothing was changed. Use `--yes` to rotate without the question.\n"
+    );
+    assert_eq!((files(&dir.file("root")), plain_files(&dir.0)), before);
+}
+
+#[test]
+fn root_rotate_moves_the_machine_to_the_next_key_and_reports_it() {
+    let paired = paired("rotate");
+    let dir = &paired.machine.dir;
+    let phone = node_id(&paired.phone);
+    let table = paired.machine.table();
+
+    let output = paired.machine.run(&["root", "rotate", "--yes"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "Rotated to root key number 1. 2 devices got a new certificate.\n"
+    );
+    let err = stderr(&output);
+    let proof_file = dir.file("node.proof");
+    for text in [
+        format!(
+            "The new proof of this machine is stored in {}",
+            proof_file.display()
+        ),
+        "A `net listen` that runs on this machine keeps the old proof. Stop it and start it again."
+            .to_string(),
+        "A device that got its proof before the registry existed has no new certificate. Pair it again."
+            .to_string(),
+        "Keep a copy of the new next key off this device: `net root export --next`.".to_string(),
+        "The other devices take their new proofs by themselves in a later version of The Net."
+            .to_string(),
+        "on this machine: net root bundle --for <NAME> --out <FILE>".to_string(),
+        "on the device  : net device install --from-file <FILE>".to_string(),
+        format!("Devices with a new proof:\n  {}  phone\n", &phone[..10]),
+    ] {
+        assert!(err.contains(&text), "missing `{text}` in:\n{err}");
+    }
+    assert!(!err.contains("lost"), "{err}");
+    assert!(!err.contains("desktop"), "{err}");
+    assert!(!err.contains(PASSPHRASE), "{err}");
+
+    assert_eq!(
+        names(&dir.file("root")),
+        [
+            "current.key",
+            "devices.list",
+            "inception.record",
+            "key.log",
+            "next.key",
+            "revoked.list",
+            "rotation.bundle",
+            "rotation.lock"
+        ]
+    );
+    let own = net_core::DeviceProof::load(&proof_file).unwrap();
+    assert_eq!(own.log().root_seq(), 1);
+    assert_eq!(own.cert().node().to_string(), paired.machine.own);
+    let list = paired.machine.own_list().unwrap();
+    assert_eq!((list.root_seq(), list.version()), (1, 2));
+    assert_eq!(list.nodes().len(), 1);
+    assert_eq!(list.nodes()[0].to_string(), paired.lost);
+    list.verify(own.log()).unwrap();
+
+    assert_eq!(paired.machine.table(), table);
+    let show = paired.machine.run(&["root", "show"]);
+    assert!(show.status.success(), "{}", stderr(&show));
+    assert!(stdout(&show).contains("\nencrypted: yes\n"));
+    let shown = paired.machine.run(&["device", "show"]);
+    assert!(shown.status.success(), "{}", stderr(&shown));
+
+    let again = paired.machine.run(&["root", "rotate", "--yes"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(
+        stdout(&again),
+        "Rotated to root key number 2. 2 devices got a new certificate.\n"
+    );
+    let own = net_core::DeviceProof::load(&proof_file).unwrap();
+    assert_eq!(own.log().root_seq(), 2);
+    assert_eq!(paired.machine.own_list().unwrap().version(), 3);
+}
+
+#[test]
+fn a_device_installs_its_new_proof_from_the_bundle_in_place_of_the_old_one() {
+    let paired = paired("rotate-install");
+    let dir = &paired.machine.dir;
+    let phone = node_id(&paired.phone);
+    let (stored, listed) = (dir.file("phone.proof"), dir.file("phone.revoked"));
+    std::fs::copy(dir.file("root").join("revoked.list"), &listed).unwrap();
+
+    let none = paired.machine.run(&["root", "bundle", "--for", "phone"]);
+    assert_eq!(none.status.code(), Some(1));
+    assert!(stdout(&none).is_empty());
+    assert_eq!(
+        stderr(&none),
+        "Error: no rotation was made on this machine, so there is no new proof. See `net root rotate`.\n"
+    );
+
+    let rotate = paired.machine.run(&["root", "rotate", "--yes"]);
+    assert!(rotate.status.success(), "{}", stderr(&rotate));
+
+    let bundle = paired.machine.run(&["root", "bundle", "--for", "phone"]);
+    assert!(bundle.status.success(), "{}", stderr(&bundle));
+    let text = stdout(&bundle);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    let new: net_core::DeviceProof = text.parse().unwrap();
+    new.verify().unwrap();
+    assert_eq!(new.log().root_seq(), 1);
+    assert_eq!(new.cert().node().to_string(), phone);
+    assert_eq!(new.cert().name().as_str(), "phone");
+    assert!(matches!(
+        new.cert().role(),
+        net_core::DeviceRole::Limited(_)
+    ));
+    assert!(
+        stderr(&bundle).contains("run `net device install -` there"),
+        "{}",
+        stderr(&bundle)
+    );
+    let by_key = paired.machine.run(&["root", "bundle", "--for", &phone]);
+    assert_eq!(stdout(&by_key), text);
+
+    let out = dir.file("phone.new");
+    let to_file = [
+        "root",
+        "bundle",
+        "--for",
+        "phone",
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let written = paired.machine.run(&to_file);
+    assert!(written.status.success(), "{}", stderr(&written));
+    assert!(stdout(&written).is_empty());
+    assert_eq!(std::fs::read(&out).unwrap(), new.to_canonical_bytes());
+    let twice = paired.machine.run(&to_file);
+    assert_eq!(twice.status.code(), Some(1));
+    assert!(stderr(&twice).contains("already exists. Nothing was changed."));
+
+    for unknown in ["lost", "tablet", &paired.lost] {
+        let refused = paired.machine.run(&["root", "bundle", "--for", unknown]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(stdout(&refused).is_empty());
+        assert!(
+            stderr(&refused).contains(&format!(
+                "the last rotation made no certificate for `{unknown}`."
+            )),
+            "{}",
+            stderr(&refused)
+        );
+    }
+
+    let install = device(
+        &paired.phone,
+        &["install", "--from-file", out.to_str().unwrap()],
+    );
+    assert!(install.status.success(), "{}", stderr(&install));
+    let err = stderr(&install);
+    for expected in [
+        format!(
+            "The proof in {} was replaced: it follows a rotation of the root key (number 1).",
+            stored.display()
+        ),
+        "The revocation list of this device was signed by the old root key and was removed."
+            .to_string(),
+        "Stop it and start it again.".to_string(),
+    ] {
+        assert!(err.contains(&expected), "missing `{expected}` in:\n{err}");
+    }
+    assert_eq!(std::fs::read(&stored).unwrap(), new.to_canonical_bytes());
+    assert!(!listed.exists());
+
+    for proof in [&paired.old_proof, text.trim()] {
+        let refused = device(&paired.phone, &["install", proof]);
+        assert_eq!(refused.status.code(), Some(1));
+        assert!(
+            stderr(&refused).contains(&format!(
+                "{} already exists. Nothing was changed.",
+                stored.display()
+            )),
+            "{}",
+            stderr(&refused)
+        );
+        assert_eq!(std::fs::read(&stored).unwrap(), new.to_canonical_bytes());
+    }
+}
+
+#[test]
+fn a_new_proof_of_another_device_does_not_replace_a_proof() {
+    let paired = paired("rotate-install-foreign");
+    let dir = &paired.machine.dir;
+    let before = std::fs::read(dir.file("phone.proof")).unwrap();
+    let rotate = paired.machine.run(&["root", "rotate", "--yes"]);
+    assert!(rotate.status.success(), "{}", stderr(&rotate));
+    let desktop = paired.machine.run(&["root", "bundle", "--for", "desktop"]);
+    assert!(desktop.status.success(), "{}", stderr(&desktop));
+
+    let refused = device(&paired.phone, &["install", stdout(&desktop).trim()]);
+
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        stderr(&refused).contains("already exists. Nothing was changed."),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(std::fs::read(dir.file("phone.proof")).unwrap(), before);
+}
+
+#[test]
+fn root_rotate_refuses_without_the_next_key_or_with_a_wrong_passphrase() {
+    let paired = paired("rotate-refused");
+    let dir = &paired.machine.dir;
+    let root_dir = dir.file("root");
+    let before = (plain_files(&root_dir), plain_files(&dir.0));
+
+    let wrong = net_env(&dir.file("node.key"), &root_dir)
+        .env("NET_ROOT_PASSPHRASE", "another passphrase")
+        .args(["root", "rotate", "--yes"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(stdout(&wrong).is_empty());
+    assert_eq!(stderr(&wrong), "Error: wrong passphrase.\n");
+    assert_eq!((plain_files(&root_dir), plain_files(&dir.0)), before);
+
+    let next = std::fs::read(root_dir.join("next.key")).unwrap();
+    std::fs::remove_file(root_dir.join("next.key")).unwrap();
+    let kept = plain_files(&root_dir);
+    let missing = paired.machine.run(&["root", "rotate", "--yes"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stdout(&missing).is_empty());
+    assert_eq!(
+        stderr(&missing),
+        format!(
+            "Error: the next key is not on this device ({}), and a rotation needs it. Nothing was changed.\n\
+             Bring `next.key` back from your backup with `net root import` in an empty directory.\n",
+            root_dir.display()
+        )
+    );
+    assert_eq!(plain_files(&root_dir), kept);
+
+    std::fs::write(root_dir.join("next.key"), next).unwrap();
+    let rotate = paired.machine.run(&["root", "rotate", "--yes"]);
+    assert!(rotate.status.success(), "{}", stderr(&rotate));
+}
+
+#[test]
+fn root_rotate_without_an_identity_points_to_root_init() {
+    let dir = TempDir::new("rotate-no-root");
+
+    let output = net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["root", "rotate", "--yes"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("net root init"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!dir.file("root").exists());
+    assert!(!dir.file("node.key").exists());
+}
+
+#[test]
+fn root_rotate_encrypts_a_plain_store_of_an_older_version() {
+    let dir = TempDir::new("rotate-old-store");
+    old_store(&dir.file("root"));
+
+    let output = net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["root", "rotate", "--yes"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "Rotated to root key number 1. 0 devices got a new certificate.\n"
+    );
+    let err = stderr(&output);
+    for text in [
+        "The root keys of this identity are not encrypted. The rotation encrypts them: choose a passphrase.",
+        "This machine has no device proof, so there was none to replace.",
+    ] {
+        assert!(err.contains(text), "missing `{text}` in:\n{err}");
+    }
+    assert!(!err.contains("To use a device now"), "{err}");
+    let show = root(&dir, &["show"]);
+    assert!(show.status.success(), "{}", stderr(&show));
+    let shown = stdout(&show);
+    assert!(shown.contains(OLD_PERSON), "{shown}");
+    assert!(shown.contains("\nencrypted: yes\n"), "{shown}");
+    assert!(dir.file("root").join("key.log").exists());
 }
