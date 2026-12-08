@@ -232,6 +232,20 @@ pub enum Error {
         source: Source,
     },
 
+    /// A recovery phrase does not have 7 words.
+    #[error("a recovery phrase has 7 words, and this text has {words}")]
+    PhraseLength {
+        /// The number of words in the text.
+        words: usize,
+    },
+
+    /// A word of a recovery phrase is not in the word list.
+    #[error("word {position} of the recovery phrase is not in the word list")]
+    PhraseWord {
+        /// The position of the word in the text, from 1.
+        position: usize,
+    },
+
     /// The text is not a backup of a root key.
     #[error("the text is not a backup of a root key")]
     InvalidBackup,
