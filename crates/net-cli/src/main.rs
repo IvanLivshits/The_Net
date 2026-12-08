@@ -9,6 +9,7 @@ mod passphrase;
 mod proof;
 mod qr;
 mod reset;
+mod rotate;
 #[cfg(test)]
 mod testing;
 
@@ -56,14 +57,18 @@ use crate::{
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{
-        installed, node_config, own_copy, proof_path, read_text, refuse_proof, revocation,
-        revoked_path, seed_list,
+        catch_up, drop_outdated_list, installed, node_config, own_copy, proof_path, read_text,
+        refresh_own, refuse_proof, revocation, revoked_path, seed_list,
     },
     qr::Matrix,
     reset::{
         Asking, Files, Moved, OldKey, REVOKE_QUESTION, ROOT_KEYS_STAY, forgot, join_failed, no_key,
         offers_to_revoke, owner, permitted, previous_owner_hint, question, read_line, report,
         reset_for_join, revoke_failed, revoke_hint, revoked_here, settle_old_key,
+    },
+    rotate::{
+        NO_BUNDLE, OwnProof, PLAIN_KEYS, bundle_notice, caught_up, next_steps, no_device, no_next,
+        not_caught_up, own_text, pick, replaced_notice, report_text, rotation_refusal,
     },
 };
 
@@ -81,13 +86,13 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Listen => {
-            let node = bind(key_file(cli.key_file), cli.relay, cli.port).await?;
+            let node = bind(node_args(cli.root_dir, cli.key_file, cli.relay, cli.port)).await?;
             let result = listen(&node).await;
             node.close().await;
             result
         }
         Cmd::Dial { key, count } => {
-            let node = bind(key_file(cli.key_file), cli.relay, cli.port).await?;
+            let node = bind(node_args(cli.root_dir, cli.key_file, cli.relay, cli.port)).await?;
             let result = dial(&node, key, count).await;
             node.close().await;
             result
@@ -100,6 +105,12 @@ async fn main() -> Result<()> {
         Cmd::Root {
             cmd: RootCmd::Import { expect },
         } => root_import(cli.root_dir, expect).await,
+        Cmd::Root {
+            cmd: RootCmd::Rotate { yes },
+        } => root_rotate(cli.root_dir, key_file(cli.key_file), yes).await,
+        Cmd::Root {
+            cmd: RootCmd::Bundle { device, out },
+        } => root_bundle(cli.root_dir, device, out).await,
         Cmd::Device {
             cmd:
                 DeviceCmd::Issue {
@@ -122,11 +133,7 @@ async fn main() -> Result<()> {
             cmd: DeviceCmd::Reset { yes },
         } => device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
         Cmd::Devices { offline } => {
-            let node = NodeArgs {
-                key_file: key_file(cli.key_file),
-                relay: cli.relay,
-                port: cli.port,
-            };
+            let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
             devices(cli.root_dir, node, offline).await
         }
         Cmd::Pair {
@@ -137,11 +144,7 @@ async fn main() -> Result<()> {
                     qr_invert,
                 },
         } => {
-            let node = NodeArgs {
-                key_file: key_file(cli.key_file),
-                relay: cli.relay,
-                port: cli.port,
-            };
+            let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
             let qr = qr.then_some(qr_invert);
             pair_invite(cli.root_dir, node, device_role(limited), qr).await
         }
@@ -154,22 +157,33 @@ async fn main() -> Result<()> {
                     yes,
                 },
         } => {
+            let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
             let root = std::path::absolute(cli.root_dir.unwrap_or_else(default_root_dir))?;
             let reset = reset.then_some(ResetFirst { yes, root });
-            let node = NodeArgs {
-                key_file: key_file(cli.key_file),
-                relay: cli.relay,
-                port: cli.port,
-            };
             pair_join(node, Zeroizing::new(invite), name, reset).await
         }
     }
 }
 
 struct NodeArgs {
+    root_dir: PathBuf,
     key_file: PathBuf,
     relay: Option<RelayAddr>,
     port: Option<u16>,
+}
+
+fn node_args(
+    root_dir: Option<PathBuf>,
+    key: Option<PathBuf>,
+    relay: Option<RelayAddr>,
+    port: Option<u16>,
+) -> NodeArgs {
+    NodeArgs {
+        root_dir: root_dir.unwrap_or_else(default_root_dir),
+        key_file: key_file(key),
+        relay,
+        port,
+    }
 }
 
 fn key_file(key_file: Option<PathBuf>) -> PathBuf {
@@ -265,6 +279,94 @@ fn import(store: &RootStore, dir: &Path, expect: Option<&PersonId>) -> Result<Pe
         .map_err(refuse)
 }
 
+async fn root_rotate(root_dir: Option<PathBuf>, key_file: PathBuf, yes: bool) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    tokio::task::spawn_blocking(move || rotate(&dir, &key_file, issued_at, yes)).await?
+}
+
+fn rotate(dir: &Path, key_file: &Path, issued_at: u64, yes: bool) -> Result<()> {
+    let store = RootStore::new(dir);
+    let status = store.status().map_err(refuse)?;
+    if !status.next_on_device() {
+        bail!(no_next(dir));
+    }
+    rotate::permitted(yes, stdin().is_terminal(), || {
+        eprint!("{}", rotate::question());
+        read_line(stdin().lock())
+    })
+    .map_err(|refusal| anyhow!(refusal))?;
+
+    let passphrase = if status.encrypted() {
+        unlock().map_err(ask_failed)?
+    } else {
+        eprintln!("{PLAIN_KEYS}");
+        choose().map_err(ask_failed)?
+    };
+    let own = load_identity(key_file)?.id();
+    let report = store
+        .rotate(own, issued_at, &passphrase)
+        .map_err(|error| match error {
+            Error::NextNotOnDevice { dir } => anyhow!(no_next(&dir)),
+            error => refuse(error),
+        })?;
+    println!("{}", report_text(&report));
+
+    let path = std::path::absolute(proof_path(key_file))?;
+    let replaced = refresh_own(&store, key_file, own).map_err(refuse_proof)?;
+    let own_proof = match (replaced, installed(&path, Some(own))?) {
+        (true, _) => OwnProof::Replaced,
+        (false, Some(_)) => OwnProof::NoCertificate,
+        (false, None) => OwnProof::NoProof,
+    };
+    if replaced {
+        drop_outdated_list(key_file, &DeviceProof::load(&path).map_err(refuse_proof)?)?;
+        if let Some(list) = seed_list(&store, key_file, own)? {
+            eprintln!("{}", seeded_notice(&list));
+        }
+    }
+    eprintln!("{}", own_text(own_proof, &path));
+    if let Some(bundle) = store.rotation_bundle().map_err(refuse)? {
+        eprintln!("{}", next_steps(&bundle, own));
+    }
+    Ok(())
+}
+
+async fn root_bundle(
+    root_dir: Option<PathBuf>,
+    wanted: String,
+    out: Option<PathBuf>,
+) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let target = out.clone();
+    let proof =
+        tokio::task::spawn_blocking(move || bundled(&dir, &wanted, target.as_deref())).await??;
+    eprintln!("{}", bundle_notice(&proof, out.as_deref()));
+    if out.is_none() {
+        println!("{proof}");
+    }
+    Ok(())
+}
+
+fn bundled(dir: &Path, wanted: &str, out: Option<&Path>) -> Result<DeviceProof> {
+    if let Some(path) = out
+        && path.try_exists()?
+    {
+        bail!(file_exists(path));
+    }
+    let Some(bundle) = RootStore::new(dir).rotation_bundle().map_err(refuse)? else {
+        bail!(NO_BUNDLE);
+    };
+    let node = pick(wanted, &bundle).map_err(|reason| anyhow!(no_device(&reason)))?;
+    let proof = bundle
+        .proof_for(node)
+        .ok_or_else(|| anyhow!(no_device(&rotate::NoDevice::Unknown(wanted.to_string()))))?;
+    if let Some(path) = out {
+        proof.save(path).map_err(not_saved)?;
+    }
+    Ok(proof)
+}
+
 async fn device_issue(
     root_dir: Option<PathBuf>,
     node: NodeId,
@@ -325,9 +427,12 @@ async fn device_install(
     let path = std::path::absolute(proof_path(&key_file))?;
     let target = path.clone();
 
-    let proof =
+    let (proof, replaced) =
         tokio::task::spawn_blocking(move || install(&key_file, &target, text, from_file)).await??;
-    eprintln!("{}", install_notice(&proof, &path));
+    match replaced {
+        Some(list_removed) => eprintln!("{}", replaced_notice(&proof, &path, list_removed)),
+        None => eprintln!("{}", install_notice(&proof, &path)),
+    }
     Ok(())
 }
 
@@ -336,22 +441,36 @@ fn install(
     path: &Path,
     text: Option<String>,
     from_file: Option<PathBuf>,
-) -> Result<DeviceProof> {
-    if path.try_exists()? {
+) -> Result<(DeviceProof, Option<bool>)> {
+    let stored = path.try_exists()?;
+    if stored && !key_file.try_exists()? {
         bail!(file_exists(path));
     }
-
     let proof = match (from_file, text.as_deref()) {
         (Some(file), _) => DeviceProof::load(&file),
         (None, Some("-")) => read_text(stdin().lock())?.parse(),
         (None, Some(text)) => text.parse(),
         (None, None) => bail!("no proof was given."),
-    }
-    .map_err(refuse_proof)?;
+    };
+    let proof = match proof {
+        Ok(proof) => proof,
+        Err(_) if stored => bail!(file_exists(path)),
+        Err(error) => return Err(refuse_proof(error)),
+    };
 
-    let identity = load_identity(key_file)?;
-    proof.install(path, &identity.id()).map_err(refuse_proof)?;
-    Ok(proof)
+    let own = load_identity(key_file)?.id();
+    if !stored {
+        proof.install(path, &own).map_err(refuse_proof)?;
+        return Ok((proof, None));
+    }
+    match proof.update(path, &own) {
+        Ok(()) => {
+            let list_removed = drop_outdated_list(key_file, &proof)?;
+            Ok((proof, Some(list_removed)))
+        }
+        Err(error @ Error::WriteFile { .. }) => Err(error.into()),
+        Err(_) => bail!(file_exists(path)),
+    }
 }
 
 async fn device_show(key_file: PathBuf) -> Result<()> {
@@ -414,7 +533,7 @@ async fn devices(root_dir: Option<PathBuf>, args: NodeArgs, offline: bool) -> Re
     let mut probes = Vec::new();
     if !nodes.is_empty() {
         eprintln!("{}", checking_notice(nodes.len()));
-        let node = bind(args.key_file, args.relay, args.port).await?;
+        let node = bind(args).await?;
         let found = node.probe(&nodes, PROBE_LIMIT).await;
         node.close().await;
         probes.extend(
@@ -437,6 +556,7 @@ fn revoke(dir: &Path, key_file: &Path, wanted: &str) -> Result<()> {
     let devices = store.devices().map_err(refuse)?;
     let list = store.revocation_list().map_err(refuse)?;
     let own = load_identity(key_file)?.id();
+    own_files(dir, key_file, own);
     let target = resolve(wanted, &devices, list.as_ref(), own)
         .map_err(|reason| anyhow!(no_target(&reason)))?;
 
@@ -518,7 +638,7 @@ async fn pair_invite(
     let passphrase =
         tokio::task::spawn_blocking(move || prepare_root(&root, &key, issued_at)).await??;
 
-    let node = bind(args.key_file, args.relay, args.port).await?;
+    let node = bind(args).await?;
     let issuer = issuer(RootStore::new(&dir), passphrase, issued_at, SystemTime::now);
     let result = invite(&node, role, not_revoked(RootStore::new(&dir)), issuer, qr).await;
     node.close().await;
@@ -531,6 +651,7 @@ fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Pa
     let person = *store.status().map_err(refuse)?.person_id();
     let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
     let identity = load_identity(key_file)?;
+    own_files(dir, key_file, identity.id());
     let path = std::path::absolute(proof_path(key_file))?;
 
     let own = Own {
@@ -614,7 +735,7 @@ async fn join_and_install(
     name: DeviceName,
     path: &Path,
 ) -> Result<DeviceProof> {
-    let node = bind(args.key_file, args.relay, args.port).await?;
+    let node = bind(args).await?;
     let own = node.id();
     let joined = node
         .join(invite, name, |code| eprintln!("{}", code_notice(code)))
@@ -710,6 +831,7 @@ fn ask_failed(error: PassphraseError) -> anyhow::Error {
 
 fn refuse(error: Error) -> anyhow::Error {
     let text = root_refusal(&error)
+        .or_else(|| rotation_refusal(&error))
         .or_else(|| devices_refusal(&error))
         .or_else(|| revoke_refusal(&error));
     match text {
@@ -718,11 +840,28 @@ fn refuse(error: Error) -> anyhow::Error {
     }
 }
 
-async fn bind(key_file: PathBuf, relay: Option<RelayAddr>, port: Option<u16>) -> Result<Node> {
-    let identity = load_identity(&key_file)?;
-    let config = tokio::task::spawn_blocking(move || node_config(identity, &key_file, relay, port))
-        .await??;
+async fn bind(args: NodeArgs) -> Result<Node> {
+    let identity = load_identity(&args.key_file)?;
+    let config = tokio::task::spawn_blocking(move || {
+        own_files(&args.root_dir, &args.key_file, identity.id());
+        node_config(identity, &args.key_file, args.relay, args.port)
+    })
+    .await??;
     Ok(Node::bind(config).await?)
+}
+
+fn own_files(root_dir: &Path, key_file: &Path, own: NodeId) {
+    match catch_up(&RootStore::new(root_dir), key_file, own) {
+        Ok((replaced, list)) => {
+            if replaced {
+                eprintln!("{}", caught_up(&proof_path(key_file)));
+            }
+            if let Some(list) = list {
+                eprintln!("{}", seeded_notice(&list));
+            }
+        }
+        Err(error) => eprintln!("{}", not_caught_up(&error)),
+    }
 }
 
 async fn listen(node: &Node) -> Result<()> {

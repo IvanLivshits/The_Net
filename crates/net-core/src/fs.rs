@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::{
-    fs::{DirBuilder, File, OpenOptions, hard_link, remove_file, rename},
+    fs::{DirBuilder, File, OpenOptions, TryLockError, hard_link, remove_file, rename},
     io::{self, Read, Write},
     path::{Path, PathBuf},
 };
@@ -56,6 +56,38 @@ pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
 
 pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     sync_dir(path)
+}
+
+pub(crate) struct Locked {
+    _file: File,
+}
+
+pub(crate) enum Claim {
+    Taken(Locked),
+    Busy,
+    Missing,
+}
+
+pub(crate) fn claim(path: &Path, create: bool) -> io::Result<Claim> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    if create {
+        options.write(true).create(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !create => {
+            return Ok(Claim::Missing);
+        }
+        Err(error) => return Err(error),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Claim::Taken(Locked { _file: file })),
+        Err(TryLockError::WouldBlock) => Ok(Claim::Busy),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 pub(crate) struct Replacing {
@@ -148,7 +180,7 @@ fn private_file(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = private_file(path)?;
     file.write_all(bytes)?;
     file.flush()?;
@@ -225,8 +257,8 @@ mod tests {
     };
 
     use super::{
-        Replacing, begin_replace, create, create_private_dir, read_limited, read_secret,
-        testing::TempDir, tmp_path, write_new, write_private,
+        Claim, Replacing, begin_replace, claim, create, create_private_dir, read_limited,
+        read_secret, testing::TempDir, tmp_path, write_new, write_private,
     };
 
     fn names(dir: &Path) -> Vec<String> {
@@ -545,6 +577,60 @@ mod tests {
         let mut replacing = begin_replace(&path).unwrap();
         replacing.write(b"list").unwrap();
         replacing.commit().unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_lock_file_that_is_absent_is_claimed_only_when_it_may_be_created() {
+        let dir = TempDir::new("claim-missing");
+        let path = dir.file("rotation.lock");
+
+        assert!(matches!(claim(&path, false), Ok(Claim::Missing)));
+        assert!(!path.exists());
+
+        assert!(matches!(claim(&path, true), Ok(Claim::Taken(_))));
+        assert!(path.exists());
+        assert!(matches!(claim(&path, false), Ok(Claim::Taken(_))));
+    }
+
+    #[test]
+    fn a_claimed_lock_is_busy_until_its_holder_drops_it() {
+        let dir = TempDir::new("claim-busy");
+        let path = dir.file("rotation.lock");
+        write(&path, b"kept").unwrap();
+
+        let Ok(Claim::Taken(held)) = claim(&path, true) else {
+            panic!("the lock was not free");
+        };
+        assert!(matches!(claim(&path, false), Ok(Claim::Busy)));
+        assert!(matches!(claim(&path, true), Ok(Claim::Busy)));
+
+        drop(held);
+        assert!(matches!(claim(&path, false), Ok(Claim::Taken(_))));
+        assert_eq!(read(&path).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_lock_in_a_directory_that_is_absent_is_an_error_when_it_must_be_created() {
+        let dir = TempDir::new("claim-no-dir");
+        let path = dir.file("absent").join("rotation.lock");
+
+        assert!(matches!(claim(&path, false), Ok(Claim::Missing)));
+        let error = claim(&path, true).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_lock_file_is_for_the_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("claim-mode");
+        let path = dir.file("rotation.lock");
+
+        let _held = claim(&path, true).unwrap();
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);

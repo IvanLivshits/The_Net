@@ -453,6 +453,22 @@ pub enum Error {
     #[error("the registry of devices is full")]
     DevicesFull,
 
+    /// A rotation of the root key runs now in another process.
+    #[error("{} is locked: a rotation of the root key runs now", .path.display())]
+    RotationInProgress {
+        /// The lock file of the rotation.
+        path: PathBuf,
+    },
+
+    /// The file holds something other than the bundle of the last rotation.
+    #[error("{} is not a valid rotation bundle: {reason}", .path.display())]
+    InvalidBundleFile {
+        /// The file of the bundle.
+        path: PathBuf,
+        /// What is wrong with the file.
+        reason: &'static str,
+    },
+
     /// The root machine refused to let this device join the person.
     #[error("the root machine refused: {0}")]
     PairRefused(PairFailure),

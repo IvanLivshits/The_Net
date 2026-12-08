@@ -7,12 +7,14 @@ use iroh::endpoint::{
 use crate::{
     access::admit,
     device_proof::DeviceProof,
+    error::Error,
     event::Direction,
     id::NodeId,
     peer::Peer,
     person::PersonId,
     ping::PEER_TIMEOUT,
     registry::{Entry, REVOKED, Registry},
+    rotation::KeyLog,
 };
 
 pub(crate) const ALPN: &[u8] = b"thenet/0";
@@ -34,13 +36,21 @@ pub(crate) const NOT_A_PROOF: &str = "the proof is not a device proof";
 pub(crate) const NOT_VALID: &str = "the proof is not valid";
 pub(crate) const FOREIGN: &str = "the proof is for another node";
 const NOT_CHECKED: &str = "the proof could not be checked";
+pub(crate) const OUTDATED_ROOT: &str =
+    "the certificate of the peer is of a root key that the person rotated away from";
+pub(crate) const NEWER_ROOT: &str =
+    "the certificate of the peer is of a newer root key: this device missed a rotation";
+pub(crate) const OTHER_ROOT: &str =
+    "the certificate of the peer is not signed by the root key that this device knows";
 
 type Outcome<T> = Result<T, &'static str>;
+type Standing = Result<(), &'static str>;
 
 #[derive(Debug)]
 pub(crate) struct Hello {
     frame: Vec<u8>,
     person: Option<PersonId>,
+    log: Option<Arc<KeyLog>>,
     registry: Arc<Registry>,
 }
 
@@ -49,6 +59,7 @@ impl Hello {
         Self {
             frame: frame(proof),
             person: proof.map(|proof| proof.cert().person_id()),
+            log: proof.map(|proof| Arc::new(proof.log().clone())),
             registry,
         }
     }
@@ -56,13 +67,14 @@ impl Hello {
     fn admitted(
         &self,
         conn: &Connection,
-        peer: &Peer,
+        (peer, standing): &(Peer, Standing),
         direction: Direction,
     ) -> Result<Entry, Refusal> {
         let person = peer.person();
         let rejected = |reason| Refusal::Rejected { person, reason };
 
         admit(self.person, person).map_err(rejected)?;
+        standing.map_err(rejected)?;
         self.registry
             .enter(conn, peer.node(), person, direction)
             .ok_or_else(|| rejected(REVOKED))
@@ -106,9 +118,9 @@ pub(crate) async fn greet(conn: &Connection, own: &Hello) -> Result<Admitted, Re
     let outcome = within(async {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|_| CLOSED)?;
         write(&mut send, &own.frame).await?;
-        let peer = read(&mut recv, remote).await?;
-        let entry = own.admitted(conn, &peer, Direction::Outgoing)?;
-        Ok((peer, entry))
+        let seen = read(&mut recv, remote, own.log.clone()).await?;
+        let entry = own.admitted(conn, &seen, Direction::Outgoing)?;
+        Ok((seen.0, entry))
     })
     .await;
     settle(conn, outcome.map_err(|refusal| heard(conn, refusal)))
@@ -118,10 +130,10 @@ pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Admitted, R
     let remote = NodeId::new(conn.remote_id());
     let outcome = within(async {
         let (mut send, mut recv) = conn.accept_bi().await.map_err(|_| CLOSED)?;
-        let peer = read(&mut recv, remote).await?;
-        let entry = own.admitted(conn, &peer, Direction::Incoming)?;
+        let seen = read(&mut recv, remote, own.log.clone()).await?;
+        let entry = own.admitted(conn, &seen, Direction::Incoming)?;
         write(&mut send, &own.frame).await?;
-        Ok((peer, entry))
+        Ok((seen.0, entry))
     })
     .await;
     settle(conn, outcome)
@@ -165,7 +177,11 @@ async fn write(send: &mut SendStream, frame: &[u8]) -> Outcome<()> {
     send.finish().map_err(|_| CLOSED)
 }
 
-async fn read(recv: &mut RecvStream, remote: NodeId) -> Outcome<Peer> {
+async fn read(
+    recv: &mut RecvStream,
+    remote: NodeId,
+    own: Option<Arc<KeyLog>>,
+) -> Outcome<(Peer, Standing)> {
     let [version, has_proof] = array(recv).await?;
     if version != VERSION {
         return Err(UNKNOWN_VERSION);
@@ -190,15 +206,14 @@ async fn read(recv: &mut RecvStream, remote: NodeId) -> Outcome<Peer> {
         Err(ReadToEndError::Read(_)) => return Err(CLOSED),
     }
 
-    let proof = match proof {
-        Some(bytes) => Some(
-            tokio::task::spawn_blocking(move || check(&bytes, remote))
-                .await
-                .map_err(|_| NOT_CHECKED)??,
-        ),
-        None => None,
+    let Some(bytes) = proof else {
+        return Ok((Peer::new(remote, None), Ok(())));
     };
-    Ok(Peer::new(remote, proof))
+    let (proof, standing) =
+        tokio::task::spawn_blocking(move || check(&bytes, remote, own.as_deref()))
+            .await
+            .map_err(|_| NOT_CHECKED)??;
+    Ok((Peer::new(remote, Some(proof)), standing))
 }
 
 async fn array<const N: usize>(recv: &mut RecvStream) -> Outcome<[u8; N]> {
@@ -214,13 +229,26 @@ fn cut_short(error: ReadExactError) -> &'static str {
     }
 }
 
-fn check(bytes: &[u8], remote: NodeId) -> Outcome<DeviceProof> {
+fn check(bytes: &[u8], remote: NodeId, own: Option<&KeyLog>) -> Outcome<(DeviceProof, Standing)> {
     let proof = DeviceProof::from_canonical_bytes(bytes).map_err(|_| NOT_A_PROOF)?;
     proof.verify().map_err(|_| NOT_VALID)?;
     if proof.cert().node() != remote {
         return Err(FOREIGN);
     }
-    Ok(proof)
+    let standing = standing(&proof, own);
+    Ok((proof, standing))
+}
+
+fn standing(proof: &DeviceProof, own: Option<&KeyLog>) -> Standing {
+    let Some(own) = own.filter(|own| own.person_id() == proof.cert().person_id()) else {
+        return Ok(());
+    };
+    match proof.cert().verify(own) {
+        Ok(()) => Ok(()),
+        Err(Error::OutdatedRootSeq { .. }) => Err(OUTDATED_ROOT),
+        Err(Error::UnknownRootSeq(_)) => Err(NEWER_ROOT),
+        Err(_) => Err(OTHER_ROOT),
+    }
 }
 
 #[cfg(test)]
@@ -236,13 +264,17 @@ mod tests {
     };
 
     use super::{
-        ALPN, CLOSED, FOREIGN, Hello, MALFORMED, NO_HELLO, NOT_A_PROOF, NOT_VALID, Refusal,
-        TOO_LARGE, UNKNOWN_VERSION, check, frame, greet,
+        ALPN, CLOSED, FOREIGN, Hello, MALFORMED, NEWER_ROOT, NO_HELLO, NOT_A_PROOF, NOT_VALID,
+        OTHER_ROOT, OUTDATED_ROOT, Refusal, TOO_LARGE, UNKNOWN_VERSION, check, frame, greet,
+        standing,
     };
     use crate::{
         access::{ANOTHER_PERSON, Access, NO_PROOF},
         config::{Discovery, LocalDirectory, NodeConfig},
-        device_proof::testing::{proof_for, proof_of},
+        device_proof::{
+            DeviceProof,
+            testing::{proof_after_rotation, proof_for, proof_of},
+        },
         error::Error,
         event::{Direction, Events, NetEvent},
         id::NodeId,
@@ -353,11 +385,14 @@ mod tests {
         let mut changed = bytes.clone();
         changed[3 + 69 + 2 + 85] ^= 0x01;
 
-        assert_eq!(check(&bytes, peer), Ok(proof));
-        assert_eq!(check(&bytes, Identity::generate().id()), Err(FOREIGN));
-        assert_eq!(check(&changed, peer), Err(NOT_VALID));
-        assert_eq!(check(&bytes[..bytes.len() - 1], peer), Err(NOT_A_PROOF));
-        assert_eq!(check(&[], peer), Err(NOT_A_PROOF));
+        assert_eq!(check(&bytes, peer, None), Ok((proof, Ok(()))));
+        assert_eq!(check(&bytes, Identity::generate().id(), None), Err(FOREIGN));
+        assert_eq!(check(&changed, peer, None), Err(NOT_VALID));
+        assert_eq!(
+            check(&bytes[..bytes.len() - 1], peer, None),
+            Err(NOT_A_PROOF)
+        );
+        assert_eq!(check(&[], peer, None), Err(NOT_A_PROOF));
     }
 
     #[tokio::test]
@@ -1093,6 +1128,7 @@ mod tests {
         let hello = Hello {
             frame: foreign,
             person: None,
+            log: None,
             registry: Arc::default(),
         };
 
@@ -1100,5 +1136,139 @@ mod tests {
             greet(&conn, &hello).await.unwrap_err(),
             Refusal::Failed(CLOSED)
         );
+    }
+
+    #[test]
+    fn a_certificate_is_checked_against_the_log_of_this_device_only_for_its_own_person() {
+        let peer = Identity::generate().id();
+        let (old, new) = (proof_of(ALICE, peer), proof_after_rotation(ALICE, peer));
+
+        assert_eq!(standing(&old, None), Ok(()));
+        assert_eq!(standing(&old, Some(old.log())), Ok(()));
+        assert_eq!(standing(&new, Some(new.log())), Ok(()));
+        assert_eq!(standing(&old, Some(new.log())), Err(OUTDATED_ROOT));
+        assert_eq!(standing(&new, Some(old.log())), Err(NEWER_ROOT));
+        assert_eq!(standing(&proof_of(BOB, peer), Some(new.log())), Ok(()));
+        assert_eq!(
+            check(&old.to_canonical_bytes(), peer, Some(new.log())),
+            Ok((old, Err(OUTDATED_ROOT)))
+        );
+    }
+
+    #[test]
+    fn a_certificate_of_another_branch_of_the_log_is_not_of_the_root_key_that_is_known() {
+        use crate::{
+            device_cert::{DeviceCert, DeviceRole},
+            person::InceptionRecord,
+            root::RootKey,
+            rotation::KeyLog,
+        };
+        let key = |seed: u8| RootKey::from_seed([seed; 32]);
+        let start = KeyLog::from(InceptionRecord::new(&key(1).public(), &key(2).public()));
+        let branch = |second: u8| {
+            let log = start.rotate_to(&key(2), &key(second).public()).unwrap();
+            log.rotate_to(&key(second), &key(second + 1).public())
+                .unwrap()
+        };
+        let (own, other) = (branch(10), branch(20));
+        let peer = Identity::generate().id();
+        let name = "laptop".parse().unwrap();
+        let cert = DeviceCert::issue(&key(20), &other, peer, DeviceRole::Full, name, 1).unwrap();
+        let proof = DeviceProof::new(other, cert);
+        proof.verify().unwrap();
+
+        assert_eq!(standing(&proof, Some(&own)), Err(OTHER_ROOT));
+    }
+
+    async fn device(directory: &LocalDirectory, proof: fn(u8, NodeId) -> DeviceProof) -> Node {
+        let identity = Identity::generate();
+        let proof = Some(proof(ALICE, identity.id()));
+        Node::bind(NodeConfig {
+            identity,
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+            proof,
+            revocation: None,
+            revocation_file: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn after_a_rotation_a_node_accepts_a_new_proof_and_rejects_an_old_one() {
+        let directory = LocalDirectory::new();
+        let root = device(&directory, proof_after_rotation).await;
+        let updated = device(&directory, proof_after_rotation).await;
+        let behind = device(&directory, proof_of).await;
+        let mut events = root.events();
+
+        let mut conn = updated.dial(root.id()).await.unwrap();
+        conn.ping().await.unwrap();
+        assert_eq!(
+            hello_event(&mut events).await,
+            NetEvent::PeerIdentified {
+                peer: updated.id(),
+                person: Some(person(ALICE)),
+                direction: Direction::Incoming
+            }
+        );
+
+        let error = behind.dial(root.id()).await.unwrap_err();
+        assert!(matches!(error, Error::RejectedByPeer), "{error}");
+        assert_eq!(
+            hello_event(&mut events).await,
+            NetEvent::PeerRejected {
+                peer: behind.id(),
+                person: Some(person(ALICE)),
+                reason: OUTDATED_ROOT,
+                direction: Direction::Incoming
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_that_missed_a_rotation_rejects_a_peer_with_a_newer_proof() {
+        let directory = LocalDirectory::new();
+        let root = device(&directory, proof_after_rotation).await;
+        let behind = device(&directory, proof_of).await;
+        let mut events = behind.events();
+
+        let error = root.dial(behind.id()).await.unwrap_err();
+
+        assert!(matches!(error, Error::RejectedByPeer), "{error}");
+        assert_eq!(
+            hello_event(&mut events).await,
+            NetEvent::PeerRejected {
+                peer: root.id(),
+                person: Some(person(ALICE)),
+                reason: NEWER_ROOT,
+                direction: Direction::Incoming
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dialer_rejects_an_acceptor_whose_proof_is_older_or_newer_than_its_log() {
+        for (own, theirs, reason) in [
+            (
+                proof_after_rotation as fn(u8, NodeId) -> DeviceProof,
+                proof_of as fn(u8, NodeId) -> DeviceProof,
+                OUTDATED_ROOT,
+            ),
+            (proof_of, proof_after_rotation, NEWER_ROOT),
+        ] {
+            let directory = LocalDirectory::new();
+            let dialer = device(&directory, own).await;
+            let (id, _closed) =
+                acceptor(&directory, move |own| frame(Some(&theirs(ALICE, own)))).await;
+
+            let error = dialer.dial(id).await.unwrap_err();
+
+            assert!(
+                matches!(error, Error::PeerRejected(found) if found == reason),
+                "{error}"
+            );
+        }
     }
 }

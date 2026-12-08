@@ -1,0 +1,244 @@
+use crate::{
+    device_cert::DeviceCert,
+    device_proof::{self, DeviceProof},
+    id::NodeId,
+    issued::MAX_DEVICES,
+    rotation::KeyLog,
+};
+
+const VERSION: u8 = 0x01;
+const MAX_CERT: u64 = 8 * 1024;
+const CUT_SHORT: &str = "the bytes end too early";
+
+pub(crate) const MAX_BYTES: u64 =
+    1 + device_proof::MAX_BYTES as u64 + 2 + MAX_DEVICES as u64 * (2 + MAX_CERT);
+
+type Outcome<T> = Result<T, &'static str>;
+
+/// What the last rotation made for the devices of a person: the new key log and the new
+/// certificate of each device that is not revoked. It holds no secrets.
+///
+/// The root machine keeps it in a file. A device takes its own new proof from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotationBundle {
+    log: KeyLog,
+    certs: Vec<DeviceCert>,
+}
+
+impl RotationBundle {
+    pub(crate) fn new(log: KeyLog, certs: Vec<DeviceCert>) -> Self {
+        Self { log, certs }
+    }
+
+    /// The key log of the person after the rotation.
+    pub fn log(&self) -> &KeyLog {
+        &self.log
+    }
+
+    /// The new certificates, in the order of the registry of the root machine.
+    pub fn certs(&self) -> &[DeviceCert] {
+        &self.certs
+    }
+
+    /// The new proof of the device `node`, or `None` if the rotation made no certificate
+    /// for it.
+    pub fn proof_for(&self, node: NodeId) -> Option<DeviceProof> {
+        self.certs
+            .iter()
+            .find(|cert| cert.node() == node)
+            .map(|cert| DeviceProof::new(self.log.clone(), cert.clone()))
+    }
+
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut bytes = vec![VERSION];
+        self.log.encode_into(&mut bytes);
+        bytes.extend_from_slice(&(self.certs.len() as u16).to_be_bytes());
+        for cert in &self.certs {
+            let cert = cert.to_canonical_bytes();
+            bytes.extend_from_slice(&(cert.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(&cert);
+        }
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Outcome<Self> {
+        let (version, rest) = bytes.split_first().ok_or(CUT_SHORT)?;
+        if *version != VERSION {
+            return Err("the version is not known");
+        }
+        let (log, rest) = KeyLog::decode(rest).map_err(|_| "the key log is not valid")?;
+        let (count, mut rest) = rest.split_first_chunk::<2>().ok_or(CUT_SHORT)?;
+        let count = usize::from(u16::from_be_bytes(*count));
+        if count > MAX_DEVICES {
+            return Err("the bundle holds too many certificates");
+        }
+
+        let mut certs = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (length, after) = rest.split_first_chunk::<2>().ok_or(CUT_SHORT)?;
+            let (cert, after) = after
+                .split_at_checked(usize::from(u16::from_be_bytes(*length)))
+                .ok_or(CUT_SHORT)?;
+            let cert =
+                DeviceCert::from_canonical_bytes(cert).map_err(|_| "a certificate is not valid")?;
+            cert.verify(&log)
+                .map_err(|_| "a certificate does not verify with the key log")?;
+            certs.push(cert);
+            rest = after;
+        }
+        if !rest.is_empty() {
+            return Err("bytes follow the last certificate");
+        }
+        Ok(Self { log, certs })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RotationBundle;
+    use crate::{
+        device_cert::{DeviceCert, DeviceRole},
+        person::InceptionRecord,
+        revocation::testing::node,
+        root::RootKey,
+        rotation::KeyLog,
+    };
+
+    fn rotated() -> (KeyLog, RootKey) {
+        let next = RootKey::from_seed([2; 32]);
+        let log = KeyLog::from(InceptionRecord::new(
+            &RootKey::from_seed([1; 32]).public(),
+            &next.public(),
+        ));
+        let log = log
+            .rotate_to(&next, &RootKey::from_seed([3; 32]).public())
+            .unwrap();
+        (log, next)
+    }
+
+    fn cert(log: &KeyLog, root: &RootKey, seed: u8) -> DeviceCert {
+        let name = format!("device {seed}").parse().unwrap();
+        DeviceCert::issue(root, log, node(seed), DeviceRole::Full, name, 1_765_000_000).unwrap()
+    }
+
+    fn bundle() -> RotationBundle {
+        let (log, root) = rotated();
+        let certs = vec![cert(&log, &root, 7), cert(&log, &root, 8)];
+        RotationBundle::new(log, certs)
+    }
+
+    #[test]
+    fn the_bytes_round_trip() {
+        let bundle = bundle();
+
+        let read = RotationBundle::decode(&bundle.encode()).unwrap();
+
+        assert_eq!(read, bundle);
+        assert_eq!(read.log().root_seq(), 1);
+        assert_eq!(read.certs().len(), 2);
+    }
+
+    #[test]
+    fn a_bundle_without_certificates_round_trips() {
+        let bundle = RotationBundle::new(rotated().0, Vec::new());
+
+        assert_eq!(RotationBundle::decode(&bundle.encode()), Ok(bundle));
+    }
+
+    #[test]
+    fn a_device_gets_the_proof_with_its_own_certificate_and_the_new_log() {
+        let bundle = bundle();
+
+        let proof = bundle.proof_for(node(8)).unwrap();
+
+        proof.verify().unwrap();
+        assert_eq!(proof.cert().node(), node(8));
+        assert_eq!(proof.cert().name().as_str(), "device 8");
+        assert_eq!(proof.log(), bundle.log());
+        assert_eq!(bundle.proof_for(node(9)), None);
+    }
+
+    #[test]
+    fn the_layout_is_the_version_the_log_the_count_and_each_certificate_behind_its_length() {
+        let bundle = bundle();
+        let mut expected = vec![0x01];
+        bundle.log().encode_into(&mut expected);
+        expected.extend_from_slice(&[0, 2]);
+        for cert in bundle.certs() {
+            let cert = cert.to_canonical_bytes();
+            expected.extend_from_slice(&(cert.len() as u16).to_be_bytes());
+            expected.extend_from_slice(&cert);
+        }
+
+        assert_eq!(bundle.encode(), expected);
+    }
+
+    #[test]
+    fn bytes_that_are_cut_or_extended_do_not_parse() {
+        let bytes = bundle().encode();
+        let mut longer = bytes.clone();
+        longer.push(0);
+
+        assert_eq!(RotationBundle::decode(&[]), Err("the bytes end too early"));
+        assert_eq!(
+            RotationBundle::decode(&bytes[..bytes.len() - 1]),
+            Err("the bytes end too early")
+        );
+        assert_eq!(
+            RotationBundle::decode(&longer),
+            Err("bytes follow the last certificate")
+        );
+    }
+
+    #[test]
+    fn an_unknown_version_and_a_broken_log_are_refused() {
+        let mut bytes = bundle().encode();
+        bytes[0] = 0x02;
+        assert_eq!(
+            RotationBundle::decode(&bytes),
+            Err("the version is not known")
+        );
+
+        assert_eq!(
+            RotationBundle::decode(&[0x01, 0, 1, 9]),
+            Err("the key log is not valid")
+        );
+    }
+
+    #[test]
+    fn a_certificate_that_the_log_does_not_verify_is_refused() {
+        let (log, root) = rotated();
+        let before = KeyLog::from(log.inception().clone());
+        let old = DeviceCert::issue(
+            &RootKey::from_seed([1; 32]),
+            &before,
+            node(7),
+            DeviceRole::Full,
+            "old".parse().unwrap(),
+            1,
+        )
+        .unwrap();
+        let stale = RotationBundle::new(log.clone(), vec![old]);
+        let mut changed = RotationBundle::new(log.clone(), vec![cert(&log, &root, 7)]).encode();
+        let last = changed.len() - 1;
+        changed[last] ^= 0x01;
+
+        assert_eq!(
+            RotationBundle::decode(&stale.encode()),
+            Err("a certificate does not verify with the key log")
+        );
+        assert!(RotationBundle::decode(&changed).is_err());
+    }
+
+    #[test]
+    fn a_count_above_the_limit_is_refused() {
+        let mut bytes = vec![0x01];
+        rotated().0.encode_into(&mut bytes);
+        bytes.extend_from_slice(&4097u16.to_be_bytes());
+
+        assert_eq!(
+            RotationBundle::decode(&bytes),
+            Err("the bundle holds too many certificates")
+        );
+    }
+}

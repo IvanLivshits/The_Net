@@ -5,7 +5,7 @@ use data_encoding::BASE64URL_NOPAD;
 use crate::{
     device_cert::DeviceCert,
     error::{Error, Result},
-    fs::{read_limited, write_new},
+    fs::{promote, read_limited, stage, write_new},
     id::NodeId,
     person::InceptionRecord,
     rotation::{KeyLog, LOG_CUT_SHORT, LOG_TOO_LONG},
@@ -15,6 +15,7 @@ pub(crate) const MAX_BYTES: usize = 128 * 1024;
 const VERSION: u8 = 0x02;
 const RECORD_ONLY: u8 = 0x01;
 const PREFIX: &str = "tnd_";
+const NOT_LONGER: &str = "the key log of the proof does not continue the log of the stored proof";
 
 /// What a device shows to prove that it belongs to a person: the key log of the person and
 /// the certificate of the device. It is public, not a secret.
@@ -127,6 +128,29 @@ impl DeviceProof {
         self.save(path)
     }
 
+    /// Puts this proof in place of the proof that is stored at `path`, after a rotation of
+    /// the root key. `own` is the key of this device.
+    ///
+    /// The proof is verified first, and it must be a proof for this device. The stored
+    /// proof must be a valid proof for the same device and the same person, and the key log
+    /// of this proof must be the stored log with more rotations after it. Any other proof
+    /// is refused and the file stays. The file is replaced in one step, so a crash leaves
+    /// the old proof or the new one.
+    pub fn update(&self, path: &Path, own: &NodeId) -> Result<()> {
+        self.belongs_to(own)?;
+        let stored = Self::load(path)?;
+        stored.belongs_to(own)?;
+        if !self.log.is_longer_than(&stored.log) {
+            return Err(invalid(NOT_LONGER));
+        }
+
+        let written = stage(path, &self.to_canonical_bytes()).and_then(|tmp| promote(&tmp, path));
+        written.map_err(|source| Error::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
     pub(crate) fn belongs_to(&self, own: &NodeId) -> Result<()> {
         self.verify()?;
 
@@ -218,6 +242,21 @@ pub(crate) mod testing {
         )
         .unwrap();
         DeviceProof::new(record, cert)
+    }
+
+    pub(crate) fn proof_after_rotation(person: u8, node: NodeId) -> DeviceProof {
+        let next = RootKey::from_seed([person.wrapping_add(2); 32]);
+        let (log, _) = proof_of(person, node).log().rotate(&next).unwrap();
+        let cert = DeviceCert::issue(
+            &next,
+            &log,
+            node,
+            DeviceRole::Full,
+            "laptop".parse().unwrap(),
+            1_770_000_000,
+        )
+        .unwrap();
+        DeviceProof::new(log, cert)
     }
 }
 
@@ -914,5 +953,114 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    fn after_rotation(seed: u8, node: NodeId) -> DeviceProof {
+        let (root, next) = (RootKey::from_seed([seed; 32]), RootKey::from_seed([3; 32]));
+        let log = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
+        let (log, _) = log.rotate(&next).unwrap();
+        let cert = DeviceCert::issue(
+            &next,
+            &log,
+            node,
+            DeviceRole::Full,
+            "laptop".parse().unwrap(),
+            1_770_000_000,
+        )
+        .unwrap();
+        DeviceProof::new(log, cert)
+    }
+
+    #[test]
+    fn update_puts_a_proof_with_a_longer_log_in_place_of_the_stored_one() {
+        let dir = TempDir::new("proof-update");
+        let path = dir.file("node.proof");
+        classical().install(&path, &own()).unwrap();
+        write(dir.file("node.proof.tmp"), b"left by a crash").unwrap();
+        let new = after_rotation(1, own());
+
+        new.update(&path, &own()).unwrap();
+
+        assert_eq!(read(&path).unwrap(), new.to_canonical_bytes());
+        assert_eq!(DeviceProof::load(&path).unwrap().log().root_seq(), 1);
+        assert!(!dir.file("node.proof.tmp").exists());
+    }
+
+    #[test]
+    fn update_refuses_a_proof_that_does_not_continue_the_stored_log() {
+        let dir = TempDir::new("proof-update-refused");
+        let path = dir.file("node.proof");
+        let new = after_rotation(1, own());
+
+        for (stored, offered) in [
+            (classical(), classical()),
+            (new.clone(), classical()),
+            (new.clone(), new.clone()),
+            (classical(), after_rotation(5, own())),
+        ] {
+            let _ = std::fs::remove_file(&path);
+            stored.install(&path, &own()).unwrap();
+
+            let error = offered.update(&path, &own()).unwrap_err();
+
+            assert_eq!(
+                reason(error),
+                "the key log of the proof does not continue the log of the stored proof"
+            );
+            assert_eq!(DeviceProof::load(&path).unwrap(), stored);
+        }
+    }
+
+    #[test]
+    fn update_refuses_a_proof_or_a_stored_proof_for_another_device() {
+        let dir = TempDir::new("proof-update-foreign");
+        let path = dir.file("node.proof");
+        classical().install(&path, &own()).unwrap();
+
+        for (offered, device) in [
+            (after_rotation(1, stranger()), own()),
+            (after_rotation(1, stranger()), stranger()),
+            (after_rotation(1, own()), stranger()),
+        ] {
+            let error = offered.update(&path, &device).unwrap_err();
+
+            assert!(
+                matches!(error, Error::ProofForAnotherDevice { .. }),
+                "{error}"
+            );
+            assert_eq!(DeviceProof::load(&path).unwrap(), classical());
+        }
+    }
+
+    #[test]
+    fn update_needs_a_stored_proof_that_is_valid() {
+        let dir = TempDir::new("proof-update-missing");
+        let path = dir.file("node.proof");
+        let new = after_rotation(1, own());
+
+        let error = new.update(&path, &own()).unwrap_err();
+        assert!(matches!(error, Error::ProofMissing { .. }), "{error}");
+        assert!(!path.exists());
+
+        write(&path, b"broken").unwrap();
+        let error = new.update(&path, &own()).unwrap_err();
+        assert!(matches!(error, Error::InvalidDeviceProof(_)), "{error}");
+        assert_eq!(read(&path).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn update_refuses_a_proof_that_does_not_verify() {
+        let dir = TempDir::new("proof-update-invalid");
+        let path = dir.file("node.proof");
+        classical().install(&path, &own()).unwrap();
+        let mixed = DeviceProof::new(
+            after_rotation(1, own()).log().clone(),
+            classical().cert().clone(),
+        );
+
+        let error = mixed.update(&path, &own()).unwrap_err();
+
+        assert!(matches!(error, Error::OutdatedRootSeq { .. }), "{error}");
+        assert_eq!(DeviceProof::load(&path).unwrap(), classical());
     }
 }

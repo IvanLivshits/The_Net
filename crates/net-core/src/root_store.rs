@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     backup::RootSlot,
+    bundle::{self, RotationBundle},
     device_cert::{DeviceCert, DeviceName, DeviceRole},
     device_proof::{self, DeviceProof},
     error::{Error, Result},
@@ -27,6 +28,11 @@ const RECORD: &str = "inception.record";
 const KEY_LOG: &str = "key.log";
 const REVOKED: &str = "revoked.list";
 const DEVICES: &str = "devices.list";
+const BUNDLE: &str = "rotation.bundle";
+
+mod rotate;
+
+pub use rotate::RotationReport;
 
 /// The directory that holds the identity of a person: the current root key, the next root key
 /// and the inception record. The keys are encrypted with a passphrase.
@@ -34,6 +40,8 @@ const DEVICES: &str = "devices.list";
 pub struct RootStore {
     dir: PathBuf,
     policy: Policy,
+    #[cfg(test)]
+    stop_after: Option<usize>,
 }
 
 impl RootStore {
@@ -42,6 +50,8 @@ impl RootStore {
         Self {
             dir: dir.to_path_buf(),
             policy: Policy::standard(),
+            #[cfg(test)]
+            stop_after: None,
         }
     }
 
@@ -50,6 +60,7 @@ impl RootStore {
         Self {
             dir: dir.to_path_buf(),
             policy: Policy::cheap(),
+            stop_after: None,
         }
     }
 
@@ -105,7 +116,17 @@ impl RootStore {
     /// No passphrase is needed: an encrypted key file names its public key. That name is not
     /// protected until the key is decrypted, so this check finds files that were mixed up,
     /// not files that were forged. The next key may be absent: it can be kept off the device.
+    ///
+    /// A rotation that was interrupted is settled first: it is finished if it was
+    /// committed, and its files are removed if it was not. While a rotation runs in another
+    /// process, this is [`Error::RotationInProgress`]. Every method that checks the store
+    /// first does the same.
     pub fn status(&self) -> Result<RootStatus> {
+        self.recover()?;
+        self.check()
+    }
+
+    fn check(&self) -> Result<RootStatus> {
         match self.stage()? {
             Stage::Empty => {
                 return Err(Error::NoRoot {
@@ -366,6 +387,37 @@ impl RootStore {
     pub fn key_log(&self) -> Result<KeyLog> {
         self.status()?;
         self.load_log()
+    }
+
+    /// The bundle of the last rotation: the key log and the new certificates of the devices.
+    /// `None` if the person never rotated on this machine.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. A file that is damaged, or
+    /// that holds another key log than the store, is an error.
+    pub fn rotation_bundle(&self) -> Result<Option<RotationBundle>> {
+        self.status()?;
+        let log = self.load_log()?;
+
+        let path = self.dir.join(BUNDLE);
+        let refused = |path: PathBuf, reason| Error::InvalidBundleFile { path, reason };
+        let bytes = match read_limited(&path, bundle::MAX_BYTES) {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                return match source.kind() {
+                    io::ErrorKind::NotFound => Ok(None),
+                    io::ErrorKind::InvalidData => Err(refused(path, "the file is too large")),
+                    _ => Err(Error::ReadFile { path, source }),
+                };
+            }
+        };
+        let bundle = match RotationBundle::decode(&bytes) {
+            Ok(bundle) => bundle,
+            Err(reason) => return Err(refused(path, reason)),
+        };
+        if *bundle.log() != log {
+            return Err(refused(path, "the bundle holds another key log"));
+        }
+        Ok(Some(bundle))
     }
 
     fn load_log(&self) -> Result<KeyLog> {

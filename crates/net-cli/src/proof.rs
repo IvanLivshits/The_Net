@@ -146,6 +146,52 @@ pub fn seed_list(
     Ok(None)
 }
 
+pub fn refresh_own(store: &RootStore, key_file: &Path, own: NodeId) -> Result<bool, Error> {
+    let Some(new) = store
+        .rotation_bundle()?
+        .and_then(|bundle| bundle.proof_for(own))
+    else {
+        return Ok(false);
+    };
+    let path = proof_path(key_file);
+    let stored = match DeviceProof::load(&path) {
+        Ok(stored) => stored,
+        Err(Error::ProofMissing { .. }) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if stored.cert().node() != own || !new.log().is_longer_than(stored.log()) {
+        return Ok(false);
+    }
+    new.update(&path, &own)?;
+    Ok(true)
+}
+
+pub fn catch_up(
+    store: &RootStore,
+    key_file: &Path,
+    own: NodeId,
+) -> Result<(bool, Option<RevocationList>)> {
+    let replaced = match refresh_own(store, key_file, own) {
+        Ok(replaced) => replaced,
+        Err(Error::NoRoot { .. }) => return Ok((false, None)),
+        Err(error) => return Err(error.into()),
+    };
+    Ok((replaced, seed_list(store, key_file, own)?))
+}
+
+pub fn drop_outdated_list(key_file: &Path, proof: &DeviceProof) -> Result<bool> {
+    let path = revoked_path(key_file);
+    let outdated = match RevocationList::load(&path) {
+        Ok(list) => list.verify(proof.log()).is_err(),
+        Err(Error::RevocationListMissing { .. }) => false,
+        Err(_) => true,
+    };
+    if outdated {
+        std::fs::remove_file(&path)?;
+    }
+    Ok(outdated)
+}
+
 fn refuse_list(path: &Path, error: Error) -> anyhow::Error {
     match revocation_refusal(&error) {
         Some(text) => anyhow!("{}: {text}", path.display()),
@@ -178,12 +224,12 @@ mod tests {
     use net_core::{DeviceProof, DeviceRole, Discovery, Error, Identity, RevocationList};
 
     use super::{
-        TEXT_LIMIT, installed, node_config, own_copy, proof_path, read_text, refuse_proof,
-        revoked_path, seed_list,
+        TEXT_LIMIT, catch_up, drop_outdated_list, installed, node_config, own_copy, proof_path,
+        read_text, refresh_own, refuse_proof, revoked_path, seed_list,
     };
     use crate::{
         output::{THIS_DEVICE_IS_REVOKED, list_without_proof},
-        testing::{TempDir, plain_store, proof_for},
+        testing::{TempDir, plain_store, proof_for, rotated, store_with_next},
     };
 
     struct Device {
@@ -648,5 +694,208 @@ mod tests {
             refuse_proof(net_core::Error::EchoMismatch).to_string(),
             "echo mismatch"
         );
+    }
+
+    struct RootMachine {
+        root: TempDir,
+        device: Device,
+        store: net_core::RootStore,
+    }
+
+    fn root_machine() -> RootMachine {
+        let root = TempDir::new("rotating-root");
+        let store = store_with_next(&root);
+        let mut device = Device::new();
+        device.proof = store
+            .issue_device(
+                device.identity.id(),
+                DeviceRole::Full,
+                "desk".parse().unwrap(),
+                1_765_000_000,
+                None,
+            )
+            .unwrap();
+        device
+            .proof
+            .install(&proof_path(&device.key_file()), &device.identity.id())
+            .unwrap();
+        RootMachine {
+            root,
+            device,
+            store,
+        }
+    }
+
+    #[test]
+    fn after_a_rotation_the_machine_takes_its_new_proof_from_the_bundle_once() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+
+        assert!(!refresh_own(&machine.store, &key, own).unwrap());
+        rotated(&machine.store, own);
+
+        assert!(refresh_own(&machine.store, &key, own).unwrap());
+        let stored = DeviceProof::load(&proof_path(&key)).unwrap();
+        assert_eq!(stored.log().root_seq(), 1);
+        assert_eq!(stored.cert().node(), own);
+        assert_eq!(stored.cert().name().as_str(), "desk");
+        assert!(!refresh_own(&machine.store, &key, own).unwrap());
+        assert_eq!(DeviceProof::load(&proof_path(&key)).unwrap(), stored);
+        assert!(machine.root.file("rotation.bundle").exists());
+    }
+
+    #[test]
+    fn a_machine_without_a_proof_or_without_a_new_certificate_keeps_its_files() {
+        let machine = root_machine();
+        let bare = Device::new();
+        let outsider = Device::new();
+        outsider
+            .proof
+            .install(&proof_path(&outsider.key_file()), &outsider.identity.id())
+            .unwrap();
+        rotated(&machine.store, machine.device.identity.id());
+
+        assert!(!refresh_own(&machine.store, &bare.key_file(), bare.identity.id()).unwrap());
+        assert!(!proof_path(&bare.key_file()).exists());
+        assert!(
+            !refresh_own(&machine.store, &outsider.key_file(), outsider.identity.id()).unwrap()
+        );
+        assert_eq!(
+            DeviceProof::load(&proof_path(&outsider.key_file())).unwrap(),
+            outsider.proof
+        );
+        assert!(
+            !refresh_own(
+                &machine.store,
+                &machine.device.key_file(),
+                bare.identity.id()
+            )
+            .unwrap()
+        );
+    }
+
+    #[test]
+    fn a_broken_proof_file_stops_the_refresh_and_stays() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        rotated(&machine.store, own);
+        write(proof_path(&key), b"broken").unwrap();
+
+        let error = refresh_own(&machine.store, &key, own).unwrap_err();
+
+        assert!(matches!(error, Error::InvalidDeviceProof(_)), "{error}");
+        assert_eq!(std::fs::read(proof_path(&key)).unwrap(), b"broken");
+    }
+
+    #[test]
+    fn a_machine_without_root_keys_catches_up_with_nothing() {
+        let device = Device::new();
+        let nowhere = TempDir::new("no-root");
+        let store = net_core::RootStore::new(&nowhere.file("root"));
+
+        let caught = catch_up(&store, &device.key_file(), device.identity.id()).unwrap();
+
+        assert_eq!(caught, (false, None));
+        assert!(!nowhere.file("root").exists());
+    }
+
+    #[test]
+    fn a_damaged_root_directory_is_reported_when_the_machine_catches_up() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        rotated(&machine.store, own);
+        write(machine.root.file("rotation.bundle"), b"broken").unwrap();
+
+        let error = catch_up(&machine.store, &key, own).unwrap_err();
+
+        assert!(
+            matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::InvalidBundleFile { .. })
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn catching_up_replaces_the_proof_and_the_list_of_the_machine() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        let lost = stranger().cert().node();
+        let old = machine.store.revoke(lost, own, None).unwrap();
+        assert!(own_copy(&old, &key, &revoked_path(&key), own).unwrap());
+        rotated(&machine.store, own);
+
+        let (replaced, list) = catch_up(&machine.store, &key, own).unwrap();
+
+        let list = list.unwrap();
+        assert!(replaced);
+        assert_eq!((list.root_seq(), list.version()), (1, 2));
+        assert_eq!(list.nodes(), [lost]);
+        assert_eq!(RevocationList::load(&revoked_path(&key)).unwrap(), list);
+        let proof = DeviceProof::load(&proof_path(&key)).unwrap();
+        list.verify(proof.log()).unwrap();
+        assert_eq!(catch_up(&machine.store, &key, own).unwrap(), (false, None));
+    }
+
+    #[test]
+    fn catching_up_finishes_a_refresh_that_stopped_after_the_proof() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        let old = machine
+            .store
+            .revoke(stranger().cert().node(), own, None)
+            .unwrap();
+        assert!(own_copy(&old, &key, &revoked_path(&key), own).unwrap());
+        rotated(&machine.store, own);
+        assert!(refresh_own(&machine.store, &key, own).unwrap());
+
+        let (replaced, list) = catch_up(&machine.store, &key, own).unwrap();
+
+        assert!(!replaced);
+        assert_eq!(list.unwrap().root_seq(), 1);
+        assert_eq!(
+            RevocationList::load(&revoked_path(&key))
+                .unwrap()
+                .root_seq(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_list_that_the_new_proof_does_not_verify_is_removed() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        let path = revoked_path(&key);
+        let old = machine
+            .store
+            .revoke(stranger().cert().node(), own, None)
+            .unwrap();
+        let before = machine.device.proof.clone();
+
+        assert!(!drop_outdated_list(&key, &before).unwrap());
+        assert!(own_copy(&old, &key, &path, own).unwrap());
+        assert!(!drop_outdated_list(&key, &before).unwrap());
+        assert!(path.exists());
+
+        rotated(&machine.store, own);
+        let new = machine
+            .store
+            .rotation_bundle()
+            .unwrap()
+            .unwrap()
+            .proof_for(own)
+            .unwrap();
+        assert!(drop_outdated_list(&key, &new).unwrap());
+        assert!(!path.exists());
+
+        write(&path, b"broken").unwrap();
+        assert!(drop_outdated_list(&key, &new).unwrap());
+        assert!(!path.exists());
+
+        let current = machine.store.revocation_list().unwrap().unwrap();
+        current.store(&path).unwrap();
+        assert!(!drop_outdated_list(&key, &new).unwrap());
+        assert_eq!(RevocationList::load(&path).unwrap(), current);
     }
 }

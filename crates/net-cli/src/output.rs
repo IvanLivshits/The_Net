@@ -136,6 +136,10 @@ pub fn proof_refusal(error: &Error) -> Option<String> {
 }
 
 const REVOKED_PEER: &str = "the peer is a revoked device";
+const OUTDATED_ROOT: &str =
+    "the certificate of the peer is of a root key that the person rotated away from";
+const NEWER_ROOT: &str =
+    "the certificate of the peer is of a newer root key: this device missed a rotation";
 
 pub const THIS_DEVICE_IS_REVOKED: &str = "this device is revoked: the revocation list of its person names it. \
      It does not connect to the devices of the person any more.";
@@ -391,7 +395,8 @@ pub fn dial_event_line(event: &NetEvent) -> Option<String> {
 pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<String> {
     match error {
         Error::RejectedByPeer if has_proof => Some(format!(
-            "{} rejected this device: it belongs to another person, or this device is revoked",
+            "{} rejected this device: it belongs to another person, this device is revoked, \
+             or one of the two devices missed a rotation of the root key",
             peer.short()
         )),
         Error::RejectedByPeer => Some(format!(
@@ -400,6 +405,18 @@ pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<Stri
         )),
         Error::PeerRejected(REVOKED_PEER) => Some(format!(
             "{} is a revoked device of your person",
+            peer.short()
+        )),
+        Error::PeerRejected(OUTDATED_ROOT) => Some(format!(
+            "{} has a proof of an old root key: it missed a rotation. \
+             Bring it its new proof: `net root bundle --for {peer}` on the root machine, \
+             then `net device install` on that device",
+            peer.short()
+        )),
+        Error::PeerRejected(NEWER_ROOT) => Some(format!(
+            "{} has a proof of a newer root key: this device missed a rotation. \
+             Get the new proof of this device with `net root bundle` on the root machine \
+             and store it with `net device install`",
             peer.short()
         )),
         Error::PeerRejected(reason) => Some(format!(
@@ -636,7 +653,36 @@ mod tests {
 
         assert_eq!(
             dial_refusal(&Error::RejectedByPeer, peer, true).unwrap(),
-            "bf585af6f8 rejected this device: it belongs to another person, or this device is revoked"
+            "bf585af6f8 rejected this device: it belongs to another person, this device is revoked, \
+             or one of the two devices missed a rotation of the root key"
+        );
+        assert_eq!(
+            dial_refusal(
+                &Error::PeerRejected(
+                    "the certificate of the peer is of a root key that the person rotated away from"
+                ),
+                peer,
+                true
+            )
+            .unwrap(),
+            format!(
+                "bf585af6f8 has a proof of an old root key: it missed a rotation. \
+                 Bring it its new proof: `net root bundle --for {NODE}` on the root machine, \
+                 then `net device install` on that device"
+            )
+        );
+        assert_eq!(
+            dial_refusal(
+                &Error::PeerRejected(
+                    "the certificate of the peer is of a newer root key: this device missed a rotation"
+                ),
+                peer,
+                true
+            )
+            .unwrap(),
+            "bf585af6f8 has a proof of a newer root key: this device missed a rotation. \
+             Get the new proof of this device with `net root bundle` on the root machine \
+             and store it with `net device install`"
         );
         assert_eq!(
             dial_refusal(&Error::RejectedByPeer, peer, false).unwrap(),

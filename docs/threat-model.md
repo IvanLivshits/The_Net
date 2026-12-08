@@ -25,14 +25,15 @@ Keys on the device:
 - `net device reset` removes the old node key, but it cannot wipe it. The old key can stay readable on the disk until the disk overwrites it. Someone who reads it there can act as the old device until the person revokes the old `NodeId`. So revoke the old key after a reset: the command prints the line to run.
 - A node that runs during a reset keeps the old key until it stops.
 - A machine that is given away with its root directory gives the root keys away. `net pair join --reset` refuses to run on such a machine. `net device reset` runs and prints a warning. Nothing stops a person who hands the machine over without either command.
-- A root directory from an older version stays plain until you import its keys into a new directory. `net root show` prints `encrypted: no` for it.
+- A root directory from an older version stays plain until you import its keys into a new directory or rotate the root key: `net root rotate` encrypts both new keys. `net root show` prints `encrypted: no` for it.
 - `net root show` needs no passphrase. It reads the public key that an encrypted file names, and nothing protects that name until the key is decrypted. So `show` finds files that were mixed up, not files that were forged.
 - The code uses the passphrase byte for byte, without Unicode normalization. Letters with diacritics, including й and ё, can arrive in two forms, so the same passphrase can fail on another system.
 - `NET_ROOT_PASSPHRASE` gives the passphrase to scripts and tests. Other processes of the same user can read the environment.
 - `node.key` is not encrypted. A thief who has the device can act as this node.
 - Only Unix limits the key files to their owner (modes `0600` and `0700`). On Windows the files keep the permissions of their directory. Windows: not tested.
-- `next.key` lies next to `current.key` and the same passphrase opens both, so pre-rotation does not protect against the theft of the device yet. Planned: the next key comes from a phrase or from shares (1.4.x).
-- There is no rotation. The person cannot replace a stolen root key. Planned: 1.9.x.
+- `next.key` lies next to `current.key` and the same passphrase opens both, so a rotation does not protect against the theft of the device yet: the thief has both keys. A rotation helps when the current key alone is lost or copied. Planned: the next key comes from a phrase or from shares (1.4.x).
+- `net root rotate` removes the old current key but does not wipe it. The key can stay readable on the disk until the disk overwrites it.
+- The 17th rotation is not possible: the key log holds at most 16 ([ADR 0007](adr/0007-rotation.md)).
 - A person who loses the device or forgets the passphrase, and has no backup, loses the identity.
 - The store needs hard links to save a root key, so `net root init` and `net root import` fail on FAT and exFAT.
 
@@ -53,7 +54,10 @@ Network:
 - The registry `root/devices.list` is local and not signed. An attacker who can write to the root directory can change the names in it, and the person then revokes a wrong device by its name. `net device revoke` with the full key does not use the registry. A damaged registry is an error and is never read as "no devices".
 - The registry holds the name, the key, the role and the date of each device of the person. It never leaves the root machine.
 - A revocation list only grows. A running node refuses a newer list that leaves out a device of its current list, also a list with a valid signature. So someone who has a root key of the person, for example an old one after a rotation, can revoke more devices but cannot bring a revoked device back on a running node. The person repairs a wrong revocation with a new pairing.
-- Rotation of the root key is decided in [ADR 0007](adr/0007-rotation.md), and the types are in the code. The commands and the network part are not: a person cannot rotate yet. A stolen current root key can issue devices until then.
+- `net root rotate` moves the person to the next root key ([ADR 0007](adr/0007-rotation.md)). After it, the root machine rejects each device with a certificate of the old key. So a thief of the old key can add no device there. The other devices do not learn of the rotation by themselves yet (1.9.4). A device without its new proof still trusts the old key. It accepts a device that the thief issues, and it rejects the devices that have a new proof. The person brings each device its new proof by hand, with `net root bundle` and `net device install`.
+- A device that is not in the registry of the root machine gets no new certificate. The person pairs it again.
+- The file `root/rotation.bundle` is public: it holds the key log and the certificates, with the name and the role of each device. An attacker who can write to the root directory can damage it. A damaged bundle is an error. The proofs in it are signed, so a changed proof does not verify.
+- An attacker who can write to the root directory can hold the lock `root/rotation.lock` and so stop each command that opens the directory.
 - A device that has not received the newest revocation list still accepts a revoked device. A device gets the list only when it connects to an own device that has it, or is connected to one at that moment. A device that is off, or that never meets such a device, does not know.
 - A revoked device cannot stop the list: it is not admitted in the hello, and a list is taken only with a valid signature of the root key and a higher version. A device of the person that is not yet revoked can refuse to pass the list on. It cannot make another device take an older list.
 - Each device of the person can make another device of the person read and verify one list of at most 41009 bytes for each stream that it opens.
@@ -63,7 +67,7 @@ Network:
 Cryptography:
 
 - A new root key is the hybrid of Ed25519 and ML-DSA-65 ([ADR 0003](adr/0003-person-identity.md)). The ML-DSA part comes from the `ml-dsa` crate, which has no independent audit. A flaw in it alone forges nothing while Ed25519 holds, but then the hybrid gives no protection against a quantum computer.
-- An identity from an older version keeps its Ed25519 root keys. `net root show` prints `ed25519` for it. Planned: rotation moves it to the hybrid (1.9.x).
+- An identity from an older version keeps its Ed25519 root keys. `net root show` prints `ed25519` for it. Each rotation makes a hybrid next key, so the second `net root rotate` makes the current key a hybrid.
 - Device keys and the TLS session of iroh use classical cryptography. rustls with the `ring` provider has no ML-KEM key exchange. Someone who records the traffic today could decrypt it later with a quantum computer.
 
 ## Out of scope

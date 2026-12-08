@@ -58,6 +58,21 @@ pub fn plain_store(dir: &TempDir) -> RootStore {
     RootStore::new(&dir.file(""))
 }
 
+pub const PASSPHRASE: &str = "correct horse battery";
+
+pub fn store_with_next(dir: &TempDir) -> RootStore {
+    let store = plain_store(dir);
+    let mut next = vec![0x01, 0x01];
+    next.extend_from_slice(&[2u8; 32]);
+    write(dir.file("next.key"), next).unwrap();
+    store
+}
+
+pub fn rotated(store: &RootStore, own: NodeId) -> net_core::RotationReport {
+    let passphrase = net_core::Passphrase::new(PASSPHRASE.to_string());
+    store.rotate(own, 1_770_000_000, &passphrase).unwrap()
+}
+
 pub fn proof_for(node: NodeId, name: &str, role: DeviceRole) -> DeviceProof {
     let dir = TempDir::new("root");
     plain_store(&dir)

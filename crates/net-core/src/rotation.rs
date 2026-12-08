@@ -53,10 +53,6 @@ impl Body {
 }
 
 impl RotationRecord {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the root store uses it from task 1.9.2")
-    )]
     fn sign(body: Body, signer: &RootKey) -> Result<Self> {
         let signature = signer.sign(CONTEXT, &body.to_bytes())?;
         Ok(Self { body, signature })
@@ -354,20 +350,12 @@ impl KeyLog {
                 .any(|(own, theirs)| own != theirs)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the root store uses it from task 1.9.2")
-    )]
     pub(crate) fn rotate(&self, revealed: &RootKey) -> Result<(Self, RootKey)> {
         let next = RootKey::generate()?;
         let log = self.rotate_to(revealed, &next.public())?;
         Ok((log, next))
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the root store uses it from task 1.9.2")
-    )]
     pub(crate) fn rotate_to(&self, revealed: &RootKey, next: &RootPublicKey) -> Result<Self> {
         let state = State::of(&self.inception, &self.rotations)?;
         let body = Body {

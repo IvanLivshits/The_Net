@@ -66,14 +66,24 @@ pub fn permitted(
     terminal: bool,
     ask: impl FnOnce() -> Option<String>,
 ) -> Result<(), &'static str> {
+    typed(CONFIRMATION, NEEDS_TERMINAL, yes, terminal, ask)
+}
+
+pub fn typed(
+    word: &str,
+    needs_terminal: &'static str,
+    yes: bool,
+    terminal: bool,
+    ask: impl FnOnce() -> Option<String>,
+) -> Result<(), &'static str> {
     if yes {
         return Ok(());
     }
     if !terminal {
-        return Err(NEEDS_TERMINAL);
+        return Err(needs_terminal);
     }
     match ask() {
-        Some(line) if line.trim() == CONFIRMATION => Ok(()),
+        Some(line) if line.trim() == word => Ok(()),
         _ => Err(NOT_CONFIRMED),
     }
 }

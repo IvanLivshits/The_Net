@@ -234,6 +234,35 @@ pub enum RootCmd {
         )]
         expect: Option<PersonId>,
     },
+    #[command(
+        about = "Move to the next root key and make a new certificate for each device",
+        long_about = "Move to the next root key and make a new certificate for each device.\n\n\
+                      The next root key becomes the current one, and a new next key is made. \
+                      Each device of the registry that is not revoked gets a new certificate. \
+                      The revocation list is signed again. Use this when the current root key \
+                      is lost or stolen.\n\
+                      Devices that miss this rotation are not accepted by this machine until \
+                      they have their new proof: see `net root bundle`."
+    )]
+    Rotate {
+        #[arg(long, help = "Do not ask for the confirmation")]
+        yes: bool,
+    },
+    #[command(about = "Print the new proof of a device, as the last rotation made it")]
+    Bundle {
+        #[arg(
+            long = "for",
+            value_name = "NAME | NODE_ID",
+            help = "Name of the device as `net devices` shows it, or its full public key"
+        )]
+        device: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Write the proof to a new file instead of printing it"
+        )]
+        out: Option<PathBuf>,
+    },
 }
 
 pub fn export_slot(next: bool) -> RootSlot {
@@ -756,5 +785,57 @@ mod tests {
 
         assert_eq!(missing.kind(), ErrorKind::MissingRequiredArgument);
         assert_eq!(name.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn root_rotate_asks_unless_yes_is_given() {
+        for (args, expected) in [
+            (&["net", "root", "rotate"][..], false),
+            (&["net", "root", "rotate", "--yes"][..], true),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+
+            let Cmd::Root {
+                cmd: RootCmd::Rotate { yes },
+            } = cli.cmd
+            else {
+                panic!("expected root rotate");
+            };
+            assert_eq!(yes, expected);
+        }
+    }
+
+    #[test]
+    fn root_bundle_needs_a_device_and_takes_a_file() {
+        let cli = Cli::try_parse_from(["net", "root", "bundle", "--for", "phone"]).unwrap();
+        let Cmd::Root {
+            cmd: RootCmd::Bundle { device, out },
+        } = cli.cmd
+        else {
+            panic!("expected root bundle");
+        };
+        assert_eq!((device.as_str(), out), ("phone", None));
+
+        let cli = Cli::try_parse_from([
+            "net",
+            "root",
+            "bundle",
+            "--for",
+            KEY,
+            "--out",
+            "/tmp/phone.proof",
+        ])
+        .unwrap();
+        let Cmd::Root {
+            cmd: RootCmd::Bundle { device, out },
+        } = cli.cmd
+        else {
+            panic!("expected root bundle");
+        };
+        assert_eq!(device, KEY);
+        assert_eq!(out.as_deref(), Some(Path::new("/tmp/phone.proof")));
+
+        let error = Cli::try_parse_from(["net", "root", "bundle"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
     }
 }
