@@ -136,10 +136,10 @@ pub fn proof_refusal(error: &Error) -> Option<String> {
 }
 
 const REVOKED_PEER: &str = "the peer is a revoked device";
-const OUTDATED_ROOT: &str =
-    "the certificate of the peer is of a root key that the person rotated away from";
-const NEWER_ROOT: &str =
-    "the certificate of the peer is of a newer root key: this device missed a rotation";
+const PEER_NOT_REISSUED: &str =
+    "the peer missed a rotation of the root key, and the rotation made no certificate for it";
+pub const NOT_NEWER: &str = "this proof is not newer than the installed one";
+pub const OTHER_OWNER: &str = "this proof is of another person or device";
 
 pub const THIS_DEVICE_IS_REVOKED: &str = "this device is revoked: the revocation list of its person names it. \
      It does not connect to the devices of the person any more.";
@@ -237,6 +237,13 @@ pub fn file_exists(path: &Path) -> String {
     format!("{} already exists. Nothing was changed.", path.display())
 }
 
+pub fn not_replaced(path: &Path, reason: &str) -> String {
+    format!(
+        "{} already holds a proof, and {reason}. Nothing was changed.",
+        path.display()
+    )
+}
+
 pub fn save_refusal(error: &Error) -> Option<String> {
     match error {
         Error::WriteFile { path, source } if source.kind() == io::ErrorKind::AlreadyExists => {
@@ -322,6 +329,36 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         NetEvent::ThisDeviceRevoked { version } => {
             format!("[x] revocation list v{version} names this device")
         }
+        NetEvent::KeyLogConflict { peer, .. } => format!(
+            "[!!] KEY LOG CONFLICT with {}: its key log and the key log of this device have \
+             different rotations with the same number. Somebody else may hold a root key of \
+             your person. The connection was closed.",
+            peer.short()
+        ),
+        NetEvent::CaughtUp { peer, root_seq, .. } => format!(
+            "[^] this device caught up from {}: it now has its proof of root key number {root_seq}",
+            peer.short()
+        ),
+        NetEvent::PeerCaughtUp { peer, root_seq, .. } => format!(
+            "[^] {} caught up: it took its proof of root key number {root_seq} from this device",
+            peer.short()
+        ),
+        NetEvent::NotReissued { peer, .. } => format!(
+            "[x] this device missed a rotation of the root key, and {} has no new certificate \
+             for it. Pair this device again.",
+            peer.short()
+        ),
+        NetEvent::ProofUpdated { root_seq } => {
+            format!("proof of root key number {root_seq} from file")
+        }
+        NetEvent::RotationBundleUpdated { from, root_seq } => format!(
+            "rotation bundle of root key number {root_seq} from {}",
+            list_source(*from)
+        ),
+        NetEvent::RotationSyncFailed { peer, reason } => format!(
+            "[!] rotation data from {} not taken: {reason}",
+            list_source(*peer)
+        ),
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
         NetEvent::RouteOpened { peer, route } => {
             format!("  [{}] path opened   {}", peer.short(), route_text(route))
@@ -387,6 +424,8 @@ pub fn dial_event_line(event: &NetEvent) -> Option<String> {
         | NetEvent::HelloFailed { .. }
         | NetEvent::PeerRejected { .. }
         | NetEvent::RejectedByPeer { .. }
+        | NetEvent::KeyLogConflict { .. }
+        | NetEvent::NotReissued { .. }
         | NetEvent::Disconnected { .. } => None,
         _ => event_line(event),
     }
@@ -395,8 +434,7 @@ pub fn dial_event_line(event: &NetEvent) -> Option<String> {
 pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<String> {
     match error {
         Error::RejectedByPeer if has_proof => Some(format!(
-            "{} rejected this device: it belongs to another person, this device is revoked, \
-             or one of the two devices missed a rotation of the root key",
+            "{} rejected this device: it belongs to another person, or this device is revoked",
             peer.short()
         )),
         Error::RejectedByPeer => Some(format!(
@@ -407,16 +445,22 @@ pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<Stri
             "{} is a revoked device of your person",
             peer.short()
         )),
-        Error::PeerRejected(OUTDATED_ROOT) => Some(format!(
-            "{} has a proof of an old root key: it missed a rotation. \
-             Bring it its new proof: `net root bundle --for {peer}` on the root machine, \
-             then `net device install` on that device",
+        Error::PeerRejected(PEER_NOT_REISSUED) => Some(format!(
+            "{} missed a rotation of the root key, and the rotation made no new certificate \
+             for it. Pair it again: `net pair invite` on the root machine, then \
+             `net pair join <invite>` on that device",
             peer.short()
         )),
-        Error::PeerRejected(NEWER_ROOT) => Some(format!(
-            "{} has a proof of a newer root key: this device missed a rotation. \
-             Get the new proof of this device with `net root bundle` on the root machine \
-             and store it with `net device install`",
+        Error::KeyLogConflict => Some(format!(
+            "KEY LOG CONFLICT with {}: its key log and the key log of this device have \
+             different rotations with the same number. Somebody else may hold a root key of \
+             your person. Nothing was taken from that device",
+            peer.short()
+        )),
+        Error::NotReissued => Some(format!(
+            "this device missed a rotation of the root key, and {} has no new certificate \
+             for it. Nothing was changed. Pair this device again: `net pair invite` on the \
+             root machine, then `net pair join <invite>` here",
             peer.short()
         )),
         Error::PeerRejected(reason) => Some(format!(
@@ -470,12 +514,12 @@ mod tests {
     };
 
     use super::{
-        NO_PROOF, THIS_DEVICE_IS_REVOKED, access_line, current_route_text, dial_event_line,
-        dial_hint, dial_refusal, ends_the_node, event_line, export_warning, file_exists,
-        identity_exists, import_notice, import_prompt, init_notice, input_refusal, install_notice,
-        issue_notice, list_without_proof, ms, passphrase_refusal, peer_line, person_line,
-        ping_line, proof_refusal, proof_text, revocation_refusal, revoked_line, root_refusal,
-        route_text, save_refusal, show_text,
+        NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, current_route_text,
+        dial_event_line, dial_hint, dial_refusal, ends_the_node, event_line, export_warning,
+        file_exists, identity_exists, import_notice, import_prompt, init_notice, input_refusal,
+        install_notice, issue_notice, list_without_proof, ms, not_replaced, passphrase_refusal,
+        peer_line, person_line, ping_line, proof_refusal, proof_text, revocation_refusal,
+        revoked_line, root_refusal, route_text, save_refusal, show_text,
     };
 
     #[test]
@@ -552,6 +596,8 @@ mod tests {
                 direction,
             },
             NetEvent::RejectedByPeer { peer, direction },
+            NetEvent::KeyLogConflict { peer, direction },
+            NetEvent::NotReissued { peer, direction },
             NetEvent::Disconnected { peer, direction },
         ] {
             assert_eq!(dial_event_line(&event), None, "{event:?}");
@@ -560,6 +606,108 @@ mod tests {
         let route = NetEvent::RouteEventsMissed { peer, missed: 3 };
         assert!(dial_event_line(&route).is_some());
         assert_eq!(dial_event_line(&route), event_line(&route));
+        for event in [
+            NetEvent::CaughtUp {
+                peer,
+                root_seq: 1,
+                direction,
+            },
+            NetEvent::PeerCaughtUp {
+                peer,
+                root_seq: 1,
+                direction,
+            },
+        ] {
+            assert!(dial_event_line(&event).is_some(), "{event:?}");
+            assert_eq!(dial_event_line(&event), event_line(&event));
+        }
+    }
+
+    #[test]
+    fn the_events_of_a_rotation_say_who_caught_up_and_shout_about_a_conflict() {
+        let direction = Direction::Incoming;
+
+        assert_eq!(
+            line(NetEvent::KeyLogConflict {
+                peer: peer(),
+                direction
+            }),
+            "[!!] KEY LOG CONFLICT with bf585af6f8: its key log and the key log of this device have \
+             different rotations with the same number. Somebody else may hold a root key of \
+             your person. The connection was closed."
+        );
+        assert_eq!(
+            line(NetEvent::CaughtUp {
+                peer: peer(),
+                root_seq: 2,
+                direction
+            }),
+            "[^] this device caught up from bf585af6f8: it now has its proof of root key number 2"
+        );
+        assert_eq!(
+            line(NetEvent::PeerCaughtUp {
+                peer: peer(),
+                root_seq: 2,
+                direction
+            }),
+            "[^] bf585af6f8 caught up: it took its proof of root key number 2 from this device"
+        );
+        assert_eq!(
+            line(NetEvent::NotReissued {
+                peer: peer(),
+                direction
+            }),
+            "[x] this device missed a rotation of the root key, and bf585af6f8 has no new certificate \
+             for it. Pair this device again."
+        );
+        assert_eq!(
+            line(NetEvent::ProofUpdated { root_seq: 3 }),
+            "proof of root key number 3 from file"
+        );
+        assert_eq!(
+            line(NetEvent::RotationBundleUpdated {
+                from: Some(peer()),
+                root_seq: 3
+            }),
+            "rotation bundle of root key number 3 from bf585af6f8"
+        );
+        assert_eq!(
+            line(NetEvent::RotationBundleUpdated {
+                from: None,
+                root_seq: 3
+            }),
+            "rotation bundle of root key number 3 from file"
+        );
+        assert_eq!(
+            line(NetEvent::RotationSyncFailed {
+                peer: Some(peer()),
+                reason: "the bundle is not well formed"
+            }),
+            "[!] rotation data from bf585af6f8 not taken: the bundle is not well formed"
+        );
+        assert_eq!(
+            line(NetEvent::RotationSyncFailed {
+                peer: None,
+                reason: "the file does not hold a rotation bundle"
+            }),
+            "[!] rotation data from file not taken: the file does not hold a rotation bundle"
+        );
+    }
+
+    #[test]
+    fn a_proof_that_does_not_replace_the_installed_one_says_why() {
+        let path = Path::new("/h/node.proof");
+
+        assert_eq!(
+            not_replaced(path, NOT_NEWER),
+            "/h/node.proof already holds a proof, and this proof is not newer than the installed one. \
+             Nothing was changed."
+        );
+        assert_eq!(
+            not_replaced(path, OTHER_OWNER),
+            "/h/node.proof already holds a proof, and this proof is of another person or device. \
+             Nothing was changed."
+        );
     }
 
     #[test]
@@ -653,37 +801,35 @@ mod tests {
 
         assert_eq!(
             dial_refusal(&Error::RejectedByPeer, peer, true).unwrap(),
-            "bf585af6f8 rejected this device: it belongs to another person, this device is revoked, \
-             or one of the two devices missed a rotation of the root key"
+            "bf585af6f8 rejected this device: it belongs to another person, or this device is revoked"
         );
         assert_eq!(
             dial_refusal(
                 &Error::PeerRejected(
-                    "the certificate of the peer is of a root key that the person rotated away from"
+                    "the peer missed a rotation of the root key, and the rotation made no certificate for it"
                 ),
                 peer,
                 true
             )
             .unwrap(),
-            format!(
-                "bf585af6f8 has a proof of an old root key: it missed a rotation. \
-                 Bring it its new proof: `net root bundle --for {NODE}` on the root machine, \
-                 then `net device install` on that device"
-            )
+            "bf585af6f8 missed a rotation of the root key, and the rotation made no new certificate \
+             for it. Pair it again: `net pair invite` on the root machine, then \
+             `net pair join <invite>` on that device"
         );
-        assert_eq!(
-            dial_refusal(
-                &Error::PeerRejected(
-                    "the certificate of the peer is of a newer root key: this device missed a rotation"
-                ),
-                peer,
-                true
-            )
-            .unwrap(),
-            "bf585af6f8 has a proof of a newer root key: this device missed a rotation. \
-             Get the new proof of this device with `net root bundle` on the root machine \
-             and store it with `net device install`"
-        );
+        for has_proof in [true, false] {
+            assert_eq!(
+                dial_refusal(&Error::KeyLogConflict, peer, has_proof).unwrap(),
+                "KEY LOG CONFLICT with bf585af6f8: its key log and the key log of this device have \
+                 different rotations with the same number. Somebody else may hold a root key of \
+                 your person. Nothing was taken from that device"
+            );
+            assert_eq!(
+                dial_refusal(&Error::NotReissued, peer, has_proof).unwrap(),
+                "this device missed a rotation of the root key, and bf585af6f8 has no new certificate \
+                 for it. Nothing was changed. Pair this device again: `net pair invite` on the \
+                 root machine, then `net pair join <invite>` here"
+            );
+        }
         assert_eq!(
             dial_refusal(&Error::RejectedByPeer, peer, false).unwrap(),
             "this device has no device proof; bf585af6f8 accepts only devices of its person"

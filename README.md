@@ -115,7 +115,7 @@ net device install --from-file <FILE>
 
 The proof is public, so it can be an argument. With `-`, the command reads the proof from standard input. With `--from-file`, it reads a file that `net device issue --out` wrote. The command creates the node key if there is none, as `net id` does. It refuses a proof that was issued for another node. It stores the proof next to the node key, as `~/.thenet/node.proof`.
 
-The command replaces a stored proof only with the new proof of the same device after a rotation of the root key.
+The command replaces a stored proof only with the new proof of the same device after a rotation of the root key. For another proof it changes nothing and says why: `this proof is not newer than the installed one` or `this proof is of another person or device`.
 
 Show the proof that is stored on this device.
 
@@ -139,7 +139,7 @@ tablet   5566778899  full     2025-12-07  no      -       -        no answer
 phone    99887766aa  limited  2025-12-07  -       -       -        revoked
 ```
 
-The command connects to each device that is not revoked, sends it one ping and closes the connection. `ROUTE` is `DIRECT` or `RELAY`. A device that is not online has the reason in `STATUS`: `no answer`, `rejected`, `hello failed` or `not checked in time`. The command checks 8 devices at once and stops after 15 seconds. It does not pass the revocation list on.
+The command connects to each device that is not revoked, sends it one ping and closes the connection. `ROUTE` is `DIRECT` or `RELAY`. A device that is not online has the reason in `STATUS`: `no answer`, `rejected`, `hello failed`, `not checked in time`, `key log conflict` or `not re-issued`. A device that missed a rotation of the root key takes its new proof during this check and is then shown as online. The command checks 8 devices at once and stops after 15 seconds. It does not pass the revocation list on.
 
 `net devices --offline` does not use the network. It prints the table without the columns `ONLINE`, `ROUTE` and `RTT`. A machine without its own device proof also gets this table.
 
@@ -212,9 +212,10 @@ The command prints one line: `Rotated to root key number 1. 2 devices got a new 
 After a rotation:
 
 - Keep a copy of the new next key off this device: `net root export --next`.
-- The machine stores its own new proof. Stop a `net listen` that runs on it and start it again.
-- This machine does not accept a device that still has its old proof, and such a device does not accept this machine. In a later version the devices take their new proofs by themselves. In this version, bring each device its new proof by hand, as shown below.
-- A device that is not in the list of `net devices` has no new certificate. Pair it again.
+- The machine stores its own new proof. A `net listen` that runs on it takes the new proof by itself in a few seconds.
+- Your other devices take their new proofs by themselves. A device catches up the next time it connects to this machine, or to a device that already caught up. So a phone that was off can catch up from the laptop while this machine is off. `net listen` prints `[^] <key> caught up` on the device that gave the proof, and `[^] this device caught up from <key>` on the device that took it. `net dial` and `net devices` do the same and then go on.
+- If two of your devices know different rotations with the same number, they stop and `net listen` prints `[!!] KEY LOG CONFLICT`. Somebody else then holds one of your root keys. Rotate again on the machine that holds the root keys, and reset and pair again each device that reports the conflict with it.
+- A device that is not in the list of `net devices` has no new certificate. It gets the answer `not re-issued`. Pair it again.
 - A root directory with plain keys gets encrypted keys. The command then asks for a new passphrase two times.
 
 A rotation needs the next key on this machine. If a crash or a power loss stops a rotation, the next command finishes it or goes back to the state before it. You repair nothing by hand.
@@ -226,7 +227,7 @@ net root bundle --for phone
 net root bundle --for phone --out <FILE>
 ```
 
-The proof is public. Copy it to the device and store it there with `net device install`. The command on the device replaces the old proof. It also removes a revocation list that the old root key signed. The device takes the new list when it connects to another of your devices.
+You need this command only for a device that cannot reach another device of yours. The proof is public. Copy it to the device and store it there with `net device install`. The command on the device replaces the old proof. It also removes a revocation list that the old root key signed. The device takes the new list when it connects to another of your devices.
 
 ### Global flags
 

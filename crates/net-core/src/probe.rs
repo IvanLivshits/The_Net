@@ -13,6 +13,7 @@ use crate::{
     id::NodeId,
     paths::current_route,
     ping::ping,
+    registry::Entry,
 };
 
 pub(crate) const AT_ONCE: usize = 8;
@@ -24,6 +25,8 @@ pub(crate) const NO_ANSWER: &str = "no answer";
 pub(crate) const REJECTED: &str = "rejected";
 pub(crate) const HELLO_FAILED: &str = "hello failed";
 pub(crate) const NOT_CHECKED: &str = "not checked in time";
+pub(crate) const KEY_LOG_CONFLICT: &str = "key log conflict";
+pub(crate) const NOT_REISSUED: &str = "not re-issued";
 
 /// What a probe found out about one node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +59,8 @@ pub enum ProbeStatus {
         rtt: Duration,
     },
     /// The node did not answer as a device that this node talks to. The text is one of
-    /// `no answer`, `rejected`, `hello failed` and `not checked in time`.
+    /// `no answer`, `rejected`, `hello failed`, `not checked in time`, `key log conflict`
+    /// and `not re-issued`.
     Offline(&'static str),
 }
 
@@ -122,14 +126,11 @@ async fn check(
     hello: &Hello,
     id: NodeId,
 ) -> Result<ProbeStatus, &'static str> {
-    let conn = endpoint
-        .connect(id.endpoint_id(), ALPN)
-        .await
-        .map_err(|_| NO_ANSWER)?;
-    let conn = Closing(conn);
-    let _entry = greet(&conn.0, hello)
-        .await
-        .map_err(|refusal| reason(&refusal))?;
+    let (conn, _entry) = match greeted(endpoint, hello, id).await? {
+        Err(refusal) if refusal.is_catch_up() => greeted(endpoint, hello, id).await?,
+        outcome => outcome,
+    }
+    .map_err(|refusal| reason(&refusal))?;
 
     let mut rtt = timed_ping(&conn.0, 0).await?;
     if !is_direct(&conn.0) {
@@ -144,6 +145,19 @@ async fn check(
     })
 }
 
+async fn greeted(
+    endpoint: &Endpoint,
+    hello: &Hello,
+    id: NodeId,
+) -> Result<Result<(Closing, Entry), Refusal>, &'static str> {
+    let conn = endpoint
+        .connect(id.endpoint_id(), ALPN)
+        .await
+        .map_err(|_| NO_ANSWER)?;
+    let conn = Closing(conn);
+    Ok(greet(&conn.0, hello).await.map(|(_, entry)| (conn, entry)))
+}
+
 async fn timed_ping(conn: &Connection, seq: u32) -> Result<Duration, &'static str> {
     let started = Instant::now();
     ping(conn, seq).await.map_err(|_| NO_ANSWER)?;
@@ -156,8 +170,12 @@ fn is_direct(conn: &Connection) -> bool {
 
 pub(crate) fn reason(refusal: &Refusal) -> &'static str {
     match refusal {
-        Refusal::Failed(_) => HELLO_FAILED,
+        Refusal::Failed(_) | Refusal::CaughtUp { .. } | Refusal::PeerCaughtUp { .. } => {
+            HELLO_FAILED
+        }
         Refusal::Rejected { .. } | Refusal::RejectedByPeer => REJECTED,
+        Refusal::Conflict => KEY_LOG_CONFLICT,
+        Refusal::NotReissued => NOT_REISSUED,
     }
 }
 
@@ -183,12 +201,13 @@ mod tests {
     };
 
     use super::{
-        AT_ONCE, HELLO_FAILED, NO_ANSWER, NOT_CHECKED, ONE_LIMIT, Probe, ProbeStatus, REJECTED,
-        probe_all, reason, wait_until,
+        AT_ONCE, HELLO_FAILED, KEY_LOG_CONFLICT, NO_ANSWER, NOT_CHECKED, NOT_REISSUED, ONE_LIMIT,
+        Probe, ProbeStatus, REJECTED, probe_all, reason, wait_until,
     };
     use crate::{
+        bundle::RotationBundle,
         config::{Discovery, LocalDirectory, NodeConfig},
-        device_proof::testing::proof_of,
+        device_proof::testing::{ROTATED, bundle_with, proof_of, proof_with},
         event::{NetEvent, Route},
         hello::Refusal,
         id::NodeId,
@@ -217,6 +236,9 @@ mod tests {
             proof,
             revocation: list,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         })
         .await
         .unwrap()
@@ -425,15 +447,95 @@ mod tests {
             }),
             REJECTED
         );
+        assert_eq!(reason(&Refusal::Conflict), KEY_LOG_CONFLICT);
+        assert_eq!(reason(&Refusal::NotReissued), NOT_REISSUED);
+        assert_eq!(reason(&Refusal::CaughtUp { root_seq: 1 }), HELLO_FAILED);
+        assert_eq!(reason(&Refusal::PeerCaughtUp { root_seq: 1 }), HELLO_FAILED);
         assert_eq!(
-            [NO_ANSWER, REJECTED, HELLO_FAILED, NOT_CHECKED],
+            [
+                NO_ANSWER,
+                REJECTED,
+                HELLO_FAILED,
+                NOT_CHECKED,
+                KEY_LOG_CONFLICT,
+                NOT_REISSUED
+            ],
             [
                 "no answer",
                 "rejected",
                 "hello failed",
-                "not checked in time"
+                "not checked in time",
+                "key log conflict",
+                "not re-issued"
             ]
         );
+    }
+
+    async fn rotated(
+        directory: &LocalDirectory,
+        identity: Identity,
+        branch: &[u8],
+        bundle: Option<RotationBundle>,
+    ) -> Node {
+        let proof = proof_with(ALICE, branch, identity.id());
+        Node::bind(NodeConfig {
+            identity,
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+            proof: Some(proof),
+            revocation: None,
+            revocation_file: None,
+            proof_file: None,
+            bundle,
+            bundle_file: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_probe_lets_a_device_catch_up_and_then_finds_it_online() {
+        let directory = LocalDirectory::new();
+        let (first, second) = (Identity::generate(), Identity::generate());
+        let (behind, lost) = (first.id(), second.id());
+        let bundle = bundle_with(ALICE, &[ROTATED], &[behind]);
+        let root = rotated(&directory, Identity::generate(), &[ROTATED], Some(bundle)).await;
+        let laptop = rotated(&directory, first, &[], None).await;
+        let phone = rotated(&directory, second, &[], None).await;
+        let forked = rotated(&directory, Identity::generate(), &[101], None).await;
+
+        let probes = root
+            .probe(&[behind, lost, forked.id()], Duration::from_secs(10))
+            .await;
+        let back = phone.probe(&[root.id()], Duration::from_secs(10)).await;
+
+        assert!(
+            matches!(probes[0].status(), ProbeStatus::Online { .. }),
+            "{probes:?}"
+        );
+        assert_eq!(probes[1].status(), &ProbeStatus::Offline(REJECTED));
+        assert_eq!(probes[2].status(), &ProbeStatus::Offline(KEY_LOG_CONFLICT));
+        assert_eq!(back[0].status(), &ProbeStatus::Offline(NOT_REISSUED));
+        assert_eq!(laptop.proof().unwrap().log().root_seq(), 1);
+        assert_eq!(phone.proof().unwrap().log().root_seq(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_probe_of_a_device_that_knows_a_newer_rotation_brings_this_node_up_to_date() {
+        let directory = LocalDirectory::new();
+        let identity = Identity::generate();
+        let own = identity.id();
+        let bundle = bundle_with(ALICE, &[ROTATED], &[own]);
+        let root = rotated(&directory, Identity::generate(), &[ROTATED], Some(bundle)).await;
+        let laptop = rotated(&directory, identity, &[], None).await;
+
+        let probes = laptop.probe(&[root.id()], Duration::from_secs(10)).await;
+
+        assert!(
+            matches!(probes[0].status(), ProbeStatus::Online { .. }),
+            "{probes:?}"
+        );
+        assert_eq!(laptop.proof().unwrap().log().root_seq(), 1);
     }
 
     #[tokio::test]

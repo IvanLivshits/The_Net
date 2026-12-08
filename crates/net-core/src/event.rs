@@ -51,9 +51,9 @@ pub enum Direction {
 
 /// Something that happened inside a node.
 ///
-/// Every connection gives the same events on both sides, in this order: `Connected`, then
-/// one of `PeerIdentified`, `HelloFailed`, `PeerRejected` and `RejectedByPeer`, then
-/// `Disconnected`.
+/// Every connection gives its events in this order: `Connected`, then one of
+/// `PeerIdentified`, `HelloFailed`, `PeerRejected`, `RejectedByPeer`, `KeyLogConflict`,
+/// `CaughtUp`, `PeerCaughtUp` and `NotReissued`, then `Disconnected`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NetEvent {
@@ -94,7 +94,8 @@ pub enum NetEvent {
     PeerRejected {
         /// The key of the peer.
         peer: NodeId,
-        /// The person that the peer belongs to, if the peer sent a proof.
+        /// The person that the peer named in the hello, if it named one. The node did not
+        /// check the name if it turned the peer away before the peer showed a certificate.
         person: Option<PersonId>,
         /// Why the peer was turned away. The text holds nothing that the peer sent.
         reason: &'static str,
@@ -107,6 +108,63 @@ pub enum NetEvent {
         peer: NodeId,
         /// Which side opened the connection.
         direction: Direction,
+    },
+    /// The peer is a device of the person of this node, and the two key logs have different
+    /// rotations with the same number. Somebody else holds a root key of the person. The
+    /// connection was closed and nothing was taken from the peer.
+    KeyLogConflict {
+        /// The key of the peer.
+        peer: NodeId,
+        /// Which side opened the connection.
+        direction: Direction,
+    },
+    /// This node missed a rotation of the root key. It took the new rotation records and its
+    /// new certificate from the peer, and its proof is now the new one. The connection was
+    /// closed after the transfer.
+    CaughtUp {
+        /// The key of the peer.
+        peer: NodeId,
+        /// The number of the root key of the new proof.
+        root_seq: u32,
+        /// Which side opened the connection.
+        direction: Direction,
+    },
+    /// The peer missed a rotation of the root key. This node gave it the new rotation records
+    /// and its new certificate. The connection was closed after the transfer.
+    PeerCaughtUp {
+        /// The key of the peer.
+        peer: NodeId,
+        /// The number of the root key that the peer now knows.
+        root_seq: u32,
+        /// Which side opened the connection.
+        direction: Direction,
+    },
+    /// This node missed a rotation of the root key, and the peer has no new certificate for
+    /// it. Nothing was stored. The device must be paired again.
+    NotReissued {
+        /// The key of the peer.
+        peer: NodeId,
+        /// Which side opened the connection.
+        direction: Direction,
+    },
+    /// The node took a newer proof of its own from its proof file.
+    ProofUpdated {
+        /// The number of the root key of the new proof.
+        root_seq: u32,
+    },
+    /// The node took a newer rotation bundle.
+    RotationBundleUpdated {
+        /// The peer that gave the bundle. `None`: the node read the bundle from its file.
+        from: Option<NodeId>,
+        /// The number of the root key of the bundle.
+        root_seq: u32,
+    },
+    /// The node did not take a rotation bundle or a proof, or took it and could not store it.
+    RotationSyncFailed {
+        /// The peer of the exchange. `None`: the bundle or the proof came from a file.
+        peer: Option<NodeId>,
+        /// What went wrong. The text holds nothing that the peer sent.
+        reason: &'static str,
     },
     /// A connection with a peer closed. It comes one time for each `Connected`.
     Disconnected {

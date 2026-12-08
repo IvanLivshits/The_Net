@@ -1,6 +1,10 @@
+use std::{io, path::Path};
+
 use crate::{
     device_cert::DeviceCert,
     device_proof::{self, DeviceProof},
+    error::{Error, Result},
+    fs::{promote, read_limited, stage},
     id::NodeId,
     issued::MAX_DEVICES,
     rotation::KeyLog,
@@ -13,7 +17,7 @@ const CUT_SHORT: &str = "the bytes end too early";
 pub(crate) const MAX_BYTES: u64 =
     1 + device_proof::MAX_BYTES as u64 + 2 + MAX_DEVICES as u64 * (2 + MAX_CERT);
 
-type Outcome<T> = Result<T, &'static str>;
+type Outcome<T> = std::result::Result<T, &'static str>;
 
 /// What the last rotation made for the devices of a person: the new key log and the new
 /// certificate of each device that is not revoked. It holds no secrets.
@@ -43,10 +47,51 @@ impl RotationBundle {
     /// The new proof of the device `node`, or `None` if the rotation made no certificate
     /// for it.
     pub fn proof_for(&self, node: NodeId) -> Option<DeviceProof> {
-        self.certs
-            .iter()
-            .find(|cert| cert.node() == node)
+        self.cert_for(node)
             .map(|cert| DeviceProof::new(self.log.clone(), cert.clone()))
+    }
+
+    /// The number of the root key that signed the certificates: the version of the bundle.
+    /// A bundle with a higher number replaces a bundle with a lower one.
+    pub fn root_seq(&self) -> u32 {
+        self.log.root_seq()
+    }
+
+    /// Reads the bundle from a file that [`RotationBundle::store`] wrote, and verifies each
+    /// certificate with the key log of the bundle. `None` if the file does not exist.
+    pub fn load(path: &Path) -> Result<Option<Self>> {
+        let refused = |reason| Error::InvalidBundleFile {
+            path: path.to_path_buf(),
+            reason,
+        };
+        let bytes = match read_limited(path, MAX_BYTES) {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                return match source.kind() {
+                    io::ErrorKind::NotFound => Ok(None),
+                    io::ErrorKind::InvalidData => Err(refused("the file is too large")),
+                    _ => Err(Error::ReadFile {
+                        path: path.to_path_buf(),
+                        source,
+                    }),
+                };
+            }
+        };
+        Self::decode(&bytes).map(Some).map_err(refused)
+    }
+
+    /// Writes the bundle to `path`. A bundle that is stored there is replaced in one step,
+    /// so a crash leaves the old bundle or the new one.
+    pub fn store(&self, path: &Path) -> Result<()> {
+        let written = stage(path, &self.encode()).and_then(|tmp| promote(&tmp, path));
+        written.map_err(|source| Error::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    pub(crate) fn cert_for(&self, node: NodeId) -> Option<&DeviceCert> {
+        self.certs.iter().find(|cert| cert.node() == node)
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -95,9 +140,11 @@ impl RotationBundle {
 
 #[cfg(test)]
 mod tests {
-    use super::RotationBundle;
+    use super::{MAX_BYTES, RotationBundle};
     use crate::{
         device_cert::{DeviceCert, DeviceRole},
+        error::Error,
+        fs::testing::TempDir,
         person::InceptionRecord,
         revocation::testing::node,
         root::RootKey,
@@ -125,6 +172,70 @@ mod tests {
         let (log, root) = rotated();
         let certs = vec![cert(&log, &root, 7), cert(&log, &root, 8)];
         RotationBundle::new(log, certs)
+    }
+
+    #[test]
+    fn a_bundle_is_stored_in_a_file_and_read_back() {
+        let dir = TempDir::new("bundle-file");
+        let path = dir.file("node.bundle");
+        let bundle = bundle();
+        let other = RotationBundle::new(rotated().0, Vec::new());
+
+        assert_eq!(RotationBundle::load(&path).unwrap(), None);
+        other.store(&path).unwrap();
+        bundle.store(&path).unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), bundle.encode());
+        assert_eq!(RotationBundle::load(&path).unwrap(), Some(bundle));
+        assert_eq!(std::fs::read_dir(dir.file("")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_bundle_is_refused_with_its_path() {
+        let dir = TempDir::new("bundle-file-broken");
+        let path = dir.file("node.bundle");
+        let mut cut = bundle().encode();
+        cut.pop();
+
+        for (bytes, expected) in [
+            (cut, "the bytes end too early"),
+            (b"\x02".to_vec(), "the version is not known"),
+            (vec![0u8; MAX_BYTES as usize + 1], "the file is too large"),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+
+            let error = RotationBundle::load(&path).unwrap_err();
+
+            assert!(
+                matches!(
+                    &error,
+                    Error::InvalidBundleFile { path: found, reason }
+                        if *found == path && *reason == expected
+                ),
+                "{error}"
+            );
+        }
+        assert!(matches!(
+            RotationBundle::load(&dir.file("")).unwrap_err(),
+            Error::ReadFile { .. }
+        ));
+        assert!(matches!(
+            bundle().store(&dir.file("absent").join("node.bundle")),
+            Err(Error::WriteFile { .. })
+        ));
+    }
+
+    #[test]
+    fn a_bundle_has_the_number_of_its_key_log_and_finds_a_certificate_by_node() {
+        let bundle = bundle();
+
+        assert_eq!(bundle.root_seq(), 1);
+        assert_eq!(
+            RotationBundle::new(rotated().0.prefix(0).unwrap(), Vec::new()).root_seq(),
+            0
+        );
+        assert_eq!(bundle.cert_for(node(8)), Some(&bundle.certs()[1]));
+        assert_eq!(bundle.cert_for(node(9)), None);
     }
 
     #[test]

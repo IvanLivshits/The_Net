@@ -11,8 +11,8 @@ pub const NEEDS_TERMINAL: &str = "a rotation needs your answer, and standard inp
 pub const PLAIN_KEYS: &str = "The root keys of this identity are not encrypted. The rotation encrypts them: choose a passphrase.";
 pub const NO_BUNDLE: &str =
     "no rotation was made on this machine, so there is no new proof. See `net root rotate`.";
-pub const RESTART: &str =
-    "A `net listen` that runs on this machine keeps the old proof. Stop it and start it again.";
+pub const PICKED_UP: &str =
+    "A `net listen` that runs on this machine takes the new proof by itself in a few seconds.";
 pub const LIST_REMOVED: &str = "The revocation list of this device was signed by the old root key and was removed.\n\
      The device takes the new list from another device of the person.";
 
@@ -88,7 +88,7 @@ pub fn report_text(report: &RotationReport) -> String {
 pub fn own_text(own: OwnProof, proof: &Path) -> String {
     match own {
         OwnProof::Replaced => format!(
-            "The new proof of this machine is stored in {}\n{RESTART}",
+            "The new proof of this machine is stored in {}\n{PICKED_UP}",
             proof.display()
         ),
         OwnProof::NoCertificate => "This machine is not in the registry, so it got no new certificate. \
@@ -114,10 +114,10 @@ pub fn next_steps(bundle: &RotationBundle, own: NodeId) -> String {
     }
 
     text.push_str(
-        "\n\nThe other devices take their new proofs by themselves in a later version of The Net.\n\
-         To use a device now, bring it its new proof by hand:\n\
-         \x20 on this machine: net root bundle --for <NAME> --out <FILE>\n\
-         \x20 on the device  : net device install --from-file <FILE>\n\
+        "\n\nThe other devices take their new proofs by themselves: the next time one of them\n\
+         connects to this machine, or to a device that already has its new proof.\n\
+         Run `net listen` here, or `net devices` to reach the devices that are online now.\n\
+         To bring a device its new proof by hand: `net root bundle --for <NAME>`.\n\
          Devices with a new proof:",
     );
     for cert in others {
@@ -196,7 +196,7 @@ pub fn replaced_notice(proof: &DeviceProof, path: &Path, list_removed: bool) -> 
         text.push_str(LIST_REMOVED);
     }
     text.push('\n');
-    text.push_str(RESTART);
+    text.push_str(PICKED_UP);
     text
 }
 
@@ -220,7 +220,7 @@ mod tests {
     use net_core::{DeviceActions, DeviceRole, Error, Identity, NodeId, RootStore, RotationBundle};
 
     use super::{
-        EXPLANATION, LIST_REMOVED, NEEDS_TERMINAL, NoDevice, OwnProof, RESTART, bundle_notice,
+        EXPLANATION, LIST_REMOVED, NEEDS_TERMINAL, NoDevice, OwnProof, PICKED_UP, bundle_notice,
         caught_up, next_steps, no_device, no_next, not_caught_up, own_text, permitted, pick,
         question, replaced_notice, report_text, rotation_refusal,
     };
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(
             own_text(OwnProof::Replaced, path),
             "The new proof of this machine is stored in /h/node.proof\n\
-             A `net listen` that runs on this machine keeps the old proof. Stop it and start it again."
+             A `net listen` that runs on this machine takes the new proof by itself in a few seconds."
         );
         assert_eq!(
             own_text(OwnProof::NoCertificate, path),
@@ -361,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_steps_list_the_other_devices_and_the_two_commands() {
+    fn the_next_steps_list_the_other_devices_and_say_how_they_catch_up() {
         let machine = rotated_store(true);
         rotated(&machine.store, machine.own);
 
@@ -373,10 +373,10 @@ mod tests {
                 "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
                  Keep a copy of the new next key off this device: `net root export --next`.\n\
                  \n\
-                 The other devices take their new proofs by themselves in a later version of The Net.\n\
-                 To use a device now, bring it its new proof by hand:\n\
-                 \x20 on this machine: net root bundle --for <NAME> --out <FILE>\n\
-                 \x20 on the device  : net device install --from-file <FILE>\n\
+                 The other devices take their new proofs by themselves: the next time one of them\n\
+                 connects to this machine, or to a device that already has its new proof.\n\
+                 Run `net listen` here, or `net devices` to reach the devices that are online now.\n\
+                 To bring a device its new proof by hand: `net root bundle --for <NAME>`.\n\
                  Devices with a new proof:\n\
                  \x20 {}  phone\n\
                  \x20 {}  tablet\n\
@@ -487,11 +487,11 @@ mod tests {
         );
         assert_eq!(
             replaced_notice(&proof, Path::new("/h/node.proof"), false),
-            format!("{replaced}\n{RESTART}")
+            format!("{replaced}\n{PICKED_UP}")
         );
         assert_eq!(
             replaced_notice(&proof, Path::new("/h/node.proof"), true),
-            format!("{replaced}\n{LIST_REMOVED}\n{RESTART}")
+            format!("{replaced}\n{LIST_REMOVED}\n{PICKED_UP}")
         );
         assert_eq!(
             LIST_REMOVED,

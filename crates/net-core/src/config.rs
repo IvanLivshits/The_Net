@@ -3,7 +3,8 @@ use std::{fmt, path::PathBuf, str::FromStr};
 use iroh::{EndpointAddr, EndpointId, RelayUrl, address_lookup::MemoryLookup};
 
 use crate::{
-    device_proof::DeviceProof, error::Error, identity::Identity, revocation::RevocationList,
+    bundle::RotationBundle, device_proof::DeviceProof, error::Error, identity::Identity,
+    revocation::RevocationList,
 };
 
 /// What a node needs to start.
@@ -22,6 +23,16 @@ pub struct NodeConfig {
     /// The file of the revocation list. The node stores each newer list that it takes
     /// there, and takes a newer list that appears there. Without it, the node does neither.
     pub revocation_file: Option<PathBuf>,
+    /// The file of the proof. The node stores there the newer proof that it takes from a
+    /// device of its person after a rotation of the root key, and takes a newer proof that
+    /// appears there. Without it, the node keeps a newer proof only in memory.
+    pub proof_file: Option<PathBuf>,
+    /// The rotation bundle of the person of the node. The node keeps it only if its key log
+    /// is the key log of the proof.
+    pub bundle: Option<RotationBundle>,
+    /// The file of the rotation bundle. The node stores each newer bundle that it takes
+    /// there, and takes a newer bundle that appears there. Without it, the node does neither.
+    pub bundle_file: Option<PathBuf>,
 }
 
 /// The service that turns a node key into a way to reach that node.

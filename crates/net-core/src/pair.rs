@@ -802,6 +802,9 @@ mod tests {
             proof,
             revocation: None,
             revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
         })
         .await
         .unwrap()

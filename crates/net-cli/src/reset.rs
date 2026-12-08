@@ -6,6 +6,8 @@ use net_core::{
     RootStore,
 };
 
+use crate::proof::drop_bundle;
+
 pub const NEEDS_TERMINAL: &str = "a reset needs your answer, and standard input is not a terminal. \
      Nothing was changed. Use `--yes` to reset without the question.";
 pub const NOT_CONFIRMED: &str = "Nothing was changed.";
@@ -132,6 +134,7 @@ pub fn reset_for_join(
     let owner = owner(files.proof);
     permitted(yes, terminal, || ask(owner)).map_err(|refusal| anyhow!(refusal))?;
     let reset = Identity::reset(files.key, files.proof, files.list)?;
+    drop_bundle(files.key);
     Ok(Some(Moved { owner, reset }))
 }
 

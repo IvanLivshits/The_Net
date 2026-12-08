@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use net_core::{
     DeviceProof, Discovery, Error, Identity, NodeConfig, NodeId, RelayAddr, RevocationList,
-    RootStore,
+    RootStore, RotationBundle,
 };
 
 use crate::output::{
@@ -17,6 +17,7 @@ pub const TEXT_LIMIT: usize = 192 * 1024;
 
 const EXTENSION: &str = "proof";
 const REVOKED_EXTENSION: &str = "revoked";
+const BUNDLE_EXTENSION: &str = "bundle";
 
 pub fn proof_path(key_file: &Path) -> PathBuf {
     beside(key_file, EXTENSION)
@@ -26,10 +27,16 @@ pub fn revoked_path(key_file: &Path) -> PathBuf {
     beside(key_file, REVOKED_EXTENSION)
 }
 
+pub fn bundle_path(key_file: &Path) -> PathBuf {
+    beside(key_file, BUNDLE_EXTENSION)
+}
+
 fn beside(key_file: &Path, wanted: &str) -> PathBuf {
-    let taken = key_file
-        .extension()
-        .is_some_and(|extension| extension == EXTENSION || extension == REVOKED_EXTENSION);
+    let taken = key_file.extension().is_some_and(|extension| {
+        [EXTENSION, REVOKED_EXTENSION, BUNDLE_EXTENSION]
+            .iter()
+            .any(|used| extension == *used)
+    });
     if taken {
         let mut name = key_file.as_os_str().to_owned();
         name.push(".");
@@ -78,7 +85,10 @@ pub fn node_config(
     port: Option<u16>,
 ) -> Result<NodeConfig> {
     let own = identity.id();
-    let proof = installed(&proof_path(key_file), Some(own))?;
+    let proof_file = std::path::absolute(proof_path(key_file))?;
+    let bundle_file = std::path::absolute(bundle_path(key_file))?;
+    let proof = installed(&proof_file, Some(own))?;
+    let bundle = RotationBundle::load(&bundle_file)?;
     let revocation_file = std::path::absolute(revoked_path(key_file))?;
     let revocation = revocation(&revocation_file, proof.as_ref())?;
     if revocation.as_ref().is_some_and(|list| list.contains(&own)) {
@@ -91,6 +101,9 @@ pub fn node_config(
         proof,
         revocation,
         revocation_file: Some(revocation_file),
+        proof_file: Some(proof_file),
+        bundle,
+        bundle_file: Some(bundle_file),
     })
 }
 
@@ -166,6 +179,30 @@ pub fn refresh_own(store: &RootStore, key_file: &Path, own: NodeId) -> Result<bo
     Ok(true)
 }
 
+pub fn seed_bundle(store: &RootStore, key_file: &Path, own: NodeId) -> Result<bool, Error> {
+    let Some(bundle) = store.rotation_bundle()? else {
+        return Ok(false);
+    };
+    let proof = match DeviceProof::load(&proof_path(key_file)) {
+        Ok(proof) => proof,
+        Err(Error::ProofMissing { .. }) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if proof.cert().node() != own || proof.log() != bundle.log() {
+        return Ok(false);
+    }
+    let path = bundle_path(key_file);
+    if RotationBundle::load(&path).ok().flatten().as_ref() == Some(&bundle) {
+        return Ok(false);
+    }
+    bundle.store(&path)?;
+    Ok(true)
+}
+
+pub fn drop_bundle(key_file: &Path) {
+    let _ = std::fs::remove_file(bundle_path(key_file));
+}
+
 pub fn catch_up(
     store: &RootStore,
     key_file: &Path,
@@ -176,6 +213,7 @@ pub fn catch_up(
         Err(Error::NoRoot { .. }) => return Ok((false, None)),
         Err(error) => return Err(error.into()),
     };
+    seed_bundle(store, key_file, own)?;
     Ok((replaced, seed_list(store, key_file, own)?))
 }
 
@@ -221,11 +259,14 @@ mod tests {
         path::Path,
     };
 
-    use net_core::{DeviceProof, DeviceRole, Discovery, Error, Identity, RevocationList};
+    use net_core::{
+        DeviceProof, DeviceRole, Discovery, Error, Identity, RevocationList, RotationBundle,
+    };
 
     use super::{
-        TEXT_LIMIT, catch_up, drop_outdated_list, installed, node_config, own_copy, proof_path,
-        read_text, refresh_own, refuse_proof, revoked_path, seed_list,
+        TEXT_LIMIT, bundle_path, catch_up, drop_bundle, drop_outdated_list, installed, node_config,
+        own_copy, proof_path, read_text, refresh_own, refuse_proof, revoked_path, seed_bundle,
+        seed_list,
     };
     use crate::{
         output::{THIS_DEVICE_IS_REVOKED, list_without_proof},
@@ -724,6 +765,105 @@ mod tests {
             device,
             store,
         }
+    }
+
+    #[test]
+    fn the_bundle_lies_next_to_the_key_under_the_same_name() {
+        assert_eq!(
+            bundle_path(Path::new("/h/node.key")),
+            Path::new("/h/node.bundle")
+        );
+        assert_eq!(
+            bundle_path(Path::new("/h/node.bundle")),
+            Path::new("/h/node.bundle.bundle")
+        );
+        assert_eq!(
+            proof_path(Path::new("/h/node.bundle")),
+            Path::new("/h/node.bundle.proof")
+        );
+        assert_eq!(
+            revoked_path(Path::new("/h/node.bundle")),
+            Path::new("/h/node.bundle.revoked")
+        );
+    }
+
+    #[test]
+    fn the_configuration_names_the_files_of_the_proof_and_the_bundle() {
+        let device = with_proof();
+        let (proof, bundle) = (
+            device.dir.file("node.proof"),
+            device.dir.file("node.bundle"),
+        );
+
+        let config = device.config().unwrap();
+
+        assert_eq!(config.proof_file, Some(proof));
+        assert_eq!(config.bundle_file, Some(bundle));
+        assert_eq!(config.bundle, None);
+    }
+
+    #[test]
+    fn the_root_machine_keeps_a_copy_of_the_bundle_next_to_its_key_after_a_rotation() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        let path = bundle_path(&key);
+
+        assert!(!seed_bundle(&machine.store, &key, own).unwrap());
+        rotated(&machine.store, own);
+        assert!(!seed_bundle(&machine.store, &key, own).unwrap());
+        assert!(!path.exists());
+        assert!(catch_up(&machine.store, &key, own).unwrap().0);
+
+        let bundle = machine.store.rotation_bundle().unwrap();
+        assert_eq!(RotationBundle::load(&path).unwrap(), bundle);
+        assert!(!seed_bundle(&machine.store, &key, own).unwrap());
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(seed_bundle(&machine.store, &key, own).unwrap());
+        assert_eq!(RotationBundle::load(&path).unwrap(), bundle);
+
+        let config = node_config(
+            net_core::Identity::load_or_create(&key).unwrap(),
+            &key,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.bundle, bundle);
+        assert_eq!(config.proof.unwrap().log().root_seq(), 1);
+    }
+
+    #[test]
+    fn the_bundle_is_not_copied_for_another_node_or_without_a_proof() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        rotated(&machine.store, own);
+        refresh_own(&machine.store, &key, own).unwrap();
+        let stranger = net_core::Identity::generate().id();
+
+        assert!(!seed_bundle(&machine.store, &key, stranger).unwrap());
+        std::fs::remove_file(proof_path(&key)).unwrap();
+        assert!(!seed_bundle(&machine.store, &key, own).unwrap());
+        std::fs::write(proof_path(&key), b"broken").unwrap();
+        assert!(seed_bundle(&machine.store, &key, own).is_err());
+        assert!(!bundle_path(&key).exists());
+    }
+
+    #[test]
+    fn a_broken_bundle_file_stops_the_configuration_and_a_reset_removes_the_file() {
+        let device = with_proof();
+        let path = device.dir.file("node.bundle");
+        std::fs::write(&path, b"broken").unwrap();
+        let key = device.key_file();
+
+        let error = device.config().unwrap_err();
+
+        assert!(
+            error.to_string().contains("is not a valid rotation bundle"),
+            "{error}"
+        );
+        drop_bundle(&key);
+        assert!(!path.exists());
+        drop_bundle(&key);
     }
 
     #[test]
