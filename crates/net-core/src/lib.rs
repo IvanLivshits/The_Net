@@ -37,6 +37,7 @@ mod root_store;
 mod rotation;
 mod sealed;
 mod service;
+mod shamir;
 mod sync;
 
 pub use access::Access;
