@@ -66,10 +66,10 @@ use crate::{
     },
     qr::Matrix,
     quorum::{
-        APPROVED, NOT_A_TERMINAL, REJECTED, REVOKED_NEEDS_ROTATION, approval_question, ask_phrase,
-        collect_event_line, collect_notice, delivery, others, phrase_env, phrase_notice,
-        quorum_refusal, renewed_notice, repeated, start_permitted, start_question, started_notice,
-        too_few,
+        NOT_A_TERMINAL, REJECTED, REVOKED_NEEDS_ROTATION, approval_question, approval_text,
+        ask_phrase, collect_event_line, collect_notice, delivery, others, phrase_env,
+        phrase_notice, quorum_refusal, renewed_notice, repeated, start_permitted, start_question,
+        started_notice, too_few,
     },
     reset::{
         Asking, Files, Moved, OldKey, REVOKE_QUESTION, ROOT_KEYS_STAY, forgot, join_failed, no_key,
@@ -451,9 +451,16 @@ fn start(dir: &Path, key_file: &Path, issued_at: u64, threshold: u8, yes: bool) 
         eprintln!("{PLAIN_KEYS}");
         choose().map_err(ask_failed)?
     };
-    let phrase = RecoveryPhrase::generate().map_err(refuse)?;
-    println!("{}", *phrase_notice(&phrase));
-    repeated(&phrase, yes, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))?;
+    let phrase = match phrase_env(std::env::var(quorum::ENV)) {
+        Some(given) => ask_phrase(Some(given), rpassword::prompt_password)
+            .map_err(|refusal| anyhow!(refusal))?,
+        None => {
+            let phrase = RecoveryPhrase::generate().map_err(refuse)?;
+            println!("{}", *phrase_notice(&phrase));
+            repeated(&phrase, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))?;
+            phrase
+        }
+    };
 
     let report = store
         .quorum_start(own, issued_at, &passphrase, &phrase, threshold)
@@ -529,8 +536,7 @@ async fn approve_shares(mut requests: ShareRequests) {
         eprint!("{}", approval_question(request.peer(), request.code()));
         match lines.recv().await {
             Some(line) if confirmed(&line) => {
-                request.approve();
-                eprintln!("{APPROVED}");
+                eprintln!("{}", approval_text(request.approve()));
             }
             _ => {
                 request.reject();

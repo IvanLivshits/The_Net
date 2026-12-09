@@ -1,7 +1,8 @@
 use std::{path::PathBuf, time::Duration};
 
 use super::lend::{
-    APPROVAL, DEVICE_REFUSED, NO_APPROVER, NOT_APPROVED, ShareRequest, ShareRequests,
+    APPROVAL, BUSY, COOLDOWN, COOLING, DEVICE_REFUSED, NO_APPROVER, NOT_APPROVED, ShareRequest,
+    ShareRequests,
 };
 use crate::{
     config::{Discovery, LocalDirectory, NodeConfig},
@@ -241,6 +242,10 @@ fn answering(
     })
 }
 
+fn approve(request: ShareRequest) {
+    assert!(request.approve());
+}
+
 async fn close(nodes: Vec<Node>) {
     for node in nodes {
         node.close().await;
@@ -286,6 +291,7 @@ async fn a_request_that_nobody_approves_gives_no_share() {
     rejecting.abort();
     dropping.abort();
 
+    tokio::time::sleep(COOLDOWN).await;
     let (keep, mut kept) = tokio::sync::mpsc::channel(4);
     let silent = answering(devices[0].share_requests(), move |request| {
         keep.try_send(request).unwrap();
@@ -311,7 +317,7 @@ async fn a_request_that_the_current_root_key_did_not_sign_reaches_no_person() {
     let (asked, mut requests) = tokio::sync::mpsc::channel(4);
     let listening = answering(devices[0].share_requests(), move |request| {
         asked.try_send(request.code()).unwrap();
-        request.approve();
+        assert!(request.approve());
     });
     drop(devices[1].share_requests());
     let mut events = devices[0].events();
@@ -365,7 +371,7 @@ async fn the_phrase_and_one_approved_device_make_a_new_set_of_the_same_key() {
 
     let added = world.add_device();
     devices.push(world.device(added).await);
-    let approving = answering(devices[0].share_requests(), ShareRequest::approve);
+    let approving = answering(devices[0].share_requests(), approve);
     let mut given = devices[0].events();
     let collected = machine.collect_shares(&world.call(), LIMIT).await.unwrap();
     assert_eq!(collected.from(), [devices[0].id()]);
@@ -400,7 +406,7 @@ async fn the_phrase_and_one_approved_device_make_a_new_set_of_the_same_key() {
     ));
 
     approving.abort();
-    let late = answering(devices[1].share_requests(), ShareRequest::approve);
+    let late = answering(devices[1].share_requests(), approve);
     drop(devices[0].share_requests());
     let again = machine.collect_shares(&world.call(), LIMIT).await.unwrap();
     assert_eq!(again.from(), [devices[1].id()]);
@@ -421,7 +427,7 @@ async fn a_rotation_after_a_revocation_gives_the_devices_that_remain_a_new_set()
         .revoke(devices[2].id(), machine.id(), Some(&pass()))
         .unwrap();
 
-    let approving = answering(devices[0].share_requests(), ShareRequest::approve);
+    let approving = answering(devices[0].share_requests(), approve);
     drop(devices[1].share_requests());
     let collected = machine.collect_shares(&world.call(), LIMIT).await.unwrap();
     let report = world
@@ -451,6 +457,82 @@ async fn a_rotation_after_a_revocation_gives_the_devices_that_remain_a_new_set()
     assert_eq!(recover(None, &new, &log).unwrap().public(), next.public());
 
     approving.abort();
+    close(devices).await;
+    machine.close().await;
+}
+
+#[tokio::test]
+async fn one_request_waits_at_a_time_and_a_refusal_closes_the_door_for_a_while() {
+    let world = World::new("lend-fatigue", 2);
+    let (machine, devices) = online(&world, &[0, 1]).await;
+    drop(devices[1].share_requests());
+    let mut events = devices[0].events();
+    let (keep, mut kept) = tokio::sync::mpsc::channel::<ShareRequest>(8);
+    let holding = answering(devices[0].share_requests(), move |request| {
+        keep.try_send(request).unwrap();
+    });
+    let few = |outcome| matches!(outcome, Err(Error::TooFewShares { have: 0, need: 1 }));
+
+    let (first, second) = (world.call(), world.call());
+    let waiting = machine.collect_shares(&first, LIMIT);
+    let pushing = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let started = std::time::Instant::now();
+        let outcome = machine.collect_shares(&second, LIMIT).await;
+        assert!(started.elapsed() < APPROVAL);
+        let held = kept.recv().await.unwrap();
+        assert_eq!(held.code(), first.code());
+        assert!(kept.try_recv().is_err());
+        assert!(held.approve());
+        outcome
+    };
+    let (collected, pushed) = tokio::join!(waiting, pushing);
+    assert_eq!(collected.unwrap().from(), [devices[0].id()]);
+    assert!(few(pushed));
+    assert_eq!(failed(&mut events).await, BUSY);
+
+    let again = world.call();
+    let asking = machine.collect_shares(&again, LIMIT);
+    let rejecting = async {
+        let request = kept.recv().await.unwrap();
+        assert_eq!(request.code(), again.code());
+        request.reject();
+    };
+    let (rejected, ()) = tokio::join!(asking, rejecting);
+    assert!(few(rejected));
+    assert_eq!(failed(&mut events).await, NOT_APPROVED);
+    assert!(few(machine.collect_shares(&world.call(), LIMIT).await));
+    assert_eq!(failed(&mut events).await, COOLING);
+    assert!(kept.try_recv().is_err());
+
+    tokio::time::sleep(COOLDOWN).await;
+    let expiring = world.call();
+    assert!(few(machine.collect_shares(&expiring, LIMIT).await));
+    assert_eq!(failed(&mut events).await, NOT_APPROVED);
+    let late = kept.recv().await.unwrap();
+    assert_eq!(late.code(), expiring.code());
+    assert!(!late.approve());
+    assert!(few(machine.collect_shares(&world.call(), LIMIT).await));
+    assert_eq!(failed(&mut events).await, COOLING);
+    assert!(kept.try_recv().is_err());
+
+    tokio::time::sleep(COOLDOWN).await;
+    let good = world.call();
+    let asking = machine.collect_shares(&good, LIMIT);
+    let approving = async { assert!(kept.recv().await.unwrap().approve()) };
+    let (given, ()) = tokio::join!(asking, approving);
+    assert_eq!(given.unwrap().from(), [devices[0].id()]);
+    let next = world.call();
+    let asking = machine.collect_shares(&next, LIMIT);
+    let approving = async {
+        let request = kept.recv().await.unwrap();
+        assert_eq!(request.code(), next.code());
+        assert!(request.approve());
+    };
+    let (given, ()) = tokio::join!(asking, approving);
+    assert!(given.is_ok());
+
+    holding.abort();
     close(devices).await;
     machine.close().await;
 }

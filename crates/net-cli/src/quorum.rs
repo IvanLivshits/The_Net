@@ -29,6 +29,9 @@ pub const NOT_A_TERMINAL: &str =
     "standard input is not a terminal, so nobody can approve. The request was rejected.";
 pub const APPROVED: &str = "Approved.";
 pub const REJECTED: &str = "Rejected.";
+pub const TOO_LATE: &str = "Too late: the request expired, nothing was given.";
+pub const RETYPE_NEEDS_TERMINAL: &str = "the new recovery phrase must be typed again, and standard input is not a terminal. \
+     Nothing was changed. The phrase that was shown is not in use.";
 
 const CONFIRMATION: &str = "quorum";
 
@@ -84,15 +87,15 @@ pub fn phrase_notice(phrase: &RecoveryPhrase) -> Zeroizing<String> {
     ))
 }
 
+pub fn approval_text(counted: bool) -> &'static str {
+    if counted { APPROVED } else { TOO_LATE }
+}
+
 pub fn repeated(
     phrase: &RecoveryPhrase,
-    yes: bool,
     mut ask: impl FnMut(&'static str) -> io::Result<String>,
 ) -> Result<(), &'static str> {
-    if yes {
-        return Ok(());
-    }
-    let typed = Zeroizing::new(ask(REPEAT).map_err(|_| START_NEEDS_TERMINAL)?);
+    let typed = Zeroizing::new(ask(REPEAT).map_err(|_| RETYPE_NEEDS_TERMINAL)?);
     match RecoveryPhrase::parse(&typed) {
         Ok(again) if *again.canonical() == *phrase.canonical() => Ok(()),
         _ => Err(NOT_REPEATED),
@@ -246,10 +249,11 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::{
-        ALREADY, ASK, NO_TERMINAL, NOT_REPEATED, RENEW_NEEDS_QUORUM, REPEAT, START_NEEDS_TERMINAL,
-        WRONG_PHRASE, approval_question, ask_phrase, collect_event_line, collect_notice, delivery,
-        phrase_env, phrase_notice, phrase_refusal, quorum_refusal, renewed_notice, repeated,
-        start_permitted, start_question, started_notice, too_few,
+        ALREADY, ASK, NO_TERMINAL, NOT_REPEATED, RENEW_NEEDS_QUORUM, REPEAT, RETYPE_NEEDS_TERMINAL,
+        START_NEEDS_TERMINAL, WRONG_PHRASE, approval_question, approval_text, ask_phrase,
+        collect_event_line, collect_notice, delivery, phrase_env, phrase_notice, phrase_refusal,
+        quorum_refusal, renewed_notice, repeated, start_permitted, start_question, started_notice,
+        too_few,
     };
 
     const FIRST: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -306,25 +310,23 @@ mod tests {
         let phrase = RecoveryPhrase::parse(PHRASE).unwrap();
         assert!(phrase_notice(&phrase).contains(&format!("\n    {PHRASE}\n")));
 
-        assert_eq!(repeated(&phrase, true, no_terminal), Ok(()));
-        assert_eq!(
-            repeated(&phrase, false, no_terminal),
-            Err(START_NEEDS_TERMINAL)
-        );
+        assert_eq!(repeated(&phrase, no_terminal), Err(RETYPE_NEEDS_TERMINAL));
         let mut asked = Vec::new();
-        let again = repeated(&phrase, false, |question| {
+        let again = repeated(&phrase, |question| {
             asked.push(question);
             Ok(format!(" {} ", PHRASE.to_uppercase()))
         });
         assert_eq!((again, asked), (Ok(()), vec![REPEAT]));
         let other = PHRASE.replace("abdomen", "zoom");
+        assert_eq!(repeated(&phrase, |_| Ok(other.clone())), Err(NOT_REPEATED));
         assert_eq!(
-            repeated(&phrase, false, |_| Ok(other.clone())),
+            repeated(&phrase, |_| Ok("abacus".to_string())),
             Err(NOT_REPEATED)
         );
+        assert_eq!(approval_text(true), "Approved.");
         assert_eq!(
-            repeated(&phrase, false, |_| Ok("abacus".to_string())),
-            Err(NOT_REPEATED)
+            approval_text(false),
+            "Too late: the request expired, nothing was given."
         );
         let _ = Zeroizing::new(other);
     }

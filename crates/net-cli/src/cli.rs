@@ -288,7 +288,10 @@ pub enum QuorumCmd {
             help = "How many shares restore the next root key. The phrase is one share"
         )]
         threshold: u8,
-        #[arg(long, help = "Do not ask for the confirmations")]
+        #[arg(
+            long,
+            help = "Do not ask for the confirmation. The new phrase is still typed again"
+        )]
         yes: bool,
     },
     #[command(

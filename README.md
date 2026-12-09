@@ -227,9 +227,9 @@ net root quorum start
 net root quorum start --threshold 3
 ```
 
-The command rotates the root key one time. It shows a recovery phrase of 7 words, one time: write it down. The next root key is then stored nowhere as a whole. Each of your other devices holds one share, and the phrase gives one share. Any 2 of them restore the key, or as many as `--threshold` says. The machine that holds the root keys holds no share. The command sends the shares to your devices and tells you how many have theirs. A device that was off gets its share when it connects to a `net listen` on this machine.
+The command rotates the root key one time. It shows a recovery phrase of 7 words, one time: write it down. Then it asks you to type the phrase again, also with `--yes`. If `NET_RECOVERY_PHRASE` holds a phrase, the command uses that phrase and shows none. The next root key is then stored nowhere as a whole. Each of your other devices holds one share, and the phrase gives one share. Any 2 of them restore the key, or as many as `--threshold` says. The machine that holds the root keys holds no share. The command sends the shares to your devices and tells you how many have theirs. A device that was off gets its share when it connects to a `net listen` on this machine.
 
-In quorum mode `net root rotate` asks for the phrase and shows a code of 6 digits. Run `net listen` on one of your devices. It shows a question with the same code: answer `y` there. Answer `y` only if you started the command yourself and the codes are the same. A request that you did not start can come from a thief of your root machine.
+In quorum mode `net root rotate` asks for the phrase and shows a code of 6 digits. Run `net listen` on one of your devices. It shows a question with the same code: answer `y` there. Answer `y` only if you started the command yourself and the codes are the same. A device shows one question at a time. After you answer no, it shows no question from that machine for 60 seconds. A request that you did not start can come from a thief of your root machine.
 
 After a new device joined, give it a share:
 

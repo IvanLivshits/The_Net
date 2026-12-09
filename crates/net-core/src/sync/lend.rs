@@ -1,7 +1,7 @@
 use std::{
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use ed25519_dalek::SigningKey;
@@ -34,18 +34,24 @@ use crate::{
 const REFUSED: u8 = 0x00;
 const GAVE: u8 = 0x01;
 const OTHER_SET: u8 = 0x02;
-const WAITING: usize = 8;
 
 #[cfg(not(test))]
 pub(crate) const APPROVAL: Duration = Duration::from_secs(120);
 #[cfg(test)]
 pub(crate) const APPROVAL: Duration = Duration::from_secs(2);
 
+#[cfg(not(test))]
+pub(crate) const COOLDOWN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+pub(crate) const COOLDOWN: Duration = Duration::from_millis(1500);
+
 pub(crate) const REQUEST_TOO_LARGE: &str = "the request is too large";
 pub(crate) const REQUEST_MALFORMED: &str = "the request is not well formed";
 pub(crate) const NO_SHARE: &str = "this node holds no share that it can give";
 pub(crate) const HOLDS_OTHER_SET: &str = "this node holds a share of another set";
 pub(crate) const NO_APPROVER: &str = "nobody can approve the request on this node";
+pub(crate) const BUSY: &str = "another request waits for the person on this node";
+pub(crate) const COOLING: &str = "the person did not approve a request of this peer a moment ago";
 pub(crate) const NOT_APPROVED: &str = "the person did not approve the request";
 pub(crate) const NOT_GIVEN: &str = "the share could not be prepared";
 pub(crate) const DEVICE_REFUSED: &str = "the device did not give its share";
@@ -74,6 +80,10 @@ impl ShareRequests {
 /// The share lets the machine that asks restore the next root key. So only the person
 /// approves it, and only for an operation that they started themselves. Dropping the
 /// request rejects it.
+///
+/// At most one request waits for the person at a time: the node refuses each other
+/// request in that time. After a rejection, or after 2 minutes without an answer, the node
+/// refuses each request of the same peer for 60 seconds.
 #[derive(Debug)]
 pub struct ShareRequest {
     peer: NodeId,
@@ -92,9 +102,10 @@ impl ShareRequest {
         self.code
     }
 
-    /// Gives the share to the node that asks.
-    pub fn approve(self) {
-        let _ = self.answer.send(());
+    /// Gives the share to the node that asks. Returns `false` if the answer came too late:
+    /// the node waits 2 minutes for the person, and then it gives nothing.
+    pub fn approve(self) -> bool {
+        self.answer.send(()).is_ok()
     }
 
     /// Gives nothing.
@@ -102,27 +113,53 @@ impl ShareRequest {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Approver(Mutex<Option<mpsc::Sender<ShareRequest>>>);
+struct Desk {
+    sender: Option<mpsc::Sender<ShareRequest>>,
+    waiting: bool,
+    turned_away: Vec<(NodeId, Instant)>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Approver(Mutex<Desk>);
 
 impl Approver {
+    fn desk(&self) -> MutexGuard<'_, Desk> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn listen(&self) -> ShareRequests {
-        let (sender, requests) = mpsc::channel(WAITING);
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
+        let (sender, requests) = mpsc::channel(1);
+        self.desk().sender = Some(sender);
         ShareRequests { requests }
     }
 
     fn ask(&self, peer: NodeId, code: PairCode) -> Outcome<oneshot::Receiver<()>> {
-        let sender = self
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let mut desk = self.desk();
+        let now = Instant::now();
+        desk.turned_away
+            .retain(|(_, at)| now.duration_since(*at) < COOLDOWN);
+        if desk.waiting {
+            return Err(BUSY);
+        }
+        if desk.turned_away.iter().any(|(node, _)| *node == peer) {
+            return Err(COOLING);
+        }
         let (answer, approved) = oneshot::channel();
-        sender
+        desk.sender
+            .as_ref()
             .ok_or(NO_APPROVER)?
             .try_send(ShareRequest { peer, code, answer })
             .map_err(|_| NO_APPROVER)?;
+        desk.waiting = true;
         Ok(approved)
+    }
+
+    fn answered(&self, peer: NodeId, approved: bool) {
+        let mut desk = self.desk();
+        desk.waiting = false;
+        if !approved {
+            desk.turned_away.push((peer, Instant::now()));
+        }
     }
 }
 
@@ -224,9 +261,10 @@ impl Syncer {
         };
 
         let approved = self.approver.ask(peer, request.code()).map_err(plain)?;
-        match tokio::time::timeout(APPROVAL, approved).await {
-            Ok(Ok(())) => {}
-            _ => return Err(plain(NOT_APPROVED)),
+        let approved = matches!(tokio::time::timeout(APPROVAL, approved).await, Ok(Ok(())));
+        self.approver.answered(peer, approved);
+        if !approved {
+            return Err(plain(NOT_APPROVED));
         }
 
         let secret = self.endpoint.secret_key().clone();
