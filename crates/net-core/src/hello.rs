@@ -579,6 +579,8 @@ mod tests {
             proof_file: None,
             bundle: None,
             bundle_file: None,
+            share_file: None,
+            pending_shares: None,
         })
         .await
         .unwrap()
@@ -1554,6 +1556,8 @@ mod tests {
             proof_file: setup.disk.map(Disk::proof),
             bundle: setup.bundle,
             bundle_file: setup.disk.map(Disk::bundle),
+            share_file: None,
+            pending_shares: None,
         })
         .await
         .unwrap()

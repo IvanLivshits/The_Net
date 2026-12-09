@@ -84,6 +84,8 @@ impl Node {
             proof: config.proof_file,
             bundle: config.bundle_file,
             revoked: config.revocation_file,
+            share: config.share_file,
+            pending: config.pending_shares,
         };
         let own = Arc::new(Own::new(own, config.proof, config.bundle, files));
         let hello = Arc::new(Hello::new(own.clone(), registry.clone()));
@@ -501,6 +503,7 @@ async fn welcome(
                 person: identified.person(),
                 direction,
             });
+            tokio::spawn(syncer.clone().offer_share(conn.clone(), peer));
             serve(&conn, peer, syncer, &events).await;
             drop(entry);
             if rejected_by_peer(&conn) {
@@ -581,6 +584,8 @@ mod tests {
             proof_file: None,
             bundle: None,
             bundle_file: None,
+            share_file: None,
+            pending_shares: None,
         }
     }
 

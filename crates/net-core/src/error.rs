@@ -263,6 +263,19 @@ pub enum Error {
     #[error("the shares and the phrase do not give the next root key of this person")]
     RecoveryMismatch,
 
+    /// A message with a share of the quorum is not valid.
+    #[error("the share is not valid: {0}")]
+    InvalidShare(&'static str),
+
+    /// The file of a share holds something other than a share.
+    #[error("{} is not a valid share: {reason}", .path.display())]
+    InvalidShareFile {
+        /// The file of the share.
+        path: PathBuf,
+        /// What is wrong with the file.
+        reason: &'static str,
+    },
+
     /// The text is not a backup of a root key.
     #[error("the text is not a backup of a root key")]
     InvalidBackup,

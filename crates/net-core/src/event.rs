@@ -166,6 +166,31 @@ pub enum NetEvent {
         /// What went wrong. The text holds nothing that the peer sent.
         reason: &'static str,
     },
+    /// The node stored its share of the quorum that restores the next root key.
+    ShareStored {
+        /// The peer that sent the share.
+        from: NodeId,
+        /// The number of the root key that signed the share.
+        root_seq: u32,
+        /// The number of the set of shares.
+        set: u32,
+    },
+    /// A device stored the share that this node kept for it. The node removed its copy.
+    ShareDelivered {
+        /// The device that has its share now.
+        peer: NodeId,
+        /// The number of the root key that signed the share.
+        root_seq: u32,
+        /// The number of the set of shares.
+        set: u32,
+    },
+    /// A share did not reach its device, or the node did not take a share.
+    ShareSyncFailed {
+        /// The peer of the exchange.
+        peer: NodeId,
+        /// What went wrong. The text holds nothing that the peer sent.
+        reason: &'static str,
+    },
     /// A connection with a peer closed. It comes one time for each `Connected`.
     Disconnected {
         /// The key of the peer.

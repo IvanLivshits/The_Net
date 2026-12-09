@@ -359,6 +359,26 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
             "[!] rotation data from {} not taken: {reason}",
             list_source(*peer)
         ),
+        NetEvent::ShareStored {
+            from,
+            root_seq,
+            set,
+        } => format!(
+            "recovery share of set {set} for root key number {root_seq} stored, from {}",
+            from.short()
+        ),
+        NetEvent::ShareDelivered {
+            peer,
+            root_seq,
+            set,
+        } => format!(
+            "recovery share of set {set} for root key number {root_seq} delivered to {}",
+            peer.short()
+        ),
+        NetEvent::ShareSyncFailed { peer, reason } => format!(
+            "[!] recovery share not moved with {}: {reason}",
+            peer.short()
+        ),
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
         NetEvent::RouteOpened { peer, route } => {
             format!("  [{}] path opened   {}", peer.short(), route_text(route))
@@ -684,6 +704,29 @@ mod tests {
                 reason: "the bundle is not well formed"
             }),
             "[!] rotation data from bf585af6f8 not taken: the bundle is not well formed"
+        );
+        assert_eq!(
+            line(NetEvent::ShareStored {
+                from: peer(),
+                root_seq: 2,
+                set: 3
+            }),
+            "recovery share of set 3 for root key number 2 stored, from bf585af6f8"
+        );
+        assert_eq!(
+            line(NetEvent::ShareDelivered {
+                peer: peer(),
+                root_seq: 2,
+                set: 3
+            }),
+            "recovery share of set 3 for root key number 2 delivered to bf585af6f8"
+        );
+        assert_eq!(
+            line(NetEvent::ShareSyncFailed {
+                peer: peer(),
+                reason: "the peer did not take its share"
+            }),
+            "[!] recovery share not moved with bf585af6f8: the peer did not take its share"
         );
         assert_eq!(
             line(NetEvent::RotationSyncFailed {

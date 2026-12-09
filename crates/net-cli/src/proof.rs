@@ -18,6 +18,8 @@ pub const TEXT_LIMIT: usize = 192 * 1024;
 const EXTENSION: &str = "proof";
 const REVOKED_EXTENSION: &str = "revoked";
 const BUNDLE_EXTENSION: &str = "bundle";
+const SHARE_EXTENSION: &str = "share";
+const PENDING_SHARES: &str = "pending-shares";
 
 pub fn proof_path(key_file: &Path) -> PathBuf {
     beside(key_file, EXTENSION)
@@ -31,11 +33,24 @@ pub fn bundle_path(key_file: &Path) -> PathBuf {
     beside(key_file, BUNDLE_EXTENSION)
 }
 
+pub fn share_path(key_file: &Path) -> PathBuf {
+    beside(key_file, SHARE_EXTENSION)
+}
+
+pub fn pending_shares_path(root_dir: &Path) -> PathBuf {
+    root_dir.join(PENDING_SHARES)
+}
+
 fn beside(key_file: &Path, wanted: &str) -> PathBuf {
     let taken = key_file.extension().is_some_and(|extension| {
-        [EXTENSION, REVOKED_EXTENSION, BUNDLE_EXTENSION]
-            .iter()
-            .any(|used| extension == *used)
+        [
+            EXTENSION,
+            REVOKED_EXTENSION,
+            BUNDLE_EXTENSION,
+            SHARE_EXTENSION,
+        ]
+        .iter()
+        .any(|used| extension == *used)
     });
     if taken {
         let mut name = key_file.as_os_str().to_owned();
@@ -80,6 +95,7 @@ pub fn installed(path: &Path, own: Option<NodeId>) -> Result<Option<DeviceProof>
 
 pub fn node_config(
     identity: Identity,
+    root_dir: &Path,
     key_file: &Path,
     relay: Option<RelayAddr>,
     port: Option<u16>,
@@ -104,6 +120,8 @@ pub fn node_config(
         proof_file: Some(proof_file),
         bundle,
         bundle_file: Some(bundle_file),
+        share_file: Some(std::path::absolute(share_path(key_file))?),
+        pending_shares: Some(std::path::absolute(pending_shares_path(root_dir))?),
     })
 }
 
@@ -203,6 +221,10 @@ pub fn drop_bundle(key_file: &Path) {
     let _ = std::fs::remove_file(bundle_path(key_file));
 }
 
+pub fn drop_share(key_file: &Path) {
+    let _ = std::fs::remove_file(share_path(key_file));
+}
+
 pub fn catch_up(
     store: &RootStore,
     key_file: &Path,
@@ -299,6 +321,7 @@ mod tests {
             let key_file = self.key_file();
             node_config(
                 self.identity,
+                &self.dir.file("root"),
                 &key_file,
                 Some("https://relay.example".parse().unwrap()),
                 Some(4000),
@@ -823,11 +846,20 @@ mod tests {
 
         let config = node_config(
             net_core::Identity::load_or_create(&key).unwrap(),
+            &machine.device.dir.file("root"),
             &key,
             None,
             None,
         )
         .unwrap();
+        assert_eq!(
+            config.share_file,
+            Some(machine.device.dir.file("node.share"))
+        );
+        assert_eq!(
+            config.pending_shares,
+            Some(machine.device.dir.file("root").join("pending-shares"))
+        );
         assert_eq!(config.bundle, bundle);
         assert_eq!(config.proof.unwrap().log().root_seq(), 1);
     }

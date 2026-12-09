@@ -226,7 +226,8 @@ impl Syncer {
 
     pub(crate) async fn greeted(self: Arc<Self>, conn: Connection, peer: NodeId) {
         self.clone().offer(conn.clone(), peer).await;
-        self.offer_bundle(conn, peer).await;
+        self.clone().offer_bundle(conn.clone(), peer).await;
+        self.offer_share(conn, peer).await;
     }
 
     pub(crate) async fn answer_bundle(
@@ -532,6 +533,11 @@ async fn version(recv: &mut RecvStream) -> Outcome<u64> {
     Ok(u64::from_be_bytes(bytes))
 }
 
+mod shares;
+
+#[cfg(test)]
+mod share_tests;
+
 #[cfg(test)]
 mod spread_tests;
 
@@ -561,7 +567,7 @@ mod tests {
         revocation::{MAX_BYTES, RevocationList},
         root::RootKey,
         rotation::KeyLog,
-        service::{BUNDLE, PING, SYNC, UNKNOWN_SERVICE},
+        service::{BUNDLE, PING, SHARE, SYNC, UNKNOWN_SERVICE},
     };
 
     const ALICE: u8 = 1;
@@ -614,6 +620,8 @@ mod tests {
                 proof_file: None,
                 bundle: None,
                 bundle_file: None,
+                share_file: None,
+                pending_shares: None,
             })
             .await
             .unwrap()
@@ -1056,14 +1064,14 @@ mod tests {
         };
 
         let conn = raw(&dialer, &listener).await;
-        for service in [0x00, 0x04, 0xff] {
+        for service in [0x00, 0x05, 0xff] {
             let (mut send, mut recv) = conn.open_bi().await.unwrap();
             send.write_all(&[service, 1, 2, 3]).await.unwrap();
             let rest = within(recv.read_to_end(64)).await;
             assert!(was_reset(rest), "{service}");
             ping(&conn, u32::from(service)).await.unwrap();
         }
-        assert_eq!([PING, SYNC, BUNDLE], [0x01, 0x02, 0x03]);
+        assert_eq!([PING, SYNC, BUNDLE, SHARE], [0x01, 0x02, 0x03, 0x04]);
 
         let plain = world.node_of(Identity::generate(), None, None, None).await;
         let conn = raw(&plain, &open).await;

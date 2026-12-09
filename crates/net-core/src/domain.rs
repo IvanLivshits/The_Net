@@ -15,6 +15,8 @@ pub(crate) const RECOVERY_ML_DSA: Tag = Tag::new("thenet/recovery-ml-dsa/v1");
 pub(crate) const RECOVERY_SALT: Tag = Tag::new("thenet/recovery-salt/v1");
 pub(crate) const RECOVERY_SHARE: Tag = Tag::new("thenet/recovery-share/v1");
 pub(crate) const ROTATION_PREV: Tag = Tag::new("thenet/rotation-prev/v1");
+pub(crate) const SHARE_NONCE: Tag = Tag::new("thenet/share-nonce/v1");
+pub(crate) const SHARE_SEAL: Tag = Tag::new("thenet/share-seal/v1");
 
 #[derive(Clone, Copy)]
 pub(crate) struct Tag(&'static str);
