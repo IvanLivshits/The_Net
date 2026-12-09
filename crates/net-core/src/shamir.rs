@@ -115,12 +115,10 @@ impl Share {
         self.threshold
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn x(&self) -> u8 {
         self.x
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn y(&self) -> &[u8; SEED] {
         &self.y
     }
@@ -138,17 +136,6 @@ impl fmt::Debug for Share {
 
 pub(crate) fn os_random(bytes: &mut [u8; SEED]) -> Result<()> {
     getrandom::fill(bytes).map_err(|source| Error::Random(Box::new(source)))
-}
-
-#[cfg_attr(not(test), expect(dead_code))]
-pub(crate) fn split(
-    seed: &[u8; SEED],
-    threshold: u8,
-    xs: &[u8],
-    given: &[(u8, &[u8; SEED])],
-    set: u32,
-) -> Result<Vec<Share>> {
-    split_with(seed, threshold, xs, given, set, os_random)
 }
 
 pub(crate) fn check_split(threshold: u8, xs: &[u8], given: &[u8]) -> Result<()> {
@@ -259,7 +246,7 @@ mod tests {
     use super::{
         BELOW_THRESHOLD, DISAGREE, DUPLICATE_X, LOW_THRESHOLD, MIXED_SETS, MIXED_THRESHOLDS,
         NO_SHARES, PHRASE_X, RESERVED_X, SEED, Share, TOO_MANY_GIVEN, TOO_MANY_SHARES, ZERO_X,
-        combine, interpolate, inverse, mul, split, split_with, weights,
+        combine, interpolate, inverse, mul, os_random, split_with, weights,
     };
     use crate::error::{Error, Result};
 
@@ -269,6 +256,16 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn split(
+        seed: &[u8; SEED],
+        threshold: u8,
+        xs: &[u8],
+        given: &[(u8, &[u8; SEED])],
+        set: u32,
+    ) -> Result<Vec<Share>> {
+        split_with(seed, threshold, xs, given, set, os_random)
     }
 
     fn seed() -> [u8; SEED] {

@@ -1509,6 +1509,7 @@ fn device_reset_forgets_the_proof_and_the_list_and_prints_both_keys() {
     let key = machine.dir.file("node.key");
     assert!(machine.dir.file("node.proof").exists() && machine.dir.file("node.revoked").exists());
     std::fs::write(machine.dir.file("node.bundle"), b"a bundle").unwrap();
+    std::fs::write(machine.dir.file("node.share"), b"a share").unwrap();
     let root_before = files(&machine.dir.file("root"));
     let secret_before = std::fs::read(&key).unwrap();
 
@@ -1539,6 +1540,7 @@ fn device_reset_forgets_the_proof_and_the_list_and_prints_both_keys() {
     assert!(!machine.dir.file("node.proof").exists());
     assert!(!machine.dir.file("node.revoked").exists());
     assert!(!machine.dir.file("node.bundle").exists());
+    assert!(!machine.dir.file("node.share").exists());
     assert!(!machine.dir.file("node.key.tmp").exists());
     assert_eq!(files(&machine.dir.file("root")), root_before);
     let secret = std::fs::read(&key).unwrap();

@@ -38,6 +38,7 @@ mod rotation;
 mod sealed;
 mod service;
 mod shamir;
+mod share;
 mod sync;
 
 pub use access::Access;

@@ -214,11 +214,52 @@ impl RecoveryPhrase {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::{Recipe, V1};
+    use crate::{
+        error::Result,
+        phrase::RecoveryPhrase,
+        root::{RootKey, RootPublicKey},
+        rotation::KeyLog,
+        shamir::{Share, os_random},
+    };
+
+    pub(super) const SMALL: Recipe = Recipe {
+        memory_kib: 64,
+        passes: 2,
+        lanes: 1,
+        ..V1
+    };
+
+    pub(crate) fn create(
+        phrase: &RecoveryPhrase,
+        current: &RootPublicKey,
+        threshold: u8,
+        xs: &[u8],
+        set: u32,
+    ) -> (RootKey, Vec<Share>) {
+        SMALL
+            .create(phrase, current, 1, threshold, xs, set, os_random)
+            .unwrap()
+    }
+
+    pub(crate) fn recover(
+        phrase: Option<&RecoveryPhrase>,
+        shares: &[Share],
+        log: &KeyLog,
+    ) -> Result<RootKey> {
+        SMALL.recover(phrase, shares, log)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use argon2::Version;
     use sha2::{Digest, Sha256};
 
-    use super::{ARGON2_VERSION, Recipe, V1, VERSIONS, committed, create, recover, recovered};
+    use super::{
+        ARGON2_VERSION, Recipe, V1, VERSIONS, committed, create, recover, recovered, testing::SMALL,
+    };
     use crate::{
         domain::frame,
         error::{Error, Result},
@@ -234,12 +275,6 @@ mod tests {
 
     const PHRASE: &str = "abacus drop-down zoom yo-yo felt-tip t-shirt abdomen";
     const OTHER_PHRASE: &str = "abacus drop-down zoom yo-yo felt-tip t-shirt zoom";
-    const SMALL: Recipe = Recipe {
-        memory_kib: 64,
-        passes: 2,
-        lanes: 1,
-        ..V1
-    };
 
     const SALT: &str = "55f4960f4570105d4a75e9068e9a0ffced8167e3b67fbe30ebdeb74854d56497";
     const SEED: &str = "c3034048838d2290696dc6b63c2063af02c945e755819427dfd6cc7df19ccb7f";

@@ -33,6 +33,14 @@ pub struct NodeConfig {
     /// The file of the rotation bundle. The node stores each newer bundle that it takes
     /// there, and takes a newer bundle that appears there. Without it, the node does neither.
     pub bundle_file: Option<PathBuf>,
+    /// The file of the share of this node in the quorum that restores the next root key.
+    /// The node stores there the share that the machine with the root keys sends it. Without
+    /// it, the node refuses a share.
+    pub share_file: Option<PathBuf>,
+    /// The directory of the shares that wait for their devices, on the machine that made
+    /// them. The node sends each device its share after the hello and removes the file when
+    /// the device has stored the share. Without it, the node sends no share.
+    pub pending_shares: Option<PathBuf>,
 }
 
 /// The service that turns a node key into a way to reach that node.

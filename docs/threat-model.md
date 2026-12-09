@@ -44,6 +44,16 @@ Recovery, as [ADR 0008](adr/0008-recovery.md) plans it. The code does not have i
 - A person who lost all devices and has no backup that holds the key log cannot recover, also with the phrase: the phrase needs the current root public key and the number of the rotation from the log. Part 2 lifts this limit with a pointer in the DHT.
 - In quorum mode with the threshold 2, two devices together restore the next key without the phrase. A thief of both gets the identity. Someone who has all shares but one can guess the phrase offline, at the cost above.
 - A full set of older shares restores the next key until a rotation changes it. So a lost or revoked device that holds a share needs a rotation.
+
+Delivery of the shares to the devices. The code has the delivery, and no command makes a set of shares yet:
+
+- The root machine makes the shares in memory and encrypts each one to the node key of its device at once. It stores only the encrypted shares, in `root/pending-shares`, and removes each one when its device confirms that it stored the share. The root machine cannot open them with its own keys. So a thief of the root machine does not get the next key from these files today.
+- The encryption is classical: the Ed25519 node key becomes an X25519 key, as in libsodium, and the share is encrypted with XChaCha20-Poly1305. It is not post-quantum, and the root key is.
+- While shares wait, the root machine holds the encrypted shares of all devices, and together they reach the threshold. So someone who records or steals the waiting shares now, and breaks X25519 later, gets the next key. The same holds for someone who records all the shares on the network. The window ends with the confirmations: the root machine then removes the files. A rotation moves to a new key, and the old shares then restore only a key that is already revealed.
+- A later seal that is hybrid, with ML-KEM next to X25519, closes this gap. It needs a new dependency and is future work ([ADR 0008](adr/0008-recovery.md)).
+- A device stores its share in `node.share`, as the message came: encrypted to its own node key. The key lies in `node.key` on the same device. This protects against a leak of `node.share` alone, for example from a backup that leaves out the key. It does not protect against the theft of the device: the thief has both files and has the share. A share is one share, below the threshold.
+- A device takes a share only if the current root key of its key log signed it for this device. So another device of the person, or a stranger, cannot replace the share of a device, and a share that an old root key signed is refused.
+- A device that is stolen with its share, at the threshold 2, lets the thief guess the phrase offline at the cost above: the device share and a guessed phrase give a key that the public key log confirms or refutes.
 - The backup string `tnk_` holds a key and not the key log (task 1.4.9).
 - The store needs hard links to save a root key, so `net root init` and `net root import` fail on FAT and exFAT.
 

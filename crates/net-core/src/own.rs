@@ -23,6 +23,8 @@ pub(crate) struct Files {
     pub(crate) proof: Option<PathBuf>,
     pub(crate) bundle: Option<PathBuf>,
     pub(crate) revoked: Option<PathBuf>,
+    pub(crate) share: Option<PathBuf>,
+    pub(crate) pending: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +234,7 @@ mod tests {
             proof: Some(dir.file("node.proof")),
             bundle: Some(dir.file("node.bundle")),
             revoked: Some(dir.file("node.revoked")),
+            ..Files::default()
         };
         at(branch).save(&dir.file("node.proof")).unwrap();
         Own::new(own(), Some(at(branch)), None, files)

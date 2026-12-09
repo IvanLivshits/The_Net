@@ -57,8 +57,9 @@ use crate::{
     },
     passphrase::{PassphraseError, choose, unlock},
     proof::{
-        catch_up, drop_bundle, drop_outdated_list, installed, node_config, own_copy, proof_path,
-        read_text, refresh_own, refuse_proof, revocation, revoked_path, seed_bundle, seed_list,
+        catch_up, drop_bundle, drop_outdated_list, drop_share, installed, node_config, own_copy,
+        proof_path, read_text, refresh_own, refuse_proof, revocation, revoked_path, seed_bundle,
+        seed_list,
     },
     qr::Matrix,
     reset::{
@@ -607,6 +608,7 @@ fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
 
     let reset = Identity::reset(key_file, &proof_file, &list_file).map_err(refuse)?;
     drop_bundle(key_file);
+    drop_share(key_file);
     println!("{}", report(&reset));
     eprintln!("{}", forgot(owner));
     if dir.try_exists()? {
@@ -856,7 +858,13 @@ async fn bind(args: NodeArgs) -> Result<Node> {
     let identity = load_identity(&args.key_file)?;
     let config = tokio::task::spawn_blocking(move || {
         own_files(&args.root_dir, &args.key_file, identity.id());
-        node_config(identity, &args.key_file, args.relay, args.port)
+        node_config(
+            identity,
+            &args.root_dir,
+            &args.key_file,
+            args.relay,
+            args.port,
+        )
     })
     .await??;
     Ok(Node::bind(config).await?)

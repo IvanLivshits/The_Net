@@ -84,14 +84,14 @@ The root key of a person (signatures are not used by the CLI yet):
 - The module `shamir` splits a seed of 32 bytes into shares and combines them again ([ADR 0008](adr/0008-recovery.md)). It is internal to the core. We wrote it ourselves, because the known crates choose each share at random, and the share of the phrase has a value that is fixed before the split.
 - The arithmetic is in the field GF(2^8) with the polynomial of AES, `0x11B`. A multiplication is 8 steps of shift and add with masks: it has no table and no branch on its data, so its time does not depend on a secret. The inverse of a value is its power 254.
 - A share holds the number of its set (u32), the threshold (u8), its position `x` (u8, never 0) and its value `y` (32 bytes, erased on drop). The position 255 is for the share of the phrase, and new shares use 1 to 254. `Debug` of a share shows no `y`.
-- `split(seed, threshold, xs, given, set)` makes one share for each position in `xs`. Each byte of the seed has its own polynomial of the degree threshold minus 1. Its points are the seed byte at the position 0, each share that is given, and a random value from the operating system for the first positions of `xs`, until there are as many points as the threshold. Lagrange interpolation gives each other share. The shares that were given are not returned.
+- `split_with(seed, threshold, xs, given, set, random)` makes one share for each position in `xs`. Each byte of the seed has its own polynomial of the degree threshold minus 1. Its points are the seed byte at the position 0, each share that is given, and a random value from the operating system for the first positions of `xs`, until there are as many points as the threshold. Lagrange interpolation gives each other share. The shares that were given are not returned.
 - A split needs a threshold of 2 or more, fewer given shares than the threshold, positions that are different and not 0, no new share at 255, at most 254 shares with the given ones, and at least as many shares as the threshold. If not, it returns `Error::InvalidSplit` with a fixed reason. The function `check_split` makes these checks alone, so a caller can refuse bad parameters before it does slow work.
 - `combine(shares)` returns the seed. All shares must have one set number and one threshold, and different positions, and there must be at least as many as the threshold. It interpolates through the first shares, as many as the threshold. Each further share must lie on the same polynomial: the code computes the value at its position and compares all bytes without an early exit. If not, it returns `Error::SharesDoNotCombine` with a fixed reason. No error holds a byte of a share.
 - Fewer shares than the threshold say nothing about the seed. Shares that claim a threshold that is too low combine into a wrong seed, and nothing in a share shows this: the caller compares the key of the seed with the commitment in the key log.
-- Quorum mode is in the module `recovery`, internal to the core. `create(phrase, current, seq, threshold, xs, set)` makes the next key of a quorum and the shares of the devices. It checks the parameters first, with `check_split`. Then it takes a seed of 32 random bytes from the operating system. The next key comes from that seed with the tags for Ed25519 and ML-DSA-65, as in phrase mode. The share of the phrase is the share that the Argon2id output of the phrase gives for `set`, at the position 255. `split` takes it as a given share, so it is not among the shares that `create` returns, and it is stored nowhere.
+- Quorum mode is in the module `recovery`, internal to the core. `create(phrase, current, seq, threshold, xs, set)` makes the next key of a quorum and the shares of the devices. It checks the parameters first, with `check_split`. Then it takes a seed of 32 random bytes from the operating system. The next key comes from that seed with the tags for Ed25519 and ML-DSA-65, as in phrase mode. The share of the phrase is the share that the Argon2id output of the phrase gives for `set`, at the position 255. `split_with` takes it as a given share, so it is not among the shares that `create` returns, and it is stored nowhere.
 - `recover(phrase, shares, log)` gives the next key back. With a phrase it computes the share of the phrase from `log.current()`, `log.root_seq()` plus 1 and the set and the threshold of the first device share, puts it before the device shares and combines them. Without a phrase it combines the device shares alone. It tries each version of the derivation that the code knows.
 - `recover` always derives the key from the seed and compares it with the commitment of the log, with `KeyLog::commits_to`. A key that the log does not commit to is `Error::RecoveryMismatch` and never a key. This catches a wrong phrase, shares with a changed threshold, shares of another set and shares of another rotation. An error names no share and holds no secret.
-- Not there yet: a device does not store or send a share (task 1.4.6), no new set is made when the devices change (task 1.4.7), and the check of the phrase and the status do not know quorum mode (task 1.4.8). `RootStore` and the CLI do not use the phrase or the shares yet, so `create` and `recover` have no caller outside the tests.
+- A device gets and stores its share as the section on share delivery says. Not there yet: no new set is made when the devices change (task 1.4.7), and the check of the phrase and the status do not know quorum mode (task 1.4.8). `RootStore` and the CLI do not use the phrase or the shares yet, so `create`, `seal_pending` and `recover` have no caller outside the tests.
 - A plain key file of an older version has the format `0x01` and still loads. It stays plain: nothing replaces a stored file.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. The string of a hybrid key has 148 characters, and the string of an Ed25519 key has 83. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
@@ -144,6 +144,7 @@ The certificate of a device:
 - `NodeConfig` has an optional `proof`. `Node::bind` verifies it and does not start with a proof that is not valid or that names another node. `net listen` and `net dial` pass the proof that lies next to the node key. [Storage](storage.md) lists the files.
 - `node.proof()` returns the proof of the node by value, because the proof changes while the node runs: the node takes a newer proof when it catches up with a rotation. The section [Rotation spread](#rotation-spread) gives the rules.
 - `NodeConfig::proof_file` is the file of the proof. With it, the node stores the newer proof that it takes from a device of its person, and takes a newer proof that appears in the file. Without it, a newer proof stays in memory only.
+- `NodeConfig::share_file` is the file of the share of the node in the quorum. `NodeConfig::pending_shares` is the directory of the shares that wait for their devices, on the machine that made them.
 - `NodeConfig::bundle` and `NodeConfig::bundle_file` are the rotation bundle of the node and its file. The node keeps a bundle only if its key log is the key log of the proof. `node.rotation_bundle()` returns the bundle that the node holds.
 - `RotationBundle::load(path)` reads a bundle from a file and verifies each certificate. A file that does not exist gives `None`. `RotationBundle::store(path)` writes it and replaces a bundle that is there in one step. `root_seq()` is the version of the bundle: the number of the root key that signed its certificates.
 
@@ -202,6 +203,8 @@ into lines of text:
 - `ProofUpdated`: the node took a newer proof of its own from its proof file.
 - `RotationBundleUpdated`: the node took a newer rotation bundle. `from` is the peer that gave it, or `None` if the node read it from its file.
 - `RotationSyncFailed`: the node did not take a rotation bundle or a proof, from a peer or from a file, or could not store it. The reason is a fixed text.
+- `ShareStored`: the node stored its share of the quorum. `ShareDelivered`: a device stored the share that this node kept for it, and the node removed its copy. Both hold the number of the root key and the number of the set.
+- `ShareSyncFailed`: a share did not reach its device, or the node did not take a share. The reason is a fixed text.
 - `EventsMissed`: the reader was too slow and events were dropped.
 
 Both sides of a connection get their events in a fixed order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected`, `RejectedByPeer`, `KeyLogConflict`, `CaughtUp`, `PeerCaughtUp` and `NotReissued` comes next. After `PeerIdentified`, one more event can come if a node rejects the peer later: `PeerRejected` on the node that rejects, and `RejectedByPeer` on the other node. This occurs when a node takes a revocation list that names a connected peer, and when a dialer rejects an acceptor that already admitted it. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
@@ -299,9 +302,10 @@ After the hello, each side of a connection can open bidirectional streams, and e
 | `0x01` | Ping |
 | `0x02` | Revocation sync |
 | `0x03` | Rotation bundle |
+| `0x04` | Recovery share |
 
 - A node resets a stream with a service byte that it does not know, with the error code 2. The connection stays open, and the node emits no event.
-- A node without a device proof does not know the services `0x02` and `0x03`.
+- A node without a device proof does not know the services `0x02`, `0x03` and `0x04`.
 - A node waits at most 5 seconds for the service byte.
 - A node of a version before the service byte cannot ping a node of this version.
 
@@ -351,6 +355,48 @@ A node with a proof watches three files with one loop: the proof, the bundle and
 - After the node took a newer proof, it reads the bundle and the list again, also if those files did not change. A bundle or a list of the new root key that came before the proof is taken then.
 - So a `net listen` on the root machine takes the new proof, the new bundle and the new list of `net root rotate` without a new start. Without this, the node would keep the old head and no device would learn of the rotation from it.
 - An invite that `net pair invite` hosts keeps the proof that the node had when the invite was made.
+
+## Share delivery
+
+In quorum mode each device of the person holds one share of the seed of the next root key. [ADR 0008](adr/0008-recovery.md) decides the rules. The modules are `share` (the message and its files) and `sync::shares` (the exchange).
+
+The message, all integers in big-endian:
+
+| Field | Bytes |
+|---|---|
+| Version, `0x01` | 1 |
+| `PersonId` | 32 |
+| `root_seq`, the number of the current root key | 4 |
+| Number of the set | 4 |
+| Threshold | 1 |
+| `x`, the position of the share, 1 to 254 | 1 |
+| `NodeId` of the device | 32 |
+| Sealed `y` | 80 |
+| Length of the signature | 2 |
+| Signature of the current root key | as the length says |
+
+- The fields before the sealed `y` are the header. The signature covers the header and the sealed `y`, with the context `thenet/share/v1`.
+- The sealed `y` is an ephemeral Ed25519 public key (32 bytes), then the ciphertext of `y` (32 bytes) and the tag (16 bytes).
+- To seal, the sender makes an ephemeral Ed25519 key. Both keys become X25519 keys as in libsodium: the secret key gives its clamped scalar, and the public key gives its Montgomery point. `ed25519-dalek` does both. The shared secret is the X25519 product. A shared secret of zeros is refused.
+- The cipher key is SHA-256 over `frame("thenet/share-seal/v1", bytes)`. The bytes are the shared secret, the ephemeral public key and the node key of the device. The nonce is the first 24 bytes of SHA-256 over `frame("thenet/share-nonce/v1", bytes)` with the two public keys. Each seal has a new ephemeral key, so a key and a nonce are used one time.
+- The cipher is XChaCha20-Poly1305, and the header is the associated data. So a sealed `y` does not open under another header.
+- The seal is classical and not post-quantum. The [threat model](threat-model.md) says what follows.
+
+The root machine:
+
+- `recovery::create` gives the next key and the shares of the devices. `share::seal_pending` seals each share to its device, signs it with the current root key and writes it to `NodeConfig::pending_shares`, one file for each device. It consumes the shares, and they are wiped. It refuses a signer that is not the current key of the log. No command calls these two yet. The log must commit to the key that `create` returns, so the log is made between the two calls.
+- After a good hello, in each direction, a node that has a file for the peer opens a stream with the service byte `0x04`. It sends the length of the message as a u16 and the message.
+- The device answers one byte. `0x01`: it stored the share. `0x02`: it holds this set or a newer one. `0x00`: it refuses.
+- After `0x01` or `0x02` the node removes the file, if the file still holds the same message, and emits `ShareDelivered`. After `0x00`, an unknown byte, or no answer in 5 seconds, the file stays and the node emits `ShareSyncFailed`. The node sends the share again at the next hello.
+- A device that is offline gets its share when it connects. `node.probe` delivers no share.
+
+The device:
+
+- It reads at most 8 KiB. It refuses a message of another person, a message whose `root_seq` is not the `root_seq` of its key log, a signature that the current root key of its log did not make, a `NodeId` that is not its own, an `x` of 0 or 255, a threshold below 2, and a sealed `y` that its node key does not open.
+- So a share that an old root key signed is refused, and so is one that a node key signed. A device of the person cannot replace the share of another device.
+- A set is newer if its `root_seq` is higher, or if the `root_seq` is equal and the number of the set is higher. A newer set replaces the stored one. An equal or an older set changes nothing, and the device answers `0x02`.
+- The device stores the message as it came in `NodeConfig::share_file`, and emits `ShareStored`. A node without that file refuses each share. The check and the write run off the async runtime.
+- To use the share, a later task reads the file, verifies the message with the key log again and opens it with the node key.
 
 ## Ping
 

@@ -67,6 +67,8 @@ impl World {
             proof_file: setup.files.map(|name| self.file(name, "proof")),
             bundle: setup.bundle,
             bundle_file: setup.files.map(|name| self.file(name, "bundle")),
+            share_file: None,
+            pending_shares: None,
         })
         .await
         .unwrap()
@@ -303,6 +305,8 @@ async fn a_node_without_a_proof_does_not_know_the_bundle_service() {
             proof_file: None,
             bundle: None,
             bundle_file: None,
+            share_file: None,
+            pending_shares: None,
         })
     };
     let (dialer, listener) = (

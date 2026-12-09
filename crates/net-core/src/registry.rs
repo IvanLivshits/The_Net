@@ -207,6 +207,8 @@ mod tests {
             proof_file: None,
             bundle: None,
             bundle_file: None,
+            share_file: None,
+            pending_shares: None,
         })
         .await
     }

@@ -16,6 +16,8 @@ async fn node(directory: &LocalDirectory) -> Node {
         proof_file: None,
         bundle: None,
         bundle_file: None,
+        share_file: None,
+        pending_shares: None,
     };
     Node::bind(config).await.unwrap()
 }
@@ -49,6 +51,8 @@ async fn a_node_has_the_id_of_its_identity() {
         proof_file: None,
         bundle: None,
         bundle_file: None,
+        share_file: None,
+        pending_shares: None,
     })
     .await
     .unwrap();
@@ -206,6 +210,8 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
         proof_file: None,
         bundle: None,
         bundle_file: None,
+        share_file: None,
+        pending_shares: None,
     })
     .await
     .unwrap();
@@ -220,6 +226,8 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
             proof_file: None,
             bundle: None,
             bundle_file: None,
+            share_file: None,
+            pending_shares: None,
         })
         .await
         .unwrap();
@@ -319,6 +327,8 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             proof_file: None,
             bundle: None,
             bundle_file: None,
+            share_file: None,
+            pending_shares: None,
         })
         .await
         .unwrap();
@@ -335,6 +345,8 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             proof_file: None,
             bundle: None,
             bundle_file: None,
+            share_file: None,
+            pending_shares: None,
         })
         .await
         .unwrap();
@@ -436,6 +448,8 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
         proof_file: None,
         bundle: None,
         bundle_file: None,
+        share_file: None,
+        pending_shares: None,
     })
     .await
     .unwrap();
@@ -544,6 +558,8 @@ async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_m
         proof_file: None,
         bundle: Some(bundle.clone()),
         bundle_file: None,
+        share_file: None,
+        pending_shares: None,
     })
     .await
     .unwrap();
@@ -560,6 +576,8 @@ async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_m
         proof_file: Some(proof_file.clone()),
         bundle: None,
         bundle_file: Some(dir.join("laptop.bundle")),
+        share_file: None,
+        pending_shares: None,
     })
     .await
     .unwrap();
