@@ -109,6 +109,7 @@ pub(crate) struct Syncer {
     pub(crate) directory: Option<LocalDirectory>,
     pub(crate) pairing: Arc<Pairing>,
     pub(crate) events: broadcast::Sender<NetEvent>,
+    pub(crate) approver: lend::Approver,
 }
 
 impl Syncer {
@@ -533,7 +534,11 @@ async fn version(recv: &mut RecvStream) -> Outcome<u64> {
     Ok(u64::from_be_bytes(bytes))
 }
 
+pub(crate) mod lend;
 mod shares;
+
+#[cfg(test)]
+mod lend_tests;
 
 #[cfg(test)]
 mod share_tests;
@@ -567,7 +572,7 @@ mod tests {
         revocation::{MAX_BYTES, RevocationList},
         root::RootKey,
         rotation::KeyLog,
-        service::{BUNDLE, PING, SHARE, SYNC, UNKNOWN_SERVICE},
+        service::{BUNDLE, PING, SHARE, SHARE_REQUEST, SYNC, UNKNOWN_SERVICE},
     };
 
     const ALICE: u8 = 1;
@@ -1064,14 +1069,17 @@ mod tests {
         };
 
         let conn = raw(&dialer, &listener).await;
-        for service in [0x00, 0x05, 0xff] {
+        for service in [0x00, 0x06, 0xff] {
             let (mut send, mut recv) = conn.open_bi().await.unwrap();
             send.write_all(&[service, 1, 2, 3]).await.unwrap();
             let rest = within(recv.read_to_end(64)).await;
             assert!(was_reset(rest), "{service}");
             ping(&conn, u32::from(service)).await.unwrap();
         }
-        assert_eq!([PING, SYNC, BUNDLE, SHARE], [0x01, 0x02, 0x03, 0x04]);
+        assert_eq!(
+            [PING, SYNC, BUNDLE, SHARE, SHARE_REQUEST],
+            [0x01, 0x02, 0x03, 0x04, 0x05]
+        );
 
         let plain = world.node_of(Identity::generate(), None, None, None).await;
         let conn = raw(&plain, &open).await;

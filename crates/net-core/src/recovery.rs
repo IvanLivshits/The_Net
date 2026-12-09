@@ -13,8 +13,8 @@ use crate::{
 const SEED: usize = 32;
 const ARGON2_VERSION: Version = Version::V0x13;
 
-#[derive(Clone, Copy)]
-struct Recipe {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Recipe {
     memory_kib: u32,
     passes: u32,
     lanes: u32,
@@ -24,7 +24,7 @@ struct Recipe {
     share: Tag,
 }
 
-const V1: Recipe = Recipe {
+pub(crate) const V1: Recipe = Recipe {
     memory_kib: 512 * 1024,
     passes: 8,
     lanes: 1,
@@ -96,7 +96,7 @@ impl Recipe {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn create(
+    pub(crate) fn create(
         &self,
         phrase: &RecoveryPhrase,
         current: &RootPublicKey,
@@ -115,17 +115,16 @@ impl Recipe {
         Ok((key, shares))
     }
 
-    fn recover(
+    fn combined(
         &self,
-        phrase: Option<&RecoveryPhrase>,
+        phrase: Option<&Zeroizing<[u8; SEED]>>,
         shares: &[Share],
         log: &KeyLog,
-    ) -> Result<RootKey> {
+    ) -> Result<(Zeroizing<[u8; SEED]>, RootKey)> {
         let seed = match phrase {
             Some(phrase) => {
                 let first = shares.first().ok_or(Error::SharesDoNotCombine(NO_SHARES))?;
-                let seq = log.root_seq().saturating_add(1);
-                let y = self.phrase_share(phrase, log.current(), seq, first.set())?;
+                let y = self.share(phrase, first.set());
                 let own = Share::new(first.set(), first.threshold(), PHRASE_X, y)?;
                 let all: Vec<&Share> = std::iter::once(&own).chain(shares).collect();
                 shamir::combine(&all)?
@@ -136,7 +135,48 @@ impl Recipe {
         if !log.commits_to(&key.public()) {
             return Err(Error::RecoveryMismatch);
         }
-        Ok(key)
+        Ok((seed, key))
+    }
+
+    fn of_phrase(&self, phrase: &RecoveryPhrase, log: &KeyLog) -> Result<Zeroizing<[u8; SEED]>> {
+        let seq = log.root_seq().saturating_add(1);
+        self.seed(phrase, &self.salt(log.current(), seq))
+    }
+
+    pub(crate) fn recover(
+        &self,
+        phrase: Option<&RecoveryPhrase>,
+        shares: &[Share],
+        log: &KeyLog,
+    ) -> Result<RootKey> {
+        if phrase.is_some() && shares.is_empty() {
+            return Err(Error::SharesDoNotCombine(NO_SHARES));
+        }
+        let phrase = phrase
+            .map(|phrase| self.of_phrase(phrase, log))
+            .transpose()?;
+        Ok(self.combined(phrase.as_ref(), shares, log)?.1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn renew(
+        &self,
+        phrase: &RecoveryPhrase,
+        shares: &[Share],
+        log: &KeyLog,
+        threshold: u8,
+        xs: &[u8],
+        set: u32,
+        random: impl FnMut(&mut [u8; SEED]) -> Result<()>,
+    ) -> Result<Vec<Share>> {
+        shamir::check_split(threshold, xs, &[PHRASE_X])?;
+        if shares.is_empty() {
+            return Err(Error::SharesDoNotCombine(NO_SHARES));
+        }
+        let phrase = self.of_phrase(phrase, log)?;
+        let (seed, _) = self.combined(Some(&phrase), shares, log)?;
+        let given = self.share(&phrase, set);
+        shamir::split_with(&seed, threshold, xs, &[(PHRASE_X, &given)], set, random)
     }
 }
 
@@ -158,7 +198,7 @@ fn recovered(
     Err(last)
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg(test)]
 pub(crate) fn create(
     phrase: &RecoveryPhrase,
     current: &RootPublicKey,
@@ -224,7 +264,7 @@ pub(crate) mod testing {
         shamir::{Share, os_random},
     };
 
-    pub(super) const SMALL: Recipe = Recipe {
+    pub(crate) const SMALL: Recipe = Recipe {
         memory_kib: 64,
         passes: 2,
         lanes: 1,

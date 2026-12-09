@@ -81,12 +81,27 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 - A device takes a share only for the root key that its key log has as current, and only with the signature of that key. It replaces its share only with a newer set. Sets are ordered by the number of the root key and then by the number of the set.
 - The numbers of the sets can start again after each rotation. This is safe. The share of the phrase depends on the salt, and the salt holds the current root public key and the number of the rotation. So sets of two rotations never combine, also with the same number. And a device takes only a share of its current root key, so an old set with a high number never replaces a set of a later rotation.
 - The smallest quorum is two devices and the phrase: 3 shares with the threshold 2. The software offers quorum mode from 3 shares. With one or two devices, phrase mode is the default.
-- With the threshold 2, two devices together restore the key without the phrase. A thief of both devices gets the identity. Task 1.4.8 warns the person when the shares at the threshold are in one place.
+- With the threshold 2, the shares of two devices together give the key without the phrase. A thief of both devices gets the identity. Task 1.4.8 warns the person when the shares at the threshold are in one place.
 - Someone who has only the phrase cannot guess the seed and cannot test a guess: each seed fits the share of the phrase. Someone who has enough device shares to lack only one can guess the phrase offline, at the cost above.
 - A set of shares has a number. Each new set uses a new polynomial, and the share of the phrase depends on the number of the set. So shares of different sets never combine, and the software refuses to mix them.
 - A new device gets a share in a new set of the same seed. This needs no rotation.
 - A full set that is older still restores the same seed until the seed changes. So a lost or revoked device needs a new set and a rotation. The rotation moves to a new seed, and the old shares then restore only a key that is already revealed.
 - Revocations of devices that hold shares now spend rotations. The key log holds 16, so the checkpoint of ADR 0007 becomes necessary later.
+
+### Collecting shares
+
+- A rotation in quorum mode and a new set of shares both need the seed of the next key. So the root machine collects shares: the person types the phrase there, and devices give their shares.
+- The root machine holds no share of its own. A thief of the root machine then starts with no share. The quorum is the phrase and the other devices, and it needs at least two other devices.
+- The root machine asks with a request. The request holds the `PersonId`, the number of the root key, the number of the set, 32 random bytes and the node key of the root machine. The current root key signs it.
+- A device checks the request first: its person, the root key of its own key log, the signature, the set that it holds, and that the node that sent the request is the node in it. A request that fails goes to no person.
+- A signature is not enough. A thief of the root machine has the current root key and can sign requests. If a device answered each signed request, the thief would collect the threshold from the devices without the phrase, take the next key, rotate and lock the person out.
+- So a device gives its share only after the person approves on that device. The device shows 6 digits from the hash of the request, and the root machine shows the same digits. The person approves only an operation that they started themselves, with the same digits on both screens. No answer, a rejection, and 2 minutes without an answer all give nothing.
+- The answer is the share, encrypted to the node key of the root machine as in the delivery. The hash of the request is part of the associated data. So an answer opens only for its request, and a recorded answer is useless for another request.
+- The root machine keeps the collected shares in memory for one operation and wipes them. It writes no share that it can read.
+- Honest software needs the phrase in each operation: the share of the phrase depends on the set and on the rotation, so no new set and no new quorum exists without it. This is a rule of the software and not a protection. Software that a thief changed can combine the shares of devices at the threshold without the phrase. Only the approvals on the devices stop it.
+- A new device: the root machine collects the threshold, restores the seed, and the key log confirms it. It makes a new set of the same seed with the next number, for all devices of today. No rotation happens. The shares of the old set and of the new set do not combine.
+- A lost or revoked device: the root machine collects, restores the next key, and rotates. The rotation reveals that key, as a rotation with `next.key` does. The key after it comes from a new random seed with a new set, number 1, for the devices that remain. An old set then restores only a key that is revealed.
+- After the change, the new shares exist only as encrypted messages on the root machine until the devices take them. So the command delivers them at once and reports success only when devices at the threshold less one have their shares. With them and the phrase, the person can restore the key without the root machine.
 
 ### What the person sees
 
@@ -102,14 +117,15 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 - A stolen machine no longer holds the next key in phrase mode. A rotation then protects against the theft of the device, which it does not do today ([threat model](../threat-model.md)).
 - The phrase is as strong as a root key. Someone who has the phrase and the key log controls the identity.
 - A leaked phrase is changed only by a rotation, because the log already commits to the key that the old phrase gives. The holder of the leaked phrase can rotate first. That gives two branches, and ADR 0007 handles them as a conflict.
-- In phrase mode a rotation needs the phrase. A person who loses the phrase keeps a machine that works and an identity that cannot rotate or recover. Quorum mode does not have this limit: the devices restore the key without the phrase.
+- In phrase mode a rotation needs the phrase. A person who loses the phrase keeps a machine that works and an identity that cannot rotate or recover. Quorum mode is planned to lift this limit: the devices at the threshold hold the key without the phrase. This holds only after task 1.4.11, which adds a rotation without the phrase. Until then the commands of quorum mode need the phrase too, and a person who loses it cannot rotate.
 - Each rotation and each recovery costs one Argon2id run: about 2 seconds on a desktop and more on a phone, with 512 MiB of memory.
 - After a recovery, the new machine has no registry of devices, so it can re-issue no certificates. The person pairs the devices again, unless a backup holds the registry. A task of 1.4.x decides this.
 
 ## Future work in the code
 
-- `RootStore::rotate` needs `next.key` on the machine and returns `NextNotOnDevice` without it. Phrase mode and quorum mode give it the next key in another way.
+- `RootStore::rotate` needs `next.key` on the machine and returns `NextNotOnDevice` without it. Quorum mode has `RootStore::quorum_rotate`, which gets the next key from the phrase and the collected shares. Phrase mode has no rotation yet.
+- A rotation in quorum mode without the phrase, with a new phrase, is task 1.4.11.
+- A recovery on a new machine, after the root machine is lost, has no command yet.
 - The key log holds at most 16 rotations (`MAX_ROTATIONS` in `rotation.rs`). The move to phrase mode and each revocation in quorum mode spend them.
 - The backup string `tnk_` holds one key and not the key log. Task 1.4.9 adds a backup that holds the log.
 - The seal of a share is classical. A hybrid seal with ML-KEM next to X25519 needs a new dependency.
-- The root machine is a device too. Its own share, and the call that makes a set of shares at a rotation, come with the commands of quorum mode.

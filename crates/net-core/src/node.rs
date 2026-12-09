@@ -29,10 +29,11 @@ use crate::{
     },
     paths::watch_paths,
     probe::{AT_ONCE, Probe, probe_all, probe_one},
+    quorum::{CollectedShares, ShareCall},
     registry::{Entry, Registry},
     revocation::RevocationList,
     service::serve,
-    sync::{Source, Syncer},
+    sync::{Source, Syncer, lend::ShareRequests},
 };
 
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -113,6 +114,7 @@ impl Node {
             directory: directory.clone(),
             pairing: pairing.clone(),
             events: events.clone(),
+            approver: Default::default(),
         });
         let accepting = accept(
             endpoint.clone(),
@@ -281,6 +283,33 @@ impl Node {
             probe_one(self.endpoint.clone(), self.hello.clone(), id)
         })
         .await
+    }
+
+    /// Lets the person on this node approve the requests for its share of the quorum.
+    ///
+    /// The machine that holds the root keys asks for the share when it rotates the root key
+    /// or makes a new set of shares. A request reaches the person only if the current root
+    /// key of the key log of this node signed it, for the set that the node holds. Without
+    /// a call of this method the node refuses each request. A later call takes the
+    /// requests over from an earlier one.
+    pub fn share_requests(&self) -> ShareRequests {
+        self.syncer.approver.listen()
+    }
+
+    /// Asks the devices of `call` for their shares, and returns the shares when as many
+    /// devices as [`ShareCall::need`] gave theirs.
+    ///
+    /// The node first sends each device the share that waits for it, if one does. Each
+    /// device answers only after its person approved, so `limit` is the time for the
+    /// person: 2 minutes is the time that a device waits. A device that refuses or does not
+    /// answer gives a [`NetEvent::ShareSyncFailed`]. With too few shares the error is
+    /// [`Error::TooFewShares`]. `call` must be made for this node.
+    pub async fn collect_shares(
+        &self,
+        call: &ShareCall,
+        limit: Duration,
+    ) -> Result<CollectedShares> {
+        self.syncer.collect(&self.hello, call, limit).await
     }
 
     /// Makes an invite for one new device and accepts the device that uses it.

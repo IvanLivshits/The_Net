@@ -263,6 +263,42 @@ pub enum RootCmd {
         )]
         out: Option<PathBuf>,
     },
+    #[command(about = "Keep the next root key as shares on your devices and in a recovery phrase")]
+    Quorum {
+        #[command(subcommand)]
+        cmd: QuorumCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum QuorumCmd {
+    #[command(
+        about = "Move the identity to quorum mode with one rotation, and show the recovery phrase",
+        long_about = "Move the identity to quorum mode with one rotation, and show the recovery phrase.\n\n\
+                      The rotation reveals the stored next key. The key after it is split into \
+                      shares: each other device of yours gets one, and the recovery phrase gives \
+                      one. The phrase is shown one time. The next key is stored on this machine \
+                      no more. At least two other devices are needed."
+    )]
+    Start {
+        #[arg(
+            long,
+            default_value_t = 2,
+            value_name = "N",
+            help = "How many shares restore the next root key. The phrase is one share"
+        )]
+        threshold: u8,
+        #[arg(long, help = "Do not ask for the confirmations")]
+        yes: bool,
+    },
+    #[command(
+        about = "Make a new set of shares for the devices of today, after a device joined",
+        long_about = "Make a new set of shares for the devices of today, after a device joined.\n\n\
+                      The next root key does not change, and no rotation happens. The command \
+                      needs the recovery phrase and the approval on one of your devices that \
+                      holds a share: run `net listen` there."
+    )]
+    Renew,
 }
 
 pub fn export_slot(next: bool) -> RootSlot {
@@ -307,8 +343,8 @@ mod tests {
     use net_core::{DeviceActions, DeviceRole, RootSlot};
 
     use super::{
-        Cli, Cmd, DeviceCmd, PairCmd, RootCmd, default_key_file, default_root_dir, device_role,
-        export_slot, home, home_from,
+        Cli, Cmd, DeviceCmd, PairCmd, QuorumCmd, RootCmd, default_key_file, default_root_dir,
+        device_role, export_slot, home, home_from,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -754,6 +790,39 @@ mod tests {
 
         assert!(!offline(&["net", "devices"]));
         assert!(offline(&["net", "devices", "--offline"]));
+    }
+
+    #[test]
+    fn root_quorum_start_takes_a_threshold_and_yes_and_renew_takes_nothing() {
+        let start = |args: &[&str]| {
+            let all = [&["net", "root", "quorum", "start"], args].concat();
+            Cli::try_parse_from(all).map(|cli| match cli.cmd {
+                Cmd::Root {
+                    cmd:
+                        RootCmd::Quorum {
+                            cmd: QuorumCmd::Start { threshold, yes },
+                        },
+                } => (threshold, yes),
+                _ => panic!("expected root quorum start"),
+            })
+        };
+
+        assert_eq!(start(&[]).unwrap(), (2, false));
+        assert_eq!(start(&["--threshold", "3", "--yes"]).unwrap(), (3, true));
+        assert!(start(&["--threshold", "many"]).is_err());
+        assert!(start(&["--threshold", "256"]).is_err());
+
+        let cli = Cli::try_parse_from(["net", "root", "quorum", "renew"]).unwrap();
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Root {
+                cmd: RootCmd::Quorum {
+                    cmd: QuorumCmd::Renew
+                }
+            }
+        ));
+        assert!(Cli::try_parse_from(["net", "root", "quorum", "renew", "--yes"]).is_err());
+        assert!(Cli::try_parse_from(["net", "root", "quorum"]).is_err());
     }
 
     #[test]

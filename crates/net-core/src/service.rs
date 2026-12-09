@@ -15,6 +15,7 @@ pub(crate) const PING: u8 = 0x01;
 pub(crate) const SYNC: u8 = 0x02;
 pub(crate) const BUNDLE: u8 = 0x03;
 pub(crate) const SHARE: u8 = 0x04;
+pub(crate) const SHARE_REQUEST: u8 = 0x05;
 pub(crate) const CLOSED_STREAM: u32 = 1;
 pub(crate) const UNKNOWN_SERVICE: u32 = 2;
 
@@ -61,6 +62,10 @@ async fn dispatch(
         }
         [SHARE] if syncer.own.person().is_some() => {
             syncer.answer_share(send, recv, peer).await;
+            Ok(())
+        }
+        [SHARE_REQUEST] if syncer.own.person().is_some() => {
+            syncer.answer_share_request(send, recv, peer).await;
             Ok(())
         }
         _ => {

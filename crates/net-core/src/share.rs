@@ -26,7 +26,7 @@ const CONTEXT: &str = "thenet/share/v1";
 const KEY: usize = 32;
 const TAG: usize = 16;
 const NONCE: usize = 24;
-const SEALED: usize = KEY + SEED + TAG;
+pub(crate) const SEALED: usize = KEY + SEED + TAG;
 const HEADER: usize = 1 + 32 + 4 + 4 + 1 + 1 + 32;
 const EXTENSION: &str = "share";
 
@@ -71,7 +71,7 @@ fn agreed(point: &VerifyingKey, scalar: &SigningKey) -> Option<Zeroizing<[u8; KE
     (!empty).then_some(shared)
 }
 
-fn seal(
+pub(crate) fn seal(
     y: &[u8; SEED],
     node: NodeId,
     header: &[u8],
@@ -104,7 +104,11 @@ fn seal(
     Ok(bytes)
 }
 
-fn unseal(sealed: &[u8; SEALED], own: &SigningKey, header: &[u8]) -> Result<Zeroizing<[u8; SEED]>> {
+pub(crate) fn unseal(
+    sealed: &[u8; SEALED],
+    own: &SigningKey,
+    header: &[u8],
+) -> Result<Zeroizing<[u8; SEED]>> {
     let refused = || invalid(NOT_OPENED);
     let (public, body) = sealed.split_first_chunk::<KEY>().ok_or_else(refused)?;
     let theirs = VerifyingKey::from_bytes(public).map_err(|_| refused())?;
@@ -365,7 +369,6 @@ pub(crate) fn seal_pending_with(
         .try_for_each(|message| store_pending(dir, message))
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn seal_pending(
     shares: Vec<Share>,
     devices: &[NodeId],

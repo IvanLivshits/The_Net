@@ -267,6 +267,51 @@ pub enum Error {
     #[error("the share is not valid: {0}")]
     InvalidShare(&'static str),
 
+    /// A request for a share of the quorum, or the answer to it, is not valid.
+    #[error("the request for a share is not valid: {0}")]
+    InvalidShareRequest(&'static str),
+
+    /// The file of the quorum in the root directory holds something else.
+    #[error("the file of the quorum is not valid: {0}")]
+    InvalidQuorumFile(&'static str),
+
+    /// The identity is not in quorum mode.
+    #[error("{} is not in quorum mode", .dir.display())]
+    NotQuorumMode {
+        /// The root directory.
+        dir: PathBuf,
+    },
+
+    /// The identity is already in quorum mode.
+    #[error("{} is already in quorum mode", .dir.display())]
+    AlreadyQuorumMode {
+        /// The root directory.
+        dir: PathBuf,
+    },
+
+    /// A quorum needs more devices than the person has.
+    #[error(
+        "a quorum with the threshold {threshold} needs at least {need} other devices that are \
+         not revoked, and there are {have}"
+    )]
+    TooFewDevices {
+        /// The threshold of the quorum.
+        threshold: u8,
+        /// How many devices are there, without the machine that holds the root keys.
+        have: usize,
+        /// How many devices are needed.
+        need: usize,
+    },
+
+    /// Too few devices gave their share.
+    #[error("{have} of the {need} devices that are needed gave their share")]
+    TooFewShares {
+        /// How many devices gave a share.
+        have: usize,
+        /// How many devices must give one.
+        need: usize,
+    },
+
     /// The file of a share holds something other than a share.
     #[error("{} is not a valid share: {reason}", .path.display())]
     InvalidShareFile {
