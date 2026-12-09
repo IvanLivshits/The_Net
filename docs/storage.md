@@ -19,6 +19,7 @@ The Net keeps its files in `~/.thenet/`. This page lists each file. `--key-file`
 | `root/pending-shares/<node>.share` | A share that waits for its device. `<node>` is the full key of the device. The share in it is encrypted to the node key of that device, so this machine cannot read it. The directory has the mode `0700` | Yes | `0600` | `net root quorum start`, `net root quorum renew` and `net root rotate` in quorum mode. Each replaces the whole directory. `net device revoke` removes the file of the revoked device. A running node removes the file when the device has stored the share |
 | `root/phrase.state` | The mark of phrase mode: a version, the derivation that made the commitment, and the number of the root key. 6 bytes. Present only in phrase mode | No | `0600` | `net root init`, `net root phrase start`, and `net root rotate` in phrase mode. `net root quorum start` removes it |
 | `root/quorum.state` | The quorum of the identity: the number of the root key, the number of the set of shares, the threshold, and the devices with their positions. Present only in quorum mode | No | `0600` | `net root quorum start`, `net root quorum renew`, and `net root rotate` in quorum mode |
+| `root.recovering/` | The files of a recovery that is not committed yet. `net root recover` writes them here and then gives the directory the name `root`. Present only during a recovery or after a crash | Yes | `0700` | `net root recover` |
 | `root/rotation.lock` | The lock of a rotation. The file is empty and stays after the rotation | No | `0600` | The first `net root rotate` |
 
 ## Rules
@@ -63,6 +64,9 @@ The Net keeps its files in `~/.thenet/`. This page lists each file. `--key-file`
 - A rotation also takes `root/revoked.list.tmp` and `root/devices.list.tmp`, so it never runs together with a revocation or an issue. It writes the word `rotation` into them. After a crash, the next command removes the files with this word. A rotation does not start while one of the two files exists.
 - A crash can come after the rotation and before the machine replaced its own `node.proof`, `node.revoked` and `node.bundle`. The next command that starts a node on the machine then replaces them from `root/rotation.bundle` and `root/revoked.list`. `net pair invite` and `net device revoke` do the same.
 - A `net listen` that runs during a rotation keeps the old proof. Stop it and start it again.
+- `net root recover` needs a machine without a root directory and without `node.proof`. It writes `current.key`, `key.log`, `inception.record`, `devices.list`, `rotation.bundle`, `phrase.state` or `quorum.state` with `pending-shares`, and `revoked.list` if a device is revoked. It writes them to `root.recovering` and commits them with one rename to `root`. Then it writes `node.proof`, `node.bundle` and `node.revoked` of the machine.
+- A crash before the rename leaves no `root`. The next command that opens the root directory removes `root.recovering`. A crash after the rename and before `node.proof` is written leaves a complete root directory: run `net root bundle --for <name>` and `net device install` for the machine itself.
+- The recovery writes no phrase, no share that the machine can read and no key of the helper. The kits of the helpers stay in memory.
 - A machine needs the `root` directory only to issue certificates and to export the root keys. A device that only connects needs `node.key` and `node.proof`.
 - `net device issue --out <FILE>` writes a proof to a path that you choose. That file is a copy to carry to the device. It is not part of `~/.thenet/`.
 

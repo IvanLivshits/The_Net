@@ -71,7 +71,7 @@ impl Recipe {
         )
     }
 
-    fn key(&self, seed: &[u8; SEED]) -> Result<RootKey> {
+    pub(crate) fn key(&self, seed: &[u8; SEED]) -> Result<RootKey> {
         let (ed25519, ml_dsa) = self.key_seeds(seed);
         RootKey::hybrid_from_seeds(&ed25519, &ml_dsa)
     }
@@ -99,6 +99,7 @@ impl Recipe {
 }
 
 impl Recipe {
+    #[cfg(test)]
     fn phrase_share(
         &self,
         phrase: &RecoveryPhrase,
@@ -119,13 +120,46 @@ impl Recipe {
         threshold: u8,
         xs: &[u8],
         set: u32,
+        random: impl FnMut(&mut [u8; SEED]) -> Result<()>,
+    ) -> Result<(RootKey, Vec<Share>)> {
+        let given = || self.seed_for(phrase, current, seq);
+        self.split(given, threshold, xs, set, random)
+    }
+
+    pub(crate) fn seed_for(
+        &self,
+        phrase: &RecoveryPhrase,
+        current: &RootPublicKey,
+        seq: u32,
+    ) -> Result<Zeroizing<[u8; SEED]>> {
+        self.seed(phrase, &self.salt(current, seq))
+    }
+
+    pub(crate) fn create_from(
+        &self,
+        phrase_seed: &[u8; SEED],
+        threshold: u8,
+        xs: &[u8],
+        set: u32,
+        random: impl FnMut(&mut [u8; SEED]) -> Result<()>,
+    ) -> Result<(RootKey, Vec<Share>)> {
+        let given = || Ok(Zeroizing::new(*phrase_seed));
+        self.split(given, threshold, xs, set, random)
+    }
+
+    fn split(
+        &self,
+        phrase_seed: impl FnOnce() -> Result<Zeroizing<[u8; SEED]>>,
+        threshold: u8,
+        xs: &[u8],
+        set: u32,
         mut random: impl FnMut(&mut [u8; SEED]) -> Result<()>,
     ) -> Result<(RootKey, Vec<Share>)> {
         shamir::check_split(threshold, xs, &[PHRASE_X])?;
         let mut seed = Zeroizing::new([0u8; SEED]);
         random(&mut seed)?;
         let key = self.key(&seed)?;
-        let given = self.phrase_share(phrase, current, seq, set)?;
+        let given = self.share(&*phrase_seed()?, set);
         let shares = shamir::split_with(&seed, threshold, xs, &[(PHRASE_X, &given)], set, random)?;
         Ok((key, shares))
     }

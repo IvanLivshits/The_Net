@@ -191,7 +191,7 @@ pub fn online_table(
     )
 }
 
-fn grid(lines: Vec<Vec<String>>) -> String {
+pub fn grid(lines: Vec<Vec<String>>) -> String {
     let columns = lines.iter().map(Vec::len).max().unwrap_or(0);
     let widths: Vec<usize> = (0..columns)
         .map(|column| {

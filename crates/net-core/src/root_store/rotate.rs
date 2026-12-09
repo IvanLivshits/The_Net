@@ -76,6 +76,14 @@ pub struct RotationReport {
 }
 
 impl RotationReport {
+    pub(super) fn new(root_seq: u32, reissued: usize, own_reissued: bool) -> Self {
+        Self {
+            root_seq,
+            reissued,
+            own_reissued,
+        }
+    }
+
     /// The number of the new current root key: the number of rotations of the person.
     pub fn root_seq(&self) -> u32 {
         self.root_seq
@@ -401,7 +409,7 @@ impl RootStore {
         })
     }
 
-    pub(super) fn recover(&self) -> Result<()> {
+    pub(super) fn resume(&self) -> Result<()> {
         let path = self.dir.join(LOCK);
         match claim(&path, false) {
             Ok(Claim::Missing) => Ok(()),

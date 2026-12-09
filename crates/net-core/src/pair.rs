@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 use crate::{
     device_cert::{DeviceName, DeviceRole},
     device_proof::DeviceProof,
-    domain::{PAIR_CODE, PAIR_PROOF, hash},
+    domain::{PAIR_CODE, PAIR_PROOF, RECOVER_SESSION, hash},
     error::{Error, Result},
     event::{ConnectionFailure, NetEvent},
     hello,
@@ -37,11 +37,14 @@ const VERSION: u8 = 0x01;
 const REQUEST: u8 = 0x01;
 const ISSUED: u8 = 0x02;
 const REFUSED: u8 = 0x03;
+const RECOVER: u8 = 0x04;
+const KIT: u8 = 0x05;
 const PROOF_LENGTH: usize = 32;
 const MAX_NAME: usize = 64;
 const MAX_REQUEST: usize = 2 + PROOF_LENGTH + 1 + MAX_NAME;
 const MAX_DEVICE_PROOF: usize = crate::device_proof::MAX_BYTES;
 const MAX_REPLY: usize = 2 + 2 * (4 + MAX_DEVICE_PROOF);
+const MAX_KIT_REPLY: usize = 2 + crate::recover::MAX_KIT;
 const CODE_MODULUS: u64 = 1_000_000;
 
 const NO_INVITE: u8 = 0x01;
@@ -176,6 +179,11 @@ pub(crate) enum Role {
     Device = 0x01,
     #[cfg_attr(not(test), expect(dead_code))]
     Issuer = 0x02,
+    Recoverer = 0x03,
+}
+
+pub(crate) fn session(secret: &[u8; SECRET_LENGTH], device: NodeId, helper: NodeId) -> [u8; 32] {
+    hash(RECOVER_SESSION, &parties(secret, device, helper))
 }
 
 pub(crate) fn pair_proof(
@@ -206,17 +214,44 @@ fn parties(secret: &[u8; SECRET_LENGTH], device: NodeId, issuer: NodeId) -> Zero
 pub(crate) type Issuer =
     dyn Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync;
 pub(crate) type Admit = dyn Fn(NodeId) -> Result<()> + Send + Sync;
+pub(crate) type KitMaker = dyn Fn(NodeId, [u8; 32]) -> Result<Vec<u8>> + Send + Sync;
+
+type Asking<T> = mpsc::Sender<std::result::Result<T, PairFailure>>;
+type Asked<T> = mpsc::Receiver<std::result::Result<T, PairFailure>>;
 
 struct Hosted {
     id: u64,
     secret: Zeroizing<[u8; SECRET_LENGTH]>,
+    task: Task,
+    expires: Instant,
+}
+
+enum Task {
+    Pair(PairTask),
+    Recover(RecoverTask),
+}
+
+struct PairTask {
     role: DeviceRole,
     admit: Arc<Admit>,
     issuer: Arc<Issuer>,
     own: Vec<u8>,
     person: PersonId,
-    requests: mpsc::Sender<std::result::Result<PairRequest, PairFailure>>,
-    expires: Instant,
+    requests: Asking<PairRequest>,
+}
+
+struct RecoverTask {
+    kit: Arc<KitMaker>,
+    requests: Asking<RecoveryRequest>,
+}
+
+impl Task {
+    fn fail(&self, reason: PairFailure) {
+        match self {
+            Self::Pair(task) => drop(task.requests.try_send(Err(reason))),
+            Self::Recover(task) => drop(task.requests.try_send(Err(reason))),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -252,8 +287,38 @@ impl Pairing {
         admit: Arc<Admit>,
         issuer: Arc<Issuer>,
     ) -> Result<Hosting> {
-        let invite = Invite::generate(NodeId::new(self.endpoint.id()))?;
         let (requests, receiver) = mpsc::channel(1);
+        let task = Task::Pair(PairTask {
+            role,
+            admit,
+            issuer,
+            own: own.to_canonical_bytes(),
+            person: own.cert().person_id(),
+            requests,
+        });
+        Ok(Hosting {
+            held: self.hold(lifetime, task)?,
+            requests: receiver,
+        })
+    }
+
+    pub(crate) fn host_recovery(
+        self: &Arc<Self>,
+        lifetime: Duration,
+        root_seq: u32,
+        kit: Arc<KitMaker>,
+    ) -> Result<RecoveryHosting> {
+        let (requests, receiver) = mpsc::channel(1);
+        let task = Task::Recover(RecoverTask { kit, requests });
+        Ok(RecoveryHosting {
+            held: self.hold(lifetime, task)?,
+            requests: receiver,
+            root_seq,
+        })
+    }
+
+    fn hold(self: &Arc<Self>, lifetime: Duration, task: Task) -> Result<Held> {
+        let invite = Invite::generate(NodeId::new(self.endpoint.id()))?;
         let expires = Instant::now() + lifetime;
 
         let id = {
@@ -265,12 +330,7 @@ impl Pairing {
             slot.hosted = Some(Hosted {
                 id: slot.last_id,
                 secret: Zeroizing::new(*invite.secret()),
-                role,
-                admit,
-                issuer,
-                own: own.to_canonical_bytes(),
-                person: own.cert().person_id(),
-                requests,
+                task,
                 expires,
             });
             self.accept_pairing(true);
@@ -282,9 +342,8 @@ impl Pairing {
             tokio::time::sleep_until(expires).await;
             pairing.end(id);
         });
-        Ok(Hosting {
+        Ok(Held {
             invite,
-            requests: receiver,
             expires,
             pairing: self.clone(),
             id,
@@ -335,26 +394,22 @@ impl Pairing {
 /// after 10 minutes. Dropping this value also ends it.
 #[derive(Debug)]
 pub struct Hosting {
+    held: Held,
+    requests: Asked<PairRequest>,
+}
+
+#[derive(Debug)]
+struct Held {
     invite: Invite,
-    requests: mpsc::Receiver<std::result::Result<PairRequest, PairFailure>>,
     expires: Instant,
     pairing: Arc<Pairing>,
     id: u64,
     timer: JoinHandle<()>,
 }
 
-impl Hosting {
-    /// The invite to show to the person. Its text is a plain secret.
-    pub fn invite(&self) -> &Invite {
-        &self.invite
-    }
-
-    /// Waits for the device that uses the invite. At most one request comes.
-    ///
-    /// When the invite ended and no request can come, the error says why: a device showed
-    /// a wrong secret, the invite was not used in time, or the node hosts it no more.
-    pub async fn request(&mut self) -> std::result::Result<PairRequest, PairFailure> {
-        match self.requests.recv().await {
+impl Held {
+    async fn next<T>(&self, requests: &mut Asked<T>) -> std::result::Result<T, PairFailure> {
+        match requests.recv().await {
             Some(request) => request,
             None if Instant::now() >= self.expires => Err(PairFailure::Expired),
             None => Err(PairFailure::NoInvite),
@@ -362,10 +417,89 @@ impl Hosting {
     }
 }
 
-impl Drop for Hosting {
+impl Drop for Held {
     fn drop(&mut self) {
         self.timer.abort();
         self.pairing.end(self.id);
+    }
+}
+
+/// An invite that a device hosts to help a new machine recover the identity of its person,
+/// and the request of the machine that uses it.
+///
+/// The invite ends after the first request with a proof of its secret, good or bad, or
+/// after 10 minutes. Dropping this value also ends it.
+#[derive(Debug)]
+pub struct RecoveryHosting {
+    held: Held,
+    requests: Asked<RecoveryRequest>,
+    root_seq: u32,
+}
+
+impl RecoveryHosting {
+    /// The invite to show to the person. Its text is a plain secret.
+    pub fn invite(&self) -> &Invite {
+        &self.held.invite
+    }
+
+    /// The number of the root key that this device knows. A device that missed a rotation
+    /// shows a lower number than the other devices of the person, and it must not help.
+    pub fn root_seq(&self) -> u32 {
+        self.root_seq
+    }
+
+    /// Waits for the machine that uses the invite. At most one request comes.
+    ///
+    /// When the invite ended and no request can come, the error says why, as
+    /// [`Hosting::request`] does.
+    pub async fn request(&mut self) -> std::result::Result<RecoveryRequest, PairFailure> {
+        self.held.next(&mut self.requests).await
+    }
+}
+
+/// A machine that proved the secret of a recovery invite and waits for the person.
+///
+/// Dropping the request rejects the machine.
+#[derive(Debug)]
+pub struct RecoveryRequest {
+    peer: NodeId,
+    code: PairCode,
+    answer: oneshot::Sender<()>,
+}
+
+impl RecoveryRequest {
+    /// The key of the machine that asks.
+    pub fn peer(&self) -> NodeId {
+        self.peer
+    }
+
+    /// The 6 digits that the machine also shows.
+    pub fn code(&self) -> PairCode {
+        self.code
+    }
+
+    /// Gives the machine the key log, the revocation list, the rotation bundle and the
+    /// share of this device. The node reports the result as an event.
+    pub fn approve(self) {
+        let _ = self.answer.send(());
+    }
+
+    /// Turns the machine away.
+    pub fn reject(self) {}
+}
+
+impl Hosting {
+    /// The invite to show to the person. Its text is a plain secret.
+    pub fn invite(&self) -> &Invite {
+        &self.held.invite
+    }
+
+    /// Waits for the device that uses the invite. At most one request comes.
+    ///
+    /// When the invite ended and no request can come, the error says why: a device showed
+    /// a wrong secret, the invite was not used in time, or the node hosts it no more.
+    pub async fn request(&mut self) -> std::result::Result<PairRequest, PairFailure> {
+        self.held.next(&mut self.requests).await
     }
 }
 
@@ -414,7 +548,31 @@ struct Request {
 #[derive(Debug, PartialEq, Eq)]
 enum Reply {
     Issued { root: Vec<u8>, new: Vec<u8> },
+    Kit(Vec<u8>),
     Refused(u8),
+}
+
+enum Wanted {
+    Pair(Request),
+    Recover([u8; PROOF_LENGTH]),
+}
+
+enum Done {
+    Paired(DeviceName),
+    Helped,
+}
+
+fn parse_wanted(bytes: &[u8]) -> Option<Wanted> {
+    match bytes {
+        [VERSION, RECOVER, proof @ ..] => Some(Wanted::Recover(proof.try_into().ok()?)),
+        _ => parse_request(bytes).map(Wanted::Pair),
+    }
+}
+
+fn encode_recover(proof: &[u8; PROOF_LENGTH]) -> Vec<u8> {
+    let mut bytes = vec![VERSION, RECOVER];
+    bytes.extend_from_slice(proof);
+    bytes
 }
 
 struct Issued {
@@ -452,6 +610,7 @@ fn parse_request(bytes: &[u8]) -> Option<Request> {
 fn encode_reply(reply: &Reply) -> Vec<u8> {
     match reply {
         Reply::Refused(code) => vec![VERSION, REFUSED, *code],
+        Reply::Kit(kit) => [&[VERSION, KIT][..], kit].concat(),
         Reply::Issued { root, new } => {
             let mut bytes = Vec::with_capacity(2 + 8 + root.len() + new.len());
             bytes.extend_from_slice(&[VERSION, ISSUED]);
@@ -467,6 +626,7 @@ fn encode_reply(reply: &Reply) -> Vec<u8> {
 fn parse_reply(bytes: &[u8]) -> Option<Reply> {
     match bytes {
         [VERSION, REFUSED, code] => Some(Reply::Refused(*code)),
+        [VERSION, KIT, kit @ ..] => Some(Reply::Kit(kit.to_vec())),
         [VERSION, ISSUED, rest @ ..] => {
             let (root, rest) = field(rest)?;
             let (new, rest) = field(rest)?;
@@ -495,7 +655,8 @@ pub(crate) async fn serve(
 ) {
     let peer = NodeId::new(conn.remote_id());
     let event = match exchange(&conn, peer, &pairing, &events).await {
-        Ok(name) => NetEvent::Paired { peer, name },
+        Ok(Done::Paired(name)) => NetEvent::Paired { peer, name },
+        Ok(Done::Helped) => NetEvent::RecoveryHelped { peer },
         Err(reason) => NetEvent::PairFailed { peer, reason },
     };
     let _ = tokio::time::timeout(PEER_TIMEOUT, conn.closed()).await;
@@ -508,11 +669,11 @@ async fn exchange(
     peer: NodeId,
     pairing: &Pairing,
     events: &broadcast::Sender<NetEvent>,
-) -> std::result::Result<DeviceName, PairFailure> {
+) -> std::result::Result<Done, PairFailure> {
     let opening = async {
         let (send, mut recv) = conn.accept_bi().await.map_err(|_| PairFailure::Closed)?;
         let bytes = recv.read_to_end(MAX_REQUEST).await;
-        Ok((send, bytes.ok().and_then(|bytes| parse_request(&bytes))))
+        Ok((send, bytes.ok().and_then(|bytes| parse_wanted(&bytes))))
     };
     let (mut send, request) = tokio::time::timeout(PEER_TIMEOUT, opening)
         .await
@@ -523,30 +684,94 @@ async fn exchange(
         None => Err(BAD_REQUEST),
     };
     let (reply, outcome) = match outcome {
-        Ok(Issued { name, root, new }) => (Reply::Issued { root, new }, Ok(name)),
+        Ok(Given::Issued(Issued { name, root, new })) => {
+            (Reply::Issued { root, new }, Ok(Done::Paired(name)))
+        }
+        Ok(Given::Kit(kit)) => (Reply::Kit(kit), Ok(Done::Helped)),
         Err(code) => (Reply::Refused(code), Err(refusal(code))),
     };
     write(&mut send, &encode_reply(&reply)).await?;
     outcome
 }
 
+enum Given {
+    Issued(Issued),
+    Kit(Vec<u8>),
+}
+
 async fn decide(
     peer: NodeId,
-    request: Request,
+    wanted: Wanted,
     pairing: &Pairing,
     events: &broadcast::Sender<NetEvent>,
-) -> std::result::Result<Issued, u8> {
+) -> std::result::Result<Given, u8> {
     let hosted = pairing.take().ok_or(NO_INVITE)?;
     if Instant::now() >= hosted.expires {
         return Err(ENDED);
     }
     let own = NodeId::new(pairing.endpoint.id());
-    let expected = pair_proof(Role::Device, &hosted.secret, peer, own);
-    if !bool::from(expected.ct_eq(&request.proof)) {
-        let _ = hosted.requests.try_send(Err(PairFailure::WrongSecret));
+    let (secret, expires) = (hosted.secret, hosted.expires);
+    let (role, shown) = match &wanted {
+        Wanted::Pair(request) => (Role::Device, request.proof),
+        Wanted::Recover(proof) => (Role::Recoverer, *proof),
+    };
+    if !bool::from(pair_proof(role, &secret, peer, own).ct_eq(&shown)) {
+        hosted.task.fail(PairFailure::WrongSecret);
         return Err(WRONG_SECRET);
     }
+    match (wanted, hosted.task) {
+        (Wanted::Pair(request), Task::Pair(task)) => {
+            admitted(peer, own, request, &secret, expires, task, events)
+                .await
+                .map(Given::Issued)
+        }
+        (Wanted::Recover(_), Task::Recover(task)) => helped(peer, own, &secret, expires, task)
+            .await
+            .map(Given::Kit),
+        (_, task) => {
+            task.fail(PairFailure::BadRequest);
+            Err(BAD_REQUEST)
+        }
+    }
+}
 
+async fn helped(
+    peer: NodeId,
+    own: NodeId,
+    secret: &[u8; SECRET_LENGTH],
+    expires: Instant,
+    task: RecoverTask,
+) -> std::result::Result<Vec<u8>, u8> {
+    let (answer, decision) = oneshot::channel();
+    let request = RecoveryRequest {
+        peer,
+        code: pair_code(secret, peer, own),
+        answer,
+    };
+    if task.requests.try_send(Ok(request)).is_err() {
+        return Err(REJECTED);
+    }
+    match tokio::time::timeout_at(expires, decision).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => return Err(REJECTED),
+        Err(_) => return Err(ENDED),
+    }
+    let (kit, session) = (task.kit, session(secret, peer, own));
+    tokio::task::spawn_blocking(move || kit(peer, session))
+        .await
+        .unwrap_or(Err(Error::PairFailed(PairFailure::NotIssued)))
+        .map_err(|_| NOT_ISSUED)
+}
+
+async fn admitted(
+    peer: NodeId,
+    own: NodeId,
+    request: Request,
+    secret: &[u8; SECRET_LENGTH],
+    expires: Instant,
+    hosted: PairTask,
+    events: &broadcast::Sender<NetEvent>,
+) -> std::result::Result<Issued, u8> {
     let admit = hosted.admit.clone();
     let admitted = tokio::task::spawn_blocking(move || admit(peer)).await;
     if let Some(code) = not_admitted(admitted.unwrap_or(Err(Error::RevocationNotChecked))) {
@@ -554,7 +779,7 @@ async fn decide(
         return Err(code);
     }
 
-    let code = pair_code(&hosted.secret, peer, own);
+    let code = pair_code(secret, peer, own);
     let _ = events.send(NetEvent::PairRequested {
         peer,
         name: request.name.clone(),
@@ -570,7 +795,7 @@ async fn decide(
     if asked.is_err() {
         return Err(REJECTED);
     }
-    let name = match tokio::time::timeout_at(hosted.expires, decision).await {
+    let name = match tokio::time::timeout_at(expires, decision).await {
         Ok(Ok(name)) => name,
         Ok(Err(_)) => return Err(REJECTED),
         Err(_) => return Err(ENDED),
@@ -589,7 +814,7 @@ fn not_admitted(admitted: Result<()>) -> Option<u8> {
     }
 }
 
-fn issue(hosted: Hosted, peer: NodeId, name: DeviceName) -> std::result::Result<Issued, u8> {
+fn issue(hosted: PairTask, peer: NodeId, name: DeviceName) -> std::result::Result<Issued, u8> {
     let issued = (hosted.issuer)(peer, hosted.role.clone(), name.clone());
     let proof = issued.map_err(|error| not_admitted(Err(error)).unwrap_or(NOT_ISSUED))?;
     let cert = proof.cert();
@@ -615,18 +840,68 @@ pub(crate) async fn join(
 ) -> Result<DeviceProof> {
     let own = NodeId::new(endpoint.id());
     let root = invite.root();
-    let connecting = endpoint.connect(root.endpoint_id(), ALPN);
-    let conn = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
-        Ok(Ok(conn)) => conn,
-        Ok(Err(error)) if no_protocol(&error) => {
-            return Err(Error::PairFailed(PairFailure::NotWaiting));
-        }
-        _ => return Err(Error::PairFailed(PairFailure::NoConnection)),
-    };
+    let conn = connect(endpoint, root).await?;
 
     let outcome = ask(&conn, invite, own, root, name, on_code).await;
     conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
     outcome
+}
+
+async fn connect(endpoint: &Endpoint, root: NodeId) -> Result<Connection> {
+    let connecting = endpoint.connect(root.endpoint_id(), ALPN);
+    match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
+        Ok(Ok(conn)) => Ok(conn),
+        Ok(Err(error)) if no_protocol(&error) => Err(Error::PairFailed(PairFailure::NotWaiting)),
+        _ => Err(Error::PairFailed(PairFailure::NoConnection)),
+    }
+}
+
+pub(crate) async fn fetch_kit(
+    endpoint: &Endpoint,
+    invite: &Invite,
+    on_code: impl FnOnce(PairCode),
+) -> Result<(Vec<u8>, [u8; 32])> {
+    let own = NodeId::new(endpoint.id());
+    let helper = invite.root();
+    let conn = connect(endpoint, helper).await?;
+
+    let proof = pair_proof(Role::Recoverer, invite.secret(), own, helper);
+    let request = encode_recover(&proof);
+    let code = pair_code(invite.secret(), own, helper);
+    let outcome = match answered(&conn, &request, MAX_KIT_REPLY, || on_code(code)).await {
+        Ok(Reply::Kit(kit)) => Ok((kit, session(invite.secret(), own, helper))),
+        Ok(Reply::Refused(code)) => Err(Error::PairRefused(refusal(code))),
+        Ok(Reply::Issued { .. }) => Err(Error::PairFailed(PairFailure::BadAnswer)),
+        Err(error) => Err(error),
+    };
+    conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
+    outcome
+}
+
+async fn answered(
+    conn: &Connection,
+    request: &[u8],
+    limit: usize,
+    sent: impl FnOnce(),
+) -> Result<Reply> {
+    let opening = async {
+        let (mut send, recv) = conn.open_bi().await.map_err(|_| PairFailure::Closed)?;
+        write(&mut send, request).await?;
+        Ok(recv)
+    };
+    let mut recv: RecvStream = tokio::time::timeout(PEER_TIMEOUT, opening)
+        .await
+        .unwrap_or(Err(PairFailure::Closed))
+        .map_err(Error::PairFailed)?;
+
+    sent();
+
+    let reading = recv.read_to_end(limit);
+    match tokio::time::timeout(LIFETIME + PEER_TIMEOUT, reading).await {
+        Ok(Ok(bytes)) => parse_reply(&bytes).ok_or(Error::PairFailed(PairFailure::BadAnswer)),
+        Ok(Err(_)) => Err(Error::PairFailed(PairFailure::BadAnswer)),
+        Err(_) => Err(Error::PairFailed(PairFailure::NoAnswer)),
+    }
 }
 
 fn no_protocol(error: &ConnectError) -> bool {
@@ -649,26 +924,10 @@ async fn ask(
 ) -> Result<DeviceProof> {
     let proof = pair_proof(Role::Device, invite.secret(), own, root);
     let request = encode_request(&proof, &name);
-    let opening = async {
-        let (mut send, recv) = conn.open_bi().await.map_err(|_| PairFailure::Closed)?;
-        write(&mut send, &request).await?;
-        Ok(recv)
-    };
-    let mut recv: RecvStream = tokio::time::timeout(PEER_TIMEOUT, opening)
-        .await
-        .unwrap_or(Err(PairFailure::Closed))
-        .map_err(Error::PairFailed)?;
-
-    on_code(pair_code(invite.secret(), own, root));
-
-    let reading = recv.read_to_end(MAX_REPLY);
-    let reply = match tokio::time::timeout(LIFETIME + PEER_TIMEOUT, reading).await {
-        Ok(Ok(bytes)) => parse_reply(&bytes).ok_or(Error::PairFailed(PairFailure::BadAnswer))?,
-        Ok(Err(_)) => return Err(Error::PairFailed(PairFailure::BadAnswer)),
-        Err(_) => return Err(Error::PairFailed(PairFailure::NoAnswer)),
-    };
-    match reply {
+    let code = pair_code(invite.secret(), own, root);
+    match answered(conn, &request, MAX_REPLY, || on_code(code)).await? {
         Reply::Refused(code) => Err(Error::PairRefused(refusal(code))),
+        Reply::Kit(_) => Err(Error::PairFailed(PairFailure::BadAnswer)),
         Reply::Issued { root: shown, new } => {
             tokio::task::spawn_blocking(move || accept(&shown, &new, own, root))
                 .await
@@ -931,6 +1190,33 @@ mod tests {
     }
 
     #[test]
+    fn a_recovery_request_is_the_version_the_type_and_the_proof() {
+        use super::{SECRET_LENGTH, Wanted, encode_recover, parse_wanted, session};
+
+        let bytes = encode_recover(&[7; 32]);
+        assert_eq!(bytes[..2], [0x01, 0x04]);
+        assert_eq!(bytes[2..], [7; 32]);
+        assert!(matches!(parse_wanted(&bytes), Some(Wanted::Recover(proof)) if proof == [7; 32]));
+        assert!(parse_wanted(&bytes[..33]).is_none());
+        assert!(parse_wanted(&[&bytes[..], &[0]].concat()).is_none());
+        let pairing = encode_request(&[7; 32], &name("tablet"));
+        assert!(matches!(parse_wanted(&pairing), Some(Wanted::Pair(_))));
+
+        let (secret, device, helper) = ([3; SECRET_LENGTH], key(1), key(2));
+        let recoverer = pair_proof(Role::Recoverer, &secret, device, helper);
+        assert_ne!(recoverer, pair_proof(Role::Device, &secret, device, helper));
+        assert_ne!(recoverer, pair_proof(Role::Issuer, &secret, device, helper));
+        let bound = session(&secret, device, helper);
+        assert_ne!(bound, session(&[4; SECRET_LENGTH], device, helper));
+        assert_ne!(bound, session(&secret, helper, device));
+        assert_ne!(bound, recoverer);
+        assert_ne!(
+            bound,
+            super::hash(super::PAIR_CODE, &super::parties(&secret, device, helper))
+        );
+    }
+
+    #[test]
     fn a_request_is_the_version_the_type_the_proof_and_the_name() {
         let bytes = encode_request(&[7; 32], &name("tablet"));
 
@@ -996,7 +1282,9 @@ mod tests {
             [0x01, 0x02, 0, 0, 0, 3, 1, 2, 3, 0, 0, 0, 2, 4, 5]
         );
         assert_eq!(encode_reply(&Reply::Refused(3)), [0x01, 0x03, 3]);
-        for reply in [issued, largest, Reply::Refused(0), Reply::Refused(255)] {
+        assert_eq!(encode_reply(&Reply::Kit(vec![8, 9])), [0x01, 0x05, 8, 9]);
+        let kit = Reply::Kit(vec![7; 40]);
+        for reply in [issued, largest, kit, Reply::Refused(0), Reply::Refused(255)] {
             assert_eq!(parse_reply(&encode_reply(&reply)), Some(reply));
         }
     }

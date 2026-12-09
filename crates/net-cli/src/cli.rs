@@ -195,6 +195,17 @@ pub enum DeviceCmd {
         #[arg(long, help = "Do not ask for the confirmation")]
         yes: bool,
     },
+    #[command(
+        name = "help-recover",
+        about = "On a device that you hold: help a new machine recover your identity",
+        long_about = "On a device that you hold: help a new machine recover your identity, \
+                      after the machine with the root keys was lost.\n\n\
+                      Prints an invite for one use and 10 minutes. It is a secret. The new machine runs \
+                      `net root recover <invite>`. Both machines show 6 digits, and you approve here. \
+                      The new machine gets the key log, the list of your devices and the recovery share of this device. \
+                      Someone with your recovery phrase and this device, unlocked, can take your identity this way."
+    )]
+    HelpRecover,
     #[command(about = "Revoke a device of the person, on the machine that holds the root keys")]
     Revoke {
         #[arg(
@@ -235,6 +246,33 @@ pub enum RootCmd {
             help = "Id of the person that the keys must belong to"
         )]
         expect: Option<PersonId>,
+    },
+    #[command(
+        about = "Recover the identity on this machine with your devices and the recovery phrase",
+        long_about = "Recover the identity on this machine, after the machine with the root keys was lost.\n\n\
+                      Run `net device help-recover` on a device that you hold and give its invite here. \
+                      In quorum mode with a threshold above 2, give one invite from each of several devices. \
+                      The command asks for the recovery phrase, shows the devices that it found and asks which stay yours. \
+                      Then it rotates the root key: this machine holds the new key and becomes a device of yours."
+    )]
+    Recover {
+        #[arg(
+            value_name = "INVITE",
+            required = true,
+            help = "Invites from `net device help-recover`, one from each device that helps. An invite is a secret"
+        )]
+        invites: Vec<String>,
+        #[arg(
+            long,
+            help = "Name of this machine, for people to read: at most 64 bytes [default: the host name]"
+        )]
+        name: Option<DeviceName>,
+        #[arg(
+            long,
+            help = "Keep every device that the helpers know, without a question. \
+                    A device that was revoked after the helper was last online stays yours"
+        )]
+        keep_all: bool,
     },
     #[command(
         about = "Move to the next root key and make a new certificate for each device",

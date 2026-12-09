@@ -224,7 +224,14 @@ pub enum NetEvent {
         /// The name in the certificate.
         name: DeviceName,
     },
-    /// A device did not join through the invite that this node hosts. Nothing was issued.
+    /// This node gave a machine what it needs to recover the identity of the person: the
+    /// key log, the revocation list, the rotation bundle and the share of this node.
+    RecoveryHelped {
+        /// The key of the machine.
+        peer: NodeId,
+    },
+    /// A device did not join through the invite that this node hosts, or a machine did not
+    /// get help with a recovery. Nothing was issued or given.
     PairFailed {
         /// The key of the device.
         peer: NodeId,

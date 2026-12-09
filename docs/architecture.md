@@ -38,6 +38,7 @@ A node:
 - `node.proof()` returns the device proof of the node, if it has one.
 - `node.access()` returns the `Access` of the node: `OwnDevices` with a proof, `Open` without one.
 - `node.close()` stops the node.
+- `node.host_recovery()` and `node.recover(invite, on_code)` are the two sides of the help with a recovery. The section on recovery describes them.
 
 A `Connection`:
 
@@ -91,7 +92,7 @@ The root key of a person (signatures are not used by the CLI yet):
 - Quorum mode is in the module `recovery`, internal to the core. `create(phrase, current, seq, threshold, xs, set)` makes the next key of a quorum and the shares of the devices. It checks the parameters first, with `check_split`. Then it takes a seed of 32 random bytes from the operating system. The next key comes from that seed with the tags for Ed25519 and ML-DSA-65, as in phrase mode. The share of the phrase is the share that the Argon2id output of the phrase gives for `set`, at the position 255. `split_with` takes it as a given share, so it is not among the shares that `create` returns, and it is stored nowhere.
 - `recover(phrase, shares, log)` gives the next key back. With a phrase it computes the share of the phrase from `log.current()`, `log.root_seq()` plus 1 and the set and the threshold of the first device share, puts it before the device shares and combines them. Without a phrase it combines the device shares alone. It tries each version of the derivation that the code knows.
 - `recover` always derives the key from the seed and compares it with the commitment of the log, with `KeyLog::commits_to`. A key that the log does not commit to is `Error::RecoveryMismatch` and never a key. This catches a wrong phrase, shares with a changed threshold, shares of another set and shares of another rotation. An error names no share and holds no secret.
-- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. The section on phrase mode says how an identity starts and rotates with the phrase alone. Not there yet: the check of the phrase and the status do not know the modes (task 1.4.8), a rotation without the phrase (task 1.4.11), and a recovery on a new machine (task 1.4.13).
+- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. The section on phrase mode says how an identity starts and rotates with the phrase alone. The section on recovery says how a new machine restores the identity. Not there yet: the check of the phrase and the status do not know the modes (task 1.4.8), and a rotation without the phrase (task 1.4.11).
 - A plain key file of an older version has the format `0x01` and still loads. It stays plain: nothing replaces a stored file.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. The string of a hybrid key has 148 characters, and the string of an Ed25519 key has 83. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
@@ -196,6 +197,7 @@ into lines of text:
 - `StreamFailed`: one exchange with a connected peer failed. The connection stays open.
 - `RouteOpened`, `RouteClosed`, `RouteSelected`, `RouteEventsMissed`: changes of
   the route to a peer.
+- `RecoveryHelped`: the person approved, and this node gave a machine its kit for a recovery. A recovery that got no kit is `PairFailed`.
 - `PairRequested`, `Paired`, `PairFailed`: a device asked to join through the invite that this node hosts, got its certificate, or did not get it. The node sends `Paired` and `PairFailed` after the device closed the connection, or 5 seconds after the answer. So the answer has reached the device when the event comes.
 - `RevocationListUpdated`: the node took a newer revocation list. `from` is the peer that gave it, or `None` if the node read it from its file.
 - `RevocationSyncFailed`: the node did not take a list from a peer or from its file, or it took the list and could not store it. The reason is a fixed text.
@@ -420,6 +422,36 @@ The CLI:
 - `net root quorum start` on an identity in phrase mode asks for the phrase of the identity and shows no new one.
 - `net root export --next` in phrase mode or quorum mode says that no file holds the next key and names the backup.
 - In a debug build the CLI opens the store with the small recipe if `NET_TEST_SMALL_RECOVERY` is `1`. The tests of the CLI set it.
+
+## Recovery on a new machine
+
+[ADR 0008](adr/0008-recovery.md) decides the rules. The modules are `pair` (the connection and the invite), `recover` (the kit) and `root_store::recover` (the plan and the commit).
+
+The exchange runs on the pairing ALPN, `thenet/pair/0`, with its own messages:
+
+- The request of the new machine is the version `0x01`, the type `0x04` and the 32 bytes of the proof of the secret. The proof is `hash("thenet/pair-proof/v1", 0x03 ‖ secret ‖ NodeId of the new machine ‖ NodeId of the helper)`.
+- The answer is the kit, with the version `0x01` and the type `0x05`, or a refusal as in pairing.
+- An invite has a purpose. A recovery request to a pairing invite, or a pairing request to a recovery invite, ends the invite with the refusal `0x05`. A node hosts one invite at a time, of either kind.
+- The 6 digits are the digits of pairing: the hash of the secret and both node keys.
+- The kit is three parts, each behind a u32 length: the device proof of the helper, its revocation list (length 0 if it has none) and its rotation bundle (length 0 if it has none). Then one byte: `0` for no share, or `1` followed by the number of the set (u32), the threshold, the position and the 80 bytes of the sealed share.
+- The share is sealed to the node key of the new machine, as in the share delivery. The associated data are `0x03`, the number of the root key, the set, the threshold, the position, the `NodeId` of the helper and the session. The session is `hash("thenet/recover-session/v1", secret ‖ NodeId of the new machine ‖ NodeId of the helper)`.
+- The helper gives its share only if `node.share` verifies with its key log, so only a share of the current root key.
+
+The API:
+
+- `node.host_recovery()` needs a device proof and returns a `RecoveryHosting`: `invite()`, `root_seq()` and `request()`. A `RecoveryRequest` has `peer()`, `code()`, `approve()` and `reject()`. Dropping it rejects. The node builds the kit after the approval, on a blocking thread.
+- `node.recover(invite, on_code)` needs a node without a proof. It returns a `RecoveryKit` that is already checked: the proof verifies and names the helper, the list verifies with the log, the bundle is a prefix of the log, and the share opens. `Debug` of a kit shows no share.
+- `RootStore::recovery_plan(kits, own, phrase)` writes nothing. It takes the longest log and returns `InvalidRecovery` if two logs conflict or the kits are of two persons. With a share of the root key of that log it combines the phrase and the shares. Without a share it derives the key from the phrase. `KeyLog::commits_to` confirms the key in both cases. The errors are `TooFewShares`, `RecoveryMismatch`, and `RecoveryWithoutShare` when no share came and the phrase does not match.
+- The plan also runs Argon2id for the key after the restored one, so the commit needs no phrase. A `RecoveryPlan` gives `person_id()`, `root_seq()`, `mode()` and `candidates()`. `Debug` shows no key.
+- `RootStore::recover(plan, keep, name, issued_at, passphrase)` commits. `keep` must name candidates. Each other candidate goes on the new revocation list, with the devices of the lists of the helpers. The new list has the highest version of those lists plus 1.
+- The commit builds every file in the directory `<root>.recovering` and renames it to the root directory. `RootStore::status` removes a `<root>.recovering` that a crash left.
+
+The CLI:
+
+- `net device help-recover` refuses a device without a proof before it binds a node. It prints the invite on stdout and nothing else there. On stderr it prints the number of the root key and the advice to use the device that was used most recently. It shows the short id of the machine and the 6 digits, and `y` approves.
+- `net root recover <INVITE>...` first checks that the machine has no identity and no proof, and that the invites parse. Then it asks each helper in turn and prints the 6 digits for each. It asks for the phrase, or reads `NET_RECOVERY_PHRASE`.
+- It prints the candidates and asks for the devices to drop, by name or short id, and then for one confirmation. Without a terminal it stops before it contacts a helper, unless `--keep-all` is given.
+- It asks for a new passphrase last, commits, and installs `node.proof`, `node.bundle` and `node.revoked` of the machine. Its stdout stays empty.
 
 ## Quorum operations
 

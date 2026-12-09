@@ -275,6 +275,17 @@ pub enum Error {
     #[error("the file of the quorum is not valid: {0}")]
     InvalidQuorumFile(&'static str),
 
+    /// A recovery of the identity on a new machine cannot use what the helpers gave.
+    #[error("the recovery is not possible: {0}")]
+    InvalidRecovery(&'static str),
+
+    /// The phrase does not give the next root key, and no helper gave a share.
+    #[error(
+        "the phrase does not give the next root key of this person, \
+         or the identity is in quorum mode and no helper gave a share"
+    )]
+    RecoveryWithoutShare,
+
     /// The file of phrase mode in the root directory holds something else.
     #[error("the file of phrase mode is not valid: {0}")]
     InvalidPhraseFile(&'static str),

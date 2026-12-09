@@ -32,7 +32,7 @@ Keys on the device:
 - `node.key` is not encrypted. A thief who has the device can act as this node.
 - Only Unix limits the key files to their owner (modes `0600` and `0700`). On Windows the files keep the permissions of their directory. Windows: not tested.
 - An identity from an older version has `next.key` next to `current.key`, and the same passphrase opens both. There a rotation does not protect against the theft of the device: the thief has both keys. `net root phrase start` or `net root quorum start` takes `next.key` off the machine ([ADR 0008](adr/0008-recovery.md)).
-- In phrase mode the machine holds no next key. A thief of the machine with the passphrase has the current root key and cannot rotate. The person rotates with the phrase on that machine or on a copy of the root directory, and the thief is locked out. A recovery on a new machine without the root directory has no command yet.
+- In phrase mode the machine holds no next key. A thief of the machine with the passphrase has the current root key and cannot rotate. The person rotates with the phrase on that machine or on a copy of the root directory, and the thief is locked out. Without the root directory, `net root recover` restores the identity on a new machine with the phrase and a device.
 - In phrase mode the phrase alone gives the next key to someone who has the key log, and the log is public. Whoever reads the phrase can rotate first.
 - `net root init` and `net root phrase start` print the new phrase on standard output one time. A terminal that keeps a log, or a redirect to a file, keeps the phrase.
 - A debug build with `NET_TEST_SMALL_RECOVERY=1` derives keys with weak parameters, for tests. A release build has no such code and refuses an identity that a test build made.
@@ -56,8 +56,27 @@ Theft of the root machine in quorum mode:
 - The phrase is required by honest software only. Software that the thief changed can combine the shares of devices at the threshold without the phrase. Only the approvals on the devices, with the code, stop it.
 - The thief with the current root key can issue certificates and revoke devices until the person rotates. This is as before.
 - After a rotation or a new set, the new shares exist only as encrypted messages on the root machine until the devices take them. The command delivers them at once, and it fails loudly if fewer devices than the threshold less one confirmed. If the machine is lost in that window, the identity cannot rotate or recover: the devices hold shares of an older key or of an older set. After the delivery, the phrase and those devices restore the key without the machine.
-- A recovery on a new machine has no command yet. Until it exists, a lost root machine means that the person cannot rotate, also with the phrase and all devices.
+- A lost root machine is replaced with `net root recover` on a new machine. The section below gives its limits.
 - `NET_RECOVERY_PHRASE` gives the phrase to scripts. Other processes of the same user can read the environment.
+
+Recovery on a new machine (`net device help-recover` and `net root recover`):
+
+- Someone who has the recovery phrase and one unlocked device of the person can recover the identity on a machine of their own. They run `net device help-recover` on the device and approve there. After the recovery they hold the root key, and they can revoke each device of the person. In quorum mode with the threshold 3 or more they need as many unlocked devices as the threshold less one.
+- So the phrase and the devices do not belong in one place. A device with a screen lock and a phrase on paper in another place are two things to steal.
+- Someone who has the phrase and no device can do nothing. No device admits their machine, and the helper gives the key log and its share only after an approval on the helper itself.
+- Someone who has one unlocked device and no phrase gets the kit of that device: the key log, the names and roles of the devices, and one share. In quorum mode with the threshold 2 they can then guess the phrase offline, at the cost above. This is the same as the theft of a device with its share.
+- The helper asks no passphrase, because a device has none. The screen lock of the device and the 6 digits are the protection. A person who approves a request that they did not start gives the kit away.
+- The invite of a recovery is a secret for one use and 10 minutes. `net device help-recover` prints it on standard output. Someone who reads it and is faster than the person gets the question on the helper. The 6 digits then differ from the digits on the new machine of the person, and the person answers no.
+- A recovery invite does not work as a pairing invite, and a pairing invite does not work for a recovery. A request of the wrong kind ends the invite.
+- The share of the helper is encrypted to the node key of the new machine and bound to the invite. The encryption is classical, as in the delivery of shares.
+- The old root machine, if a thief has it with the passphrase, still holds the old current key. After the recovery that key is old: a device that took its new certificate refuses each certificate and each list of the old key ([ADR 0007](adr/0007-rotation.md)). Until a device catches up, it still accepts the old key.
+- The thief of the old machine can rotate first only with the phrase, or in quorum mode with approvals on the devices. If the thief and the person both rotate, the key logs conflict. The devices stop and report `KeyLogConflict`. This is the conflict case of ADR 0007, and it has no automatic answer.
+- A helper that missed a rotation gives an old key log. A recovery from it makes a second branch, and the devices that know the later rotation refuse the new machine with a conflict. The software cannot see this from one helper. `net device help-recover` shows the number of the root key that the helper knows. Use the device that you used most recently. With several helpers the recovery uses the longest log and stops if two logs conflict.
+- A helper that missed a revocation gives an old revocation list. The revoked device is then among the candidates. The recovery shows the candidates and asks which devices to drop, and each dropped device goes on the new list. With `--keep-all` nothing is asked, and such a device gets a new certificate. With several helpers the lists are joined.
+- The rebuilt registry comes from the rotation bundles of the helpers. A device that joined after the last rotation is missing, unless it is a helper. It gets no certificate and pairs again.
+- The machine that was lost is among the candidates. If the person does not drop it, it gets a new certificate in the bundle and can take it. Drop it.
+- A recovery writes all files in a directory next to the root directory and commits them with one rename. A crash before the rename leaves no identity, and the phrase and the devices still restore it.
+- An identity with a stored next key (`next.key`) is not recovered this way. It needs its two backup strings and `net root import`.
 
 Delivery of the shares to the devices:
 

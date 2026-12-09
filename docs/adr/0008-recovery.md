@@ -112,6 +112,31 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 - A lost or revoked device: the root machine collects, restores the next key, and rotates. The rotation reveals that key, as a rotation with `next.key` does. The key after it comes from a new random seed with a new set, number 1, for the devices that remain. An old set then restores only a key that is revealed.
 - After the change, the new shares exist only as encrypted messages on the root machine until the devices take them. So the command delivers them at once and reports success only when devices at the threshold less one have their shares. With them and the phrase, the person can restore the key without the root machine.
 
+### Recovery on a new machine
+
+The machine that holds the root keys is lost. The person has the phrase and at least one device. The new machine has no proof, and the devices of the person admit only own devices. So recovery has its own entry.
+
+- A device that the person holds is the helper. The person runs `net device help-recover` there. The helper makes an invite for one use and 10 minutes and shows the number of the root key that it knows.
+- The new machine runs `net root recover <invite>`. The exchange uses the pairing connection and its rules: the new machine proves the secret of the invite, each request with a proof ends the invite, both machines show the same 6 digits, and the person approves on the helper.
+- A recovery invite and a pairing invite do not replace each other. The proof of the secret holds the purpose, and a request of the other kind ends the invite and gets nothing.
+- After the approval the helper gives a kit: its device proof with the key log, its revocation list, its bundle of the last rotation, and its share if it holds one of the current root key. A helper with the limited role can help.
+- The share in the kit is encrypted to the node key of the new machine. The associated data hold a hash of the secret of the invite and of both node keys. So a recorded kit opens for no other machine and no other invite.
+- The new machine checks each kit: the proof verifies and names the helper, the list and the bundle verify with the key log of the proof.
+- With several helpers the new machine uses the longest key log. Two logs that conflict stop the recovery. All helpers must be devices of one person.
+- The mode is not asked. If a helper gave a share of the current root key, the identity is in quorum mode: the phrase and the shares of as many devices as the threshold less one restore the next key. Each such device runs `net device help-recover`, and the new machine takes all the invites in one command. Without a share, the phrase alone must give the key.
+- The restored key is always compared with the commitment of the key log before a file is written.
+- A phrase that fails without a share has two possible causes, and the error names both: the phrase is wrong, or the identity is in quorum mode and the helper holds no share.
+- An identity with a stored next key is not recovered this way. Its two backup strings restore it with `net root import`.
+- The recovery has two steps. The first step checks everything and writes nothing: it gives the restored key, the longest log and the candidate devices. The candidates are the devices of the bundles and the helpers themselves, without the devices that a revocation list of a helper names. With several helpers the lists are joined.
+- A helper can miss a revocation that came after it was last online. So the person sees the candidates, with name, role and short key, and names the devices to drop. The machine that was lost is a candidate too: the person drops it. Without a terminal the command needs `--keep-all`.
+- The second step rotates. The restored key becomes the current key. In phrase mode the key after it comes from the same phrase. In quorum mode it comes from a new seed with a new set, number 1, for the devices that stay. If fewer than two other devices stay, the identity becomes phrase mode with the same phrase, and the command says so.
+- Each device that stays gets a new certificate. The new machine becomes a device with the full role. A new revocation list, signed by the new key, holds the devices of the joined lists and the devices that the person dropped. A new bundle holds the log and the certificates.
+- The second step writes all files to a directory next to the root directory and commits them with one rename. A crash leaves no root directory. The next command removes what is left.
+- The devices take the new certificates as after each rotation: when they meet the new machine or a device that already has them (ADR 0007). In quorum mode they take their new shares from the new machine.
+- A device that was paired after the last rotation is in no bundle, unless it is the helper. It gets no certificate and pairs again.
+- A helper that missed a rotation gives an old key log. The recovery then makes a branch from an old key, and the devices that know the later rotation refuse it as a conflict. So the helper shows its number of the root key, and the person uses the device that was used most recently. With several helpers the longest log wins.
+- The old root machine, if somebody has it, still holds the old current key. After the recovery that key is old, and devices with the new certificates refuse it. If the holder rotates before the devices catch up, there are two branches: the conflict case of ADR 0007.
+
 ### What the person sees
 
 - One phrase of 7 words, shown once. The person writes it down or keeps it in a password manager of their own.
@@ -128,13 +153,14 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 - A leaked phrase is changed only by a rotation, because the log already commits to the key that the old phrase gives. The holder of the leaked phrase can rotate first. That gives two branches, and ADR 0007 handles them as a conflict.
 - In phrase mode a rotation needs the phrase. A person who loses the phrase keeps a machine that works and an identity that cannot rotate or recover. Quorum mode is planned to lift this limit: the devices at the threshold hold the key without the phrase. This holds only after task 1.4.11, which adds a rotation without the phrase. Until then the commands of quorum mode need the phrase too, and a person who loses it cannot rotate.
 - Each rotation and each recovery costs one Argon2id run: about 2 seconds on a desktop and more on a phone, with 512 MiB of memory.
-- After a recovery, the new machine has no registry of devices, so it can re-issue no certificates. The person pairs the devices again, unless a backup holds the registry. A task of 1.4.x decides this.
+- After a recovery, the new machine builds the registry of devices from the rotation bundles of the helpers. A device that joined after the last rotation is not in a bundle and pairs again.
+- Someone who has the phrase and one unlocked device of the person can recover the identity on a machine of their own. In quorum mode with a threshold above 2 they need more unlocked devices. Someone with the phrase and no device can do nothing: no device gives them the key log and the entry.
 
 ## Future work in the code
 
 - `RootStore::rotate` needs `next.key` on the machine and returns `NextNotOnDevice` without it. Quorum mode has `RootStore::quorum_rotate`, which gets the next key from the phrase and the collected shares. Phrase mode has `RootStore::phrase_rotate`, which derives it from the phrase.
 - A rotation in quorum mode without the phrase, with a new phrase, is task 1.4.11.
-- A recovery on a new machine, after the root machine is lost, has no command yet.
+- A recovery without the phrase is task 1.4.11. A recovery with no device, from a backup that holds the key log, is task 1.4.9.
 - The key log holds at most 16 rotations (`MAX_ROTATIONS` in `rotation.rs`). The move to phrase mode and each revocation in quorum mode spend them.
 - The backup string `tnk_` holds one key and not the key log. Task 1.4.9 adds a backup that holds the log.
 - The seal of a share is classical. A hybrid seal with ML-KEM next to X25519 needs a new dependency.
