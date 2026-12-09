@@ -57,7 +57,12 @@ pub enum Direction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NetEvent {
-    /// The node reached its relays and can be found by key.
+    /// The node runs in local mode, with a [`LocalDirectory`](crate::LocalDirectory). Only
+    /// the nodes of the same directory find it. It uses no relay and no address lookup of
+    /// the internet.
+    LocalMode,
+    /// The node reached its relays and can be found by key. A node that is online with no
+    /// relay has an empty list.
     Online {
         /// The relays this node is reachable through.
         relays: Vec<RelayAddr>,

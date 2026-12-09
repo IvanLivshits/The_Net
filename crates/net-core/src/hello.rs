@@ -1322,7 +1322,7 @@ mod tests {
                 .unwrap();
             if !matches!(
                 event,
-                NetEvent::Online { .. }
+                NetEvent::LocalMode
                     | NetEvent::RouteOpened { .. }
                     | NetEvent::RouteClosed { .. }
                     | NetEvent::RouteSelected { .. }
