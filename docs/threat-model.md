@@ -30,6 +30,7 @@ Keys on the device:
 - The code uses the passphrase byte for byte, without Unicode normalization. Letters with diacritics, including й and ё, can arrive in two forms, so the same passphrase can fail on another system.
 - `NET_ROOT_PASSPHRASE` gives the passphrase to scripts and tests. Other processes of the same user can read the environment.
 - `node.key` is not encrypted. A thief who has the device can act as this node.
+- A user who can write the directory of a key file can replace the file. The Net warns about such a directory at each start and does not refuse it.
 - Only Unix limits the key files to their owner (modes `0600` and `0700`). On Windows the files keep the permissions of their directory. Windows: not tested.
 - An identity from an older version has `next.key` next to `current.key`, and the same passphrase opens both. There a rotation does not protect against the theft of the device: the thief has both keys. `net root phrase start` or `net root quorum start` takes `next.key` off the machine ([ADR 0008](adr/0008-recovery.md)).
 - In phrase mode the machine holds no next key. A thief of the machine with the passphrase has the current root key and cannot rotate. The person rotates with the phrase on that machine or on a copy of the root directory, and the thief is locked out. Without the root directory, `net root recover` restores the identity on a new machine with the phrase and a device.

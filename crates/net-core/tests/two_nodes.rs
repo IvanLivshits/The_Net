@@ -61,7 +61,7 @@ async fn a_node_has_the_id_of_its_identity() {
 }
 
 #[tokio::test]
-async fn a_local_node_is_online_at_once_and_reports_no_relay() {
+async fn a_local_node_says_at_once_that_it_runs_in_local_mode() {
     let node = node(&LocalDirectory::new()).await;
     let mut events = node.events();
 
@@ -69,7 +69,7 @@ async fn a_local_node_is_online_at_once_and_reports_no_relay() {
         .await
         .expect("no event within 5 s");
 
-    assert_eq!(first, Some(NetEvent::Online { relays: Vec::new() }));
+    assert_eq!(first, Some(NetEvent::LocalMode));
 }
 
 #[tokio::test]

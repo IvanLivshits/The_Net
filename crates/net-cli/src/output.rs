@@ -1,8 +1,8 @@
 use std::{io, path::Path, time::Duration};
 
 use net_core::{
-    Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId,
-    RevocationList, RootMode, RootSlot, RootStatus, Route,
+    Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, OpenDirectory,
+    PersonId, RevocationList, RootMode, RootSlot, RootStatus, Route,
 };
 
 use crate::status::next_key_text;
@@ -301,7 +301,10 @@ pub fn status_text(status: &RootStatus, dir: &Path) -> String {
 
 pub fn event_line(event: &NetEvent) -> Option<String> {
     let line = match event {
-        NetEvent::Online { relays } if relays.is_empty() => "online".to_string(),
+        NetEvent::LocalMode => {
+            "local mode: only nodes of the same local directory find this one".to_string()
+        }
+        NetEvent::Online { relays } if relays.is_empty() => "online, no relay".to_string(),
         NetEvent::Online { relays } => {
             let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
             format!("relay    : {}", relays.join(", "))
@@ -510,15 +513,22 @@ pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<Stri
             "{} is not one of your devices: {reason}",
             peer.short()
         )),
+        Error::Connect(_) | Error::ConnectTimeout => Some(format!(
+            "cannot reach {}: the node is offline or the key is wrong. \
+             Check the key, and run `net listen` on the other node.",
+            peer.short()
+        )),
         _ => None,
     }
 }
 
-pub fn dial_hint(error: &Error) -> Option<&'static str> {
-    match error {
-        Error::ConnectTimeout => Some("hint: is the other node running `net listen`?"),
-        _ => None,
-    }
+pub fn open_directory_warning(found: &OpenDirectory) -> String {
+    format!(
+        "warning: {dir} can be written by other users of this machine (mode {:o}). \
+         Someone who writes it can replace your keys. Fix it: chmod go-w {dir}",
+        found.mode(),
+        dir = found.path().display()
+    )
 }
 
 pub fn current_route_text(route: Option<&Route>) -> String {
@@ -558,11 +568,11 @@ mod tests {
 
     use super::{
         NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, current_route_text,
-        dial_event_line, dial_hint, dial_refusal, ends_the_node, event_line, export_warning,
-        file_exists, identity_exists, import_notice, import_prompt, input_refusal, install_notice,
-        issue_notice, list_without_proof, ms, not_replaced, passphrase_refusal, peer_line,
-        person_line, ping_line, proof_refusal, proof_text, revocation_refusal, revoked_line,
-        root_refusal, route_text, save_refusal, show_text,
+        dial_event_line, dial_refusal, ends_the_node, event_line, export_warning, file_exists,
+        identity_exists, import_notice, import_prompt, input_refusal, install_notice, issue_notice,
+        list_without_proof, ms, not_replaced, open_directory_warning, passphrase_refusal,
+        peer_line, person_line, ping_line, proof_refusal, proof_text, revocation_refusal,
+        revoked_line, root_refusal, route_text, save_refusal, show_text,
     };
 
     #[test]
@@ -928,7 +938,7 @@ mod tests {
                 .unwrap(),
                 "bf585af6f8 is not one of your devices: the peer has no device proof"
             );
-            assert_eq!(dial_refusal(&Error::ConnectTimeout, peer, has_proof), None);
+            assert_eq!(dial_refusal(&Error::EchoMismatch, peer, has_proof), None);
             assert_eq!(
                 dial_refusal(
                     &Error::HelloFailed("the proof is not valid"),
@@ -1371,8 +1381,15 @@ mod tests {
     }
 
     #[test]
-    fn online_without_relays_says_only_online() {
-        assert_eq!(line(NetEvent::Online { relays: Vec::new() }), "online");
+    fn online_without_relays_and_local_mode_have_different_lines() {
+        assert_eq!(
+            line(NetEvent::Online { relays: Vec::new() }),
+            "online, no relay"
+        );
+        assert_eq!(
+            line(NetEvent::LocalMode),
+            "local mode: only nodes of the same local directory find this one"
+        );
     }
 
     #[test]
@@ -1518,12 +1535,50 @@ mod tests {
     }
 
     #[test]
-    fn only_a_connect_timeout_gets_a_hint() {
-        assert_eq!(
-            dial_hint(&Error::ConnectTimeout),
-            Some("hint: is the other node running `net listen`?")
+    fn a_node_that_cannot_be_reached_gets_one_line_without_the_cause_chain() {
+        let peer: NodeId = NODE.parse().unwrap();
+        let chain = Error::Connect(Box::new(std::io::Error::other(
+            "Connecting: no addressing information available",
+        )));
+        let expected = format!(
+            "cannot reach {}: the node is offline or the key is wrong. \
+             Check the key, and run `net listen` on the other node.",
+            peer.short()
         );
-        assert_eq!(dial_hint(&Error::EchoMismatch), None);
+
+        for error in [chain, Error::ConnectTimeout] {
+            let text = dial_refusal(&error, peer, true).unwrap();
+            assert_eq!(text, expected);
+            assert_eq!(text.lines().count(), 1);
+        }
+        assert_eq!(dial_refusal(&Error::EchoMismatch, peer, true), None);
+    }
+
+    #[test]
+    fn an_open_directory_gets_a_warning_with_the_command_that_closes_it() {
+        let dir = std::env::temp_dir().join(format!("net-cli-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let set = |mode| {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            set(0o775);
+            let found = net_core::OpenDirectory::check(&dir).unwrap();
+            assert_eq!(
+                open_directory_warning(&found),
+                format!(
+                    "warning: {dir} can be written by other users of this machine (mode 775). \
+                     Someone who writes it can replace your keys. Fix it: chmod go-w {dir}",
+                    dir = dir.display()
+                )
+            );
+            set(0o700);
+        }
+        assert_eq!(net_core::OpenDirectory::check(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

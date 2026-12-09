@@ -186,7 +186,9 @@ same LAN.
 The core prints nothing. It emits `NetEvent` values, and the CLI turns them
 into lines of text:
 
-- `Online`, `RelayUnreachable`: if the node reached its relays.
+- `LocalMode`: the node runs with a local directory, and only nodes of that directory find it.
+- `Online`, `RelayUnreachable`: if the node reached its relays. `Online` with no relay means online without a relay. It never means local mode.
+- `OpenDirectory::check(dir)` is not an event. It tells if the group or other users can write a directory of secrets, and gives the path and the mode. The CLI prints the warning.
 - `Connected`, `Disconnected`: a connection with a peer opened or closed.
 - `PeerIdentified`: the hello was good and this node admits the peer.
 - `HelloFailed`: the hello failed and the connection closed.

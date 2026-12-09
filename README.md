@@ -42,6 +42,10 @@ net dial <KEY> [--count N]
 
 `--count` is the number of pings. The default is 30.
 
+If the other node is offline or the key is wrong, the command prints one line that says so.
+
+Each command warns if the group or other users of the machine can write the directory of the node key or the root directory. The warning gives the command that fixes it, `chmod go-w <DIR>`. The command still runs. Only Unix has this check.
+
 Create the identity of a person: a root key, a recovery phrase and the id of the person.
 
 ```

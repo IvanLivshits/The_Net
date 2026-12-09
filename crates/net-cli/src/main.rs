@@ -28,8 +28,8 @@ use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
     CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Invite,
-    NetEvent, Node, NodeId, PairFailure, Passphrase, PersonId, RecoveryKit, RecoveryPhrase,
-    RelayAddr, RootMode, RootSlot, RootStore, RotationReport, ShareRequests,
+    NetEvent, Node, NodeId, OpenDirectory, PairFailure, Passphrase, PersonId, RecoveryKit,
+    RecoveryPhrase, RelayAddr, RootMode, RootSlot, RootStore, RotationReport, ShareRequests,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
@@ -48,10 +48,11 @@ use crate::{
     input::read_backups,
     output::{
         NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, backup_notice,
-        current_route_text, dial_event_line, dial_hint, dial_refusal, ends_the_node, event_line,
+        current_route_text, dial_event_line, dial_refusal, ends_the_node, event_line,
         export_warning, file_exists, identity_exists, import_notice, import_prompt, input_refusal,
-        install_notice, issue_notice, not_replaced, passphrase_refusal, peer_line, person_line,
-        ping_line, revoked_line, root_refusal, save_refusal, show_text, status_text,
+        install_notice, issue_notice, not_replaced, open_directory_warning, passphrase_refusal,
+        peer_line, person_line, ping_line, revoked_line, root_refusal, save_refusal, show_text,
+        status_text,
     },
     pair::{
         Console, NEW_FALLBACK, Own, ROOT_FALLBACK, confirmed, deadline, host, host_name, issuer,
@@ -98,6 +99,11 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    let dirs = secret_dirs(cli.key_file.clone(), cli.root_dir.clone());
+    let open = tokio::task::spawn_blocking(move || open_directories(&dirs)).await?;
+    for found in &open {
+        eprintln!("{}", open_directory_warning(found));
+    }
 
     match cli.cmd {
         Cmd::Id => {
@@ -299,6 +305,26 @@ fn node_args(
         relay,
         port,
     }
+}
+
+fn secret_dirs(key: Option<PathBuf>, root_dir: Option<PathBuf>) -> Vec<PathBuf> {
+    let key = key_file(key);
+    let key_dir = match key.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let root = root_dir.unwrap_or_else(default_root_dir);
+    if root == key_dir {
+        vec![key_dir]
+    } else {
+        vec![key_dir, root]
+    }
+}
+
+fn open_directories(dirs: &[PathBuf]) -> Vec<OpenDirectory> {
+    dirs.iter()
+        .filter_map(|dir| OpenDirectory::check(dir))
+        .collect()
 }
 
 fn key_file(key_file: Option<PathBuf>) -> PathBuf {
@@ -1649,9 +1675,6 @@ async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
             printing.abort();
             if let Some(refusal) = dial_refusal(&error, key, node.proof().is_some()) {
                 bail!(refusal);
-            }
-            if let Some(hint) = dial_hint(&error) {
-                eprintln!("{hint}");
             }
             return Err(error.into());
         }

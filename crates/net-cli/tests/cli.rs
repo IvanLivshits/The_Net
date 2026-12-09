@@ -12,6 +12,11 @@ impl TempDir {
         let dir = std::env::temp_dir().join(format!("net-cli-{}-{name}", std::process::id()));
         let _ = remove_dir_all(&dir);
         create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         Self(dir)
     }
 
@@ -179,6 +184,56 @@ fn id_is_stable_for_the_same_key_file() {
     let key_file = dir.file("node.key");
 
     assert_eq!(node_id(&key_file), node_id(&key_file));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_that_others_can_write_gets_a_warning_and_the_command_still_works() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("open-dirs");
+    let (keys, root_dir) = (dir.file("keys"), dir.file("root"));
+    for made in [&keys, &root_dir] {
+        create_dir_all(made).unwrap();
+    }
+    let set = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let id = || {
+        net_env(&keys.join("node.key"), &root_dir)
+            .arg("id")
+            .output()
+            .unwrap()
+    };
+    let warning = |path: &Path| {
+        format!(
+            "warning: {dir} can be written by other users of this machine (mode 775). \
+             Someone who writes it can replace your keys. Fix it: chmod go-w {dir}\n",
+            dir = path.display()
+        )
+    };
+    set(&keys, 0o700);
+    set(&root_dir, 0o700);
+    let first = id();
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(!stderr(&first).contains("warning"), "{}", stderr(&first));
+
+    set(&keys, 0o775);
+    let open_keys = id();
+    assert!(open_keys.status.success());
+    assert_eq!(stdout(&open_keys), stdout(&first));
+    assert_eq!(stderr(&open_keys), warning(&keys));
+
+    set(&root_dir, 0o775);
+    let both = id();
+    assert!(both.status.success());
+    assert_eq!(
+        stderr(&both),
+        format!("{}{}", warning(&keys), warning(&root_dir))
+    );
+
+    set(&keys, 0o700);
+    set(&root_dir, 0o700);
+    assert_eq!(stderr(&id()), "");
 }
 
 #[test]
