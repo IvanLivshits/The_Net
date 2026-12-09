@@ -12,16 +12,6 @@ use crate::{
 
 const NOT_A_BACKUP: &str = "a line is not a backup string. Nothing was changed.";
 
-pub fn init_notice(dir: &Path) -> String {
-    format!(
-        "Root keys stored in {}\n\
-         The next key (next.key) is your recovery key.\n\
-         Anyone who has this directory controls your identity.\n\
-         Keep a copy of the next key off this device.",
-        dir.display()
-    )
-}
-
 pub fn root_refusal(error: &Error) -> Option<String> {
     match error {
         Error::RecordExists { path } => Some(identity_exists(path.parent().unwrap_or(path))),
@@ -540,10 +530,10 @@ mod tests {
     use super::{
         NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, current_route_text,
         dial_event_line, dial_hint, dial_refusal, ends_the_node, event_line, export_warning,
-        file_exists, identity_exists, import_notice, import_prompt, init_notice, input_refusal,
-        install_notice, issue_notice, list_without_proof, ms, not_replaced, passphrase_refusal,
-        peer_line, person_line, ping_line, proof_refusal, proof_text, revocation_refusal,
-        revoked_line, root_refusal, route_text, save_refusal, show_text,
+        file_exists, identity_exists, import_notice, import_prompt, input_refusal, install_notice,
+        issue_notice, list_without_proof, ms, not_replaced, passphrase_refusal, peer_line,
+        person_line, ping_line, proof_refusal, proof_text, revocation_refusal, revoked_line,
+        root_refusal, route_text, save_refusal, show_text,
     };
 
     #[test]
@@ -1110,21 +1100,6 @@ mod tests {
             None
         );
         assert_eq!(save_refusal(&Error::EchoMismatch), None);
-    }
-
-    #[test]
-    fn the_init_notice_names_the_directory_and_the_recovery_key() {
-        let text = init_notice(&PathBuf::from("/home/u/.thenet/root"));
-
-        assert_eq!(
-            text.lines().collect::<Vec<_>>(),
-            [
-                "Root keys stored in /home/u/.thenet/root",
-                "The next key (next.key) is your recovery key.",
-                "Anyone who has this directory controls your identity.",
-                "Keep a copy of the next key off this device.",
-            ]
-        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::{
 };
 
 const VERSION: u8 = 0x01;
+const TEST_VERSION: u8 = 0xF1;
 const ANSWER: u8 = 0x02;
 const CONTEXT: &str = "thenet/share-request/v1";
 const NONCE: usize = 32;
@@ -121,6 +122,14 @@ impl QuorumState {
         bytes
     }
 
+    pub(crate) fn encode_for(&self, test: bool) -> Vec<u8> {
+        let mut bytes = self.encode();
+        if test {
+            bytes[0] = TEST_VERSION;
+        }
+        bytes
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
         let refused = |reason| Error::InvalidQuorumFile(reason);
         let short = || refused(CUT_SHORT);
@@ -150,8 +159,8 @@ impl QuorumState {
         })
     }
 
-    pub(crate) fn load(path: &Path) -> Result<Option<Self>> {
-        let bytes = match read_limited(path, MAX_STATE) {
+    pub(crate) fn load(path: &Path) -> Result<Option<(Self, bool)>> {
+        let mut bytes = match read_limited(path, MAX_STATE) {
             Ok(bytes) => bytes,
             Err(source) => {
                 return match source.kind() {
@@ -164,7 +173,11 @@ impl QuorumState {
                 };
             }
         };
-        Self::decode(&bytes).map(Some)
+        let test = bytes.first() == Some(&TEST_VERSION);
+        if test {
+            bytes[0] = VERSION;
+        }
+        Ok(Some((Self::decode(&bytes)?, test)))
     }
 }
 
@@ -516,7 +529,12 @@ mod tests {
         let path = dir.file("quorum.state");
         assert!(QuorumState::load(&path).unwrap().is_none());
         std::fs::write(&path, state.encode()).unwrap();
-        assert_eq!(QuorumState::load(&path).unwrap(), Some(state));
+        assert_eq!(
+            QuorumState::load(&path).unwrap(),
+            Some((state.clone(), false))
+        );
+        std::fs::write(&path, state.encode_for(true)).unwrap();
+        assert_eq!(QuorumState::load(&path).unwrap(), Some((state, true)));
     }
 
     #[test]

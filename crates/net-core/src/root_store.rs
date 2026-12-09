@@ -33,10 +33,13 @@ const DEVICES: &str = "devices.list";
 const BUNDLE: &str = "rotation.bundle";
 const QUORUM: &str = "quorum.state";
 const PENDING: &str = "pending-shares";
+const PHRASE: &str = "phrase.state";
 
+mod phrase;
 mod quorum;
 mod rotate;
 
+pub use phrase::RootMode;
 pub use rotate::RotationReport;
 
 /// The directory that holds the identity of a person: the current root key, the next root key
@@ -59,6 +62,18 @@ impl RootStore {
             recipe: recovery::V1,
             #[cfg(test)]
             stop_after: None,
+        }
+    }
+
+    /// A store that derives the next root key with small parameters. Only a debug build has
+    /// it, for the tests of the command line. An identity that it makes in phrase mode or
+    /// in quorum mode is marked, and [`RootStore::new`] refuses it.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn with_small_recovery(dir: &Path) -> Self {
+        Self {
+            recipe: recovery::SMALL,
+            ..Self::new(dir)
         }
     }
 
@@ -85,6 +100,16 @@ impl RootStore {
         let current = RootKey::generate()?;
         let next = RootKey::generate()?;
         self.create(&current, &next, passphrase)
+    }
+
+    fn vacant(&self) -> Result<()> {
+        match self.stage()? {
+            Stage::Empty => Ok(()),
+            Stage::Unfinished(present) => Err(self.incomplete(present)),
+            Stage::Complete => Err(Error::RecordExists {
+                path: self.dir.join(RECORD),
+            }),
+        }
     }
 
     /// Restores a person from the backup strings of the current key and the next key. Returns
@@ -168,6 +193,7 @@ impl RootStore {
             current,
             next_on_device,
             encrypted,
+            mode: self.read_mode(&log)?,
         })
     }
 
@@ -484,19 +510,19 @@ impl RootStore {
         next: &RootKey,
         passphrase: &Passphrase,
     ) -> Result<PersonId> {
-        match self.stage()? {
-            Stage::Empty => {}
-            Stage::Unfinished(present) => return Err(self.incomplete(present)),
-            Stage::Complete => {
-                return Err(Error::RecordExists {
-                    path: self.dir.join(RECORD),
-                });
-            }
-        }
-
-        let record = InceptionRecord::new(&current.public(), &next.public());
-
+        self.vacant()?;
         self.save_next(next, passphrase)?;
+        self.finish(current, &next.public(), passphrase)
+    }
+
+    fn finish(
+        &self,
+        current: &RootKey,
+        next: &RootPublicKey,
+        passphrase: &Passphrase,
+    ) -> Result<PersonId> {
+        let record = InceptionRecord::new(&current.public(), next);
+
         self.save_current(current, passphrase)?;
         let log = KeyLog::from(record);
         self.save(KEY_LOG, &log.to_canonical_bytes(), |present| {
@@ -533,7 +559,7 @@ impl RootStore {
         if exists(&self.dir.join(RECORD))? {
             return Ok(Stage::Complete);
         }
-        for name in [CURRENT, NEXT, KEY_LOG] {
+        for name in [CURRENT, NEXT, KEY_LOG, PHRASE] {
             let present = self.dir.join(name);
             if exists(&present)? {
                 return Ok(Stage::Unfinished(present));
@@ -634,6 +660,7 @@ pub struct RootStatus {
     current: RootPublicKey,
     next_on_device: bool,
     encrypted: bool,
+    mode: RootMode,
 }
 
 impl RootStatus {

@@ -207,7 +207,9 @@ pub enum DeviceCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum RootCmd {
-    #[command(about = "Create a new identity: two root keys and the id of the person")]
+    #[command(
+        about = "Create a new identity: a root key, a recovery phrase and the id of the person"
+    )]
     Init,
     #[command(about = "Show the stored identity and check that its keys belong to it")]
     Show,
@@ -267,6 +269,29 @@ pub enum RootCmd {
     Quorum {
         #[command(subcommand)]
         cmd: QuorumCmd,
+    },
+    #[command(about = "Derive the next root key from a recovery phrase and store it nowhere")]
+    Phrase {
+        #[command(subcommand)]
+        cmd: PhraseCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PhraseCmd {
+    #[command(
+        about = "Move an identity with a stored next key to phrase mode with one rotation",
+        long_about = "Move an identity with a stored next key to phrase mode with one rotation.\n\n\
+                      The rotation reveals the stored next key. The key after it is derived \
+                      from a new recovery phrase. The phrase is shown one time. The next key \
+                      is stored on this machine no more."
+    )]
+    Start {
+        #[arg(
+            long,
+            help = "Do not ask for the confirmation. The new phrase is still typed again"
+        )]
+        yes: bool,
     },
 }
 
@@ -346,8 +371,8 @@ mod tests {
     use net_core::{DeviceActions, DeviceRole, RootSlot};
 
     use super::{
-        Cli, Cmd, DeviceCmd, PairCmd, QuorumCmd, RootCmd, default_key_file, default_root_dir,
-        device_role, export_slot, home, home_from,
+        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, default_key_file,
+        default_root_dir, device_role, export_slot, home, home_from,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -826,6 +851,24 @@ mod tests {
         ));
         assert!(Cli::try_parse_from(["net", "root", "quorum", "renew", "--yes"]).is_err());
         assert!(Cli::try_parse_from(["net", "root", "quorum"]).is_err());
+    }
+
+    #[test]
+    fn root_phrase_start_takes_only_yes() {
+        for (args, expected) in [(&[][..], false), (&["--yes"][..], true)] {
+            let all = [&["net", "root", "phrase", "start"], args].concat();
+            match Cli::try_parse_from(all).unwrap().cmd {
+                Cmd::Root {
+                    cmd:
+                        RootCmd::Phrase {
+                            cmd: PhraseCmd::Start { yes },
+                        },
+                } => assert_eq!(yes, expected),
+                _ => panic!("expected root phrase start"),
+            }
+        }
+        assert!(Cli::try_parse_from(["net", "root", "phrase"]).is_err());
+        assert!(Cli::try_parse_from(["net", "root", "phrase", "start", "now"]).is_err());
     }
 
     #[test]

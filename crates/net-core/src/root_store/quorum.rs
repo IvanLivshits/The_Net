@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use super::{PENDING, QUORUM, RootStore, rotate::Plan, rotate::enough, rotate::members};
+use super::{
+    PENDING, QUORUM, RootStore, phrase::NOT_TEST, rotate::Plan, rotate::enough, rotate::members,
+};
 use crate::{
     backup::RootSlot,
     error::{Error, Result},
@@ -28,7 +30,13 @@ impl RootStore {
     }
 
     pub(super) fn read_quorum(&self) -> Result<Option<QuorumState>> {
-        QuorumState::load(&self.dir.join(QUORUM))
+        let Some((state, test)) = QuorumState::load(&self.dir.join(QUORUM))? else {
+            return Ok(None);
+        };
+        if !self.same_recipe(test)? {
+            return Err(Error::InvalidQuorumFile(NOT_TEST));
+        }
+        Ok(Some(state))
     }
 
     fn quorum_state(&self) -> Result<QuorumState> {
@@ -58,7 +66,9 @@ impl RootStore {
 
     /// Moves the identity to quorum mode with one rotation of the root key.
     ///
-    /// The rotation reveals the stored next key, as [`RootStore::rotate`] does. The key
+    /// The rotation reveals the stored next key, as [`RootStore::rotate`] does. For an
+    /// identity in phrase mode, `phrase` must be the phrase of the identity: it gives the
+    /// key that the rotation reveals, and the identity keeps it in quorum mode. The key
     /// after it comes from a new random seed. The seed is split into shares: `phrase` gives
     /// one, and each device of the registry that is not revoked and is not `own` gets one.
     /// `threshold` shares restore the seed. At least two such devices are needed. The
@@ -141,7 +151,8 @@ impl RootStore {
         )?;
         drop(collected);
 
-        self.commit(&[(QUORUM, new.encode())], (shares, &new, &log, &root))?;
+        let encoded = new.encode_for(self.recipe.test());
+        self.commit(&[(QUORUM, encoded)], (shares, &new, &log, &root))?;
         Ok(new)
     }
 }
@@ -152,7 +163,7 @@ mod tests {
 
     use ed25519_dalek::SigningKey;
 
-    use super::super::{PENDING, RootStore};
+    use super::super::{PENDING, RootMode, RootStore, phrase::NOT_TEST};
     use crate::{
         device_cert::DeviceRole,
         error::Error,
@@ -428,6 +439,11 @@ mod tests {
             store.quorum_rotate(node(OWN), TIME + 1, &pass(), phrase, collected)
         };
         assert!(matches!(rotate(&wrong), Err(Error::RecoveryMismatch)));
+        let other = Passphrase::new("another horse battery".to_string());
+        assert!(matches!(
+            store.quorum_rotate(node(OWN), TIME, &other, &phrase(), collected(&store, &[3])),
+            Err(Error::WrongPassphrase)
+        ));
         assert_eq!(contents(&store), before);
 
         let report = rotate(&phrase()).unwrap();
@@ -517,6 +533,123 @@ mod tests {
             assert!(after < 40);
         }
         assert!(after > 8);
+    }
+
+    fn in_phrase_mode(dir: &TempDir) -> RootStore {
+        let store = RootStore::cheap(&dir.file("root"));
+        store.init_with_phrase(&pass(), &phrase()).unwrap();
+        for seed in [OWN, 3, 4] {
+            issue(&store, seed);
+        }
+        store
+    }
+
+    #[test]
+    fn a_start_from_phrase_mode_reveals_the_key_of_the_phrase_and_keeps_the_phrase() {
+        let dir = TempDir::new("quorum-from-phrase");
+        let store = in_phrase_mode(&dir);
+        let old = store.key_log().unwrap();
+        let committed = store.recipe.next_key(&phrase(), old.current(), 1).unwrap();
+
+        let before = contents(&store);
+        let wrong = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+        assert!(matches!(
+            store.quorum_start(node(OWN), TIME, &pass(), &wrong, 2),
+            Err(Error::RecoveryMismatch)
+        ));
+        assert_eq!(contents(&store), before);
+
+        let report = start(&store, 2).unwrap();
+
+        assert_eq!((report.root_seq(), report.reissued()), (1, 3));
+        assert_eq!(store.mode().unwrap(), RootMode::Quorum);
+        assert!(!store.dir.join("phrase.state").exists());
+        assert!(!store.dir.join("next.key").exists());
+        let log = store.key_log().unwrap();
+        assert_eq!(*log.current(), committed.public());
+        assert_eq!(pending(&store), sorted(&[3, 4]));
+        let share = held(&store, 3);
+        no_plain_share(&store, &[&share]);
+        let next = store
+            .recipe
+            .recover(Some(&phrase()), std::slice::from_ref(&share), &log)
+            .unwrap();
+        assert!(log.commits_to(&next.public()));
+        assert!(matches!(
+            store.phrase_rotate(node(OWN), TIME, &pass(), &phrase()),
+            Err(Error::NotPhraseMode { .. })
+        ));
+        assert!(matches!(
+            store.phrase_start(node(OWN), TIME, &pass(), &phrase()),
+            Err(Error::AlreadyQuorumMode { .. })
+        ));
+
+        let rotated = store
+            .quorum_rotate(node(OWN), TIME, &pass(), &phrase(), collected(&store, &[3]))
+            .unwrap();
+        assert_eq!(rotated.root_seq(), 2);
+    }
+
+    #[test]
+    fn a_crash_at_any_step_of_a_start_from_phrase_mode_leaves_one_mode() {
+        let mut after = 1;
+        loop {
+            let dir = TempDir::new(&format!("quorum-from-phrase-crash-{after}"));
+            let store = in_phrase_mode(&dir);
+            let stopping = RootStore {
+                stop_after: Some(after),
+                ..store.clone()
+            };
+            let done = start(&stopping, 2).is_ok();
+
+            let seq = store.key_log().unwrap().root_seq();
+            match store.mode().unwrap() {
+                RootMode::Phrase => {
+                    assert_eq!(seq, 0, "step {after}");
+                    assert!(store.quorum().unwrap().is_none(), "step {after}");
+                    start(&store, 2).unwrap();
+                }
+                mode => {
+                    assert_eq!((mode, seq), (RootMode::Quorum, 1), "step {after}");
+                    assert!(!store.dir.join("phrase.state").exists(), "step {after}");
+                }
+            }
+            assert_eq!(pending(&store), sorted(&[3, 4]), "step {after}");
+            if done {
+                break;
+            }
+            after += 1;
+            assert!(after < 40);
+        }
+        assert!(after > 8);
+    }
+
+    #[test]
+    fn a_quorum_of_a_test_build_is_refused_by_a_store_of_the_real_derivation() {
+        let dir = TempDir::new("quorum-test-mark");
+        let store = store_with(&dir, &[3, 4]);
+        let real = RootStore::new(&store.dir);
+        assert_eq!(real.mode().unwrap(), RootMode::Stored);
+        start(&store, 2).unwrap();
+        assert_eq!(
+            std::fs::read(store.dir.join("quorum.state")).unwrap()[0],
+            0xF1
+        );
+
+        assert!(matches!(real.status(), Err(Error::TestIdentity { .. })));
+        assert!(matches!(real.quorum(), Err(Error::TestIdentity { .. })));
+        assert!(matches!(
+            real.share_call(node(OWN), Some(&pass())),
+            Err(Error::TestIdentity { .. })
+        ));
+
+        let state = store.quorum().unwrap().unwrap();
+        std::fs::write(store.dir.join("quorum.state"), state.encode()).unwrap();
+        assert_eq!(real.quorum().unwrap(), Some(state));
+        assert!(matches!(
+            store.quorum(),
+            Err(Error::InvalidQuorumFile(NOT_TEST))
+        ));
     }
 
     #[test]
