@@ -267,7 +267,17 @@ net root quorum renew
 
 The command asks for the phrase and for the approval on a device, as a rotation does. The next root key does not change. After you revoke a device, run `net root rotate`: the share of the revoked device is then useless.
 
-`NET_RECOVERY_PHRASE` gives the phrase to a script. A lost phrase cannot be replaced yet: this is planned.
+`NET_RECOVERY_PHRASE` gives the phrase to a script.
+
+If you lost the phrase, rotate without it:
+
+```
+net root rotate --lost-phrase
+```
+
+The command works only in quorum mode. It asks as many devices as the threshold for their shares: run `net listen` on each and answer `y` there, as for a rotation. It needs no phrase. It rotates the root key, makes a new phrase, shows it one time and asks you to type it again. The old phrase restores nothing after it. The command needs as many devices as the threshold that are not revoked and took their share: `net root status` shows them. In phrase mode a lost phrase cannot be replaced.
+
+So as many devices as the threshold, each with your approval, control the identity without the phrase. Approve a request only if you started it and the 6 digits match.
 
 If you lose the machine that holds the root keys, recover the identity on a new machine. You need your recovery phrase and one of your devices. On the device:
 

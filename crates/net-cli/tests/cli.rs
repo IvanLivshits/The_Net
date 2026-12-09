@@ -3189,6 +3189,128 @@ fn root_quorum_start_from_phrase_mode_needs_the_phrase_of_the_identity() {
     );
 }
 
+fn lost_phrase(key_file: &Path, root_dir: &Path) -> Output {
+    net_env(key_file, root_dir)
+        .args(["root", "rotate", "--lost-phrase", "--yes"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn rotate_with_a_lost_phrase_is_refused_outside_quorum_mode_and_changes_nothing() {
+    let dir = TempDir::new("lost-phrase-modes");
+    person(&dir);
+    let before = files(&dir.file("root"));
+
+    let in_phrase = lost_phrase(&dir.file("node.key"), &dir.file("root"));
+
+    assert_eq!(in_phrase.status.code(), Some(1));
+    assert!(stdout(&in_phrase).is_empty());
+    assert_eq!(
+        stderr(&in_phrase),
+        "Error: a lost recovery phrase cannot be replaced in phrase mode: \
+         only the phrase gives the next root key. Nothing was changed.\n\
+         The identity works as before, but it cannot rotate, so a stolen root key cannot be answered. \
+         If you find the phrase, run `net root rotate`, or `net root quorum start` to add your devices.\n"
+    );
+    assert_eq!(files(&dir.file("root")), before);
+
+    let other = TempDir::new("lost-phrase-stored");
+    stored(&other);
+    let before = files(&other.file("root"));
+    let with_key = lost_phrase(&other.file("node.key"), &other.file("root"));
+    assert_eq!(with_key.status.code(), Some(1));
+    assert!(
+        stderr(&with_key).contains("works only in quorum mode. Nothing was changed."),
+        "{}",
+        stderr(&with_key)
+    );
+    assert_eq!(files(&other.file("root")), before);
+
+    let empty = TempDir::new("lost-phrase-empty");
+    let none = lost_phrase(&empty.file("node.key"), &empty.file("root"));
+    assert_eq!(none.status.code(), Some(1));
+    assert!(stderr(&none).contains("net root init"), "{}", stderr(&none));
+}
+
+#[test]
+fn rotate_with_a_lost_phrase_stops_before_the_network_without_enough_delivered_shares() {
+    let paired = paired("lost-phrase-quorum");
+    let dir = &paired.machine.dir;
+    paired.machine.issue("tablet", &[]);
+    test_store(&dir.file("root"))
+        .quorum_start(
+            paired.machine.own.parse().unwrap(),
+            now(),
+            &net_core::Passphrase::new(PASSPHRASE.to_string()),
+            &net_core::RecoveryPhrase::parse(PHRASE).unwrap(),
+            2,
+        )
+        .unwrap();
+    let snapshot = || {
+        let root = dir.file("root");
+        (
+            plain_files(&root),
+            plain_files(&root.join("pending-shares")),
+        )
+    };
+    let before = snapshot();
+    assert_eq!(before.1.len(), 2);
+    let key_file = dir.file("node.key");
+
+    let few = lost_phrase(&key_file, &dir.file("root"));
+
+    assert_eq!(few.status.code(), Some(1));
+    assert!(stdout(&few).is_empty());
+    assert!(
+        stderr(&few).ends_with(
+            "Error: 0 of your devices hold a share and are not revoked, \
+             and a rotation without the phrase needs 2. Nothing was changed, and no device was asked.\n\
+             `net root status` shows which devices did not take their share yet.\n"
+        ),
+        "{}",
+        stderr(&few)
+    );
+
+    let wrong = net_env(&key_file, &dir.file("root"))
+        .env("NET_ROOT_PASSPHRASE", "not the passphrase")
+        .args(["root", "rotate", "--lost-phrase", "--yes"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(stdout(&wrong).is_empty());
+    assert!(stderr(&wrong).contains("passphrase"), "{}", stderr(&wrong));
+
+    let unasked = net_env(&key_file, &dir.file("root"))
+        .args(["root", "rotate", "--lost-phrase"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(unasked.status.code(), Some(1));
+    assert_eq!(snapshot(), before);
+    assert_no_phrase(&dir.0, &[&few, &wrong, &unasked]);
+}
+
+#[test]
+fn help_describes_the_rotation_with_a_lost_phrase() {
+    let help = net(Path::new("unused"))
+        .args(["root", "rotate", "--help"])
+        .output()
+        .unwrap();
+
+    let text = stdout(&help);
+    for part in [
+        "--lost-phrase",
+        "As many devices as the threshold approve the request",
+        "The old phrase restores nothing after it.",
+        "In phrase mode a lost phrase cannot be replaced.",
+    ] {
+        assert!(text.contains(part), "missing `{part}` in:\n{text}");
+    }
+}
+
 #[test]
 fn root_rotate_without_an_identity_points_to_root_init() {
     let dir = TempDir::new("rotate-no-root");

@@ -46,6 +46,10 @@ struct World {
 
 impl World {
     fn new(name: &str, devices: usize) -> Self {
+        Self::with_threshold(name, devices, 2)
+    }
+
+    fn with_threshold(name: &str, devices: usize, threshold: u8) -> Self {
         let dir = TempDir::new(name);
         let store = RootStore::cheap(&dir.file("root"));
         store.init(&pass()).unwrap();
@@ -67,9 +71,41 @@ impl World {
         }
         world
             .store
-            .quorum_start(machine, TIME, &pass(), &phrase(), 2)
+            .quorum_start(machine, TIME, &pass(), &phrase(), threshold)
             .unwrap();
         world
+    }
+
+    fn lost_call(&self) -> ShareCall {
+        self.store
+            .share_call_without_phrase(self.machine, Some(&pass()))
+            .unwrap()
+    }
+
+    fn root_files(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut waiting = vec![self.dir.file("root")];
+        while let Some(dir) = waiting.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    waiting.push(path);
+                } else if !path.ends_with("rotation.lock") {
+                    let bytes = std::fs::read(&path).unwrap();
+                    found.push((path, bytes));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    fn new_share(&self, place: usize) -> Share {
+        crate::share::load_pending(&self.store.pending_shares(), self.devices[place])
+            .unwrap()
+            .unwrap()
+            .open(&node_key(&self.key_file(place)))
+            .unwrap()
     }
 
     fn issue(&self, node: NodeId, name: &str) {
@@ -533,6 +569,143 @@ async fn one_request_waits_at_a_time_and_a_refusal_closes_the_door_for_a_while()
     assert!(given.is_ok());
 
     holding.abort();
+    close(devices).await;
+    machine.close().await;
+}
+
+const NEW_PHRASE: &str = "abacus drop-down zoom yo-yo felt-tip t-shirt zoom";
+
+fn new_phrase() -> crate::phrase::RecoveryPhrase {
+    crate::phrase::RecoveryPhrase::parse(NEW_PHRASE).unwrap()
+}
+
+async fn rotates_without_the_phrase(name: &str, threshold: u8) {
+    let count = usize::from(threshold);
+    let world = World::with_threshold(name, count, threshold);
+    let places: Vec<usize> = (0..count).collect();
+    let (machine, devices) = online(&world, &places).await;
+    let approving: Vec<_> = devices
+        .iter()
+        .map(|device| answering(device.share_requests(), approve))
+        .collect();
+    assert_eq!(world.call().need(), count - 1);
+
+    let call = world.lost_call();
+    assert_eq!(call.need(), count);
+    let collected = machine.collect_shares(&call, LIMIT).await.unwrap();
+    assert_eq!(collected.from().len(), count);
+    let old_log = world.log();
+    let report = world
+        .store
+        .quorum_rotate_lost_phrase(machine.id(), TIME + 1, &pass(), &new_phrase(), collected)
+        .unwrap();
+
+    assert_eq!(report.root_seq(), 2);
+    let (log, state) = (world.log(), world.state());
+    assert!(old_log.commits_to(log.current()));
+    assert_eq!(
+        (state.root_seq(), state.set(), state.threshold()),
+        (2, 1, threshold)
+    );
+    let shares: Vec<Share> = places.iter().map(|place| world.new_share(*place)).collect();
+    let with = |phrase| recover(Some(&phrase), &shares[..count - 1], &log);
+    assert!(log.commits_to(&with(new_phrase()).unwrap().public()));
+    assert!(with(phrase()).is_err());
+    world.no_plain_share(&shares.iter().collect::<Vec<_>>());
+
+    for task in approving {
+        task.abort();
+    }
+    close(devices).await;
+    machine.close().await;
+}
+
+#[tokio::test]
+async fn two_approving_devices_rotate_at_the_threshold_2_without_the_phrase() {
+    rotates_without_the_phrase("lost-phrase-2", 2).await;
+}
+
+#[tokio::test]
+async fn three_approving_devices_rotate_at_the_threshold_3_without_the_phrase() {
+    rotates_without_the_phrase("lost-phrase-3", 3).await;
+}
+
+#[tokio::test]
+async fn one_missing_approval_gives_nothing_and_writes_nothing() {
+    let world = World::new("lost-phrase-refused", 2);
+    let (machine, devices) = online(&world, &[0, 1]).await;
+    let before = world.root_files();
+    let approving = answering(devices[0].share_requests(), approve);
+    let rejecting = answering(devices[1].share_requests(), |request| request.reject());
+
+    let outcome = machine.collect_shares(&world.lost_call(), LIMIT).await;
+
+    assert!(matches!(
+        outcome,
+        Err(Error::TooFewShares { have: 1, need: 2 })
+    ));
+    assert_eq!(world.root_files(), before);
+    rejecting.abort();
+
+    tokio::time::sleep(COOLDOWN).await;
+    let one = machine.collect_shares(&world.call(), LIMIT).await.unwrap();
+    assert_eq!(one.from().len(), 1);
+    let refused =
+        world
+            .store
+            .quorum_rotate_lost_phrase(machine.id(), TIME + 1, &pass(), &new_phrase(), one);
+    assert!(matches!(
+        refused,
+        Err(Error::TooFewShares { have: 1, need: 2 })
+    ));
+    assert_eq!(world.root_files(), before);
+    assert_eq!(world.log().root_seq(), 1);
+
+    approving.abort();
+    close(devices).await;
+    machine.close().await;
+}
+
+#[tokio::test]
+async fn a_wrong_passphrase_or_an_undelivered_share_stops_before_any_request() {
+    let world = World::new("lost-phrase-early", 2);
+    let wrong = Passphrase::new("another horse battery".to_string());
+    let call = |passphrase: &Passphrase| {
+        world
+            .store
+            .share_call_without_phrase(world.machine, Some(passphrase))
+    };
+    assert!(matches!(
+        call(&pass()),
+        Err(Error::TooFewShares { have: 0, need: 2 })
+    ));
+
+    let (machine, devices) = online(&world, &[0, 1]).await;
+    let (asked, mut requests) = tokio::sync::mpsc::channel(4);
+    let listening: Vec<_> = devices
+        .iter()
+        .map(|device| {
+            let asked = asked.clone();
+            answering(device.share_requests(), move |request| {
+                asked.try_send(request.code()).unwrap();
+            })
+        })
+        .collect();
+    let before = world.root_files();
+
+    assert!(matches!(call(&wrong), Err(Error::WrongPassphrase)));
+    assert!(matches!(
+        world.store.share_call_without_phrase(world.machine, None),
+        Err(Error::PassphraseRequired)
+    ));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(requests.try_recv().is_err());
+    assert_eq!(world.root_files(), before);
+    assert_eq!(call(&pass()).unwrap().need(), 2);
+
+    for task in listening {
+        task.abort();
+    }
     close(devices).await;
     machine.close().await;
 }

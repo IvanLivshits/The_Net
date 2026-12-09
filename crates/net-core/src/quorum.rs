@@ -398,6 +398,7 @@ pub struct ShareCall {
     pub(crate) request: Request,
     pub(crate) threshold: u8,
     pub(crate) devices: Vec<(NodeId, u8)>,
+    pub(crate) with_phrase: bool,
 }
 
 impl ShareCall {
@@ -406,6 +407,14 @@ impl ShareCall {
             request,
             threshold: state.threshold,
             devices: state.devices.clone(),
+            with_phrase: true,
+        }
+    }
+
+    pub(crate) fn without_phrase(request: Request, state: &QuorumState) -> Self {
+        Self {
+            with_phrase: false,
+            ..Self::new(request, state)
         }
     }
 
@@ -415,9 +424,12 @@ impl ShareCall {
         self.request.code()
     }
 
-    /// How many devices must give their share. The phrase gives one more.
+    /// How many devices must give their share. The phrase gives one more, so this is the
+    /// threshold less one. A call of
+    /// [`RootStore::share_call_without_phrase`](crate::RootStore::share_call_without_phrase)
+    /// uses no phrase, so it needs as many devices as the threshold.
     pub fn need(&self) -> usize {
-        usize::from(self.threshold).saturating_sub(1)
+        usize::from(self.threshold).saturating_sub(usize::from(self.with_phrase))
     }
 
     /// The devices that are asked.
