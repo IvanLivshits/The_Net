@@ -23,7 +23,10 @@ static WORD_LIST: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 /// The phrase is a secret like a root key. It has no `Display`, its `Debug` shows no word,
 /// and its memory is erased when it is dropped. [`canonical`](Self::canonical) is the one
 /// way to read the words.
-pub struct RecoveryPhrase(Zeroizing<[u16; WORDS]>);
+pub struct RecoveryPhrase {
+    words: Zeroizing<[u16; WORDS]>,
+    typed: bool,
+}
 
 impl RecoveryPhrase {
     /// Makes a new phrase. Each word is chosen with randomness from the operating system,
@@ -35,8 +38,11 @@ impl RecoveryPhrase {
     }
 
     fn generate_with(mut random: impl FnMut(&mut [u8; 2]) -> Result<()>) -> Result<Self> {
-        let mut phrase = Self(Zeroizing::new([0; WORDS]));
-        for slot in phrase.0.iter_mut() {
+        let mut phrase = Self {
+            words: Zeroizing::new([0; WORDS]),
+            typed: false,
+        };
+        for slot in phrase.words.iter_mut() {
             *slot = index(&mut random)?;
         }
         Ok(phrase)
@@ -48,10 +54,13 @@ impl RecoveryPhrase {
     /// must hold exactly 7 words of the list. An error names the position of a wrong word
     /// and never holds the text.
     pub fn parse(text: &str) -> Result<Self> {
-        let mut phrase = Self(Zeroizing::new([0; WORDS]));
+        let mut phrase = Self {
+            words: Zeroizing::new([0; WORDS]),
+            typed: false,
+        };
         let mut words = 0;
         for word in text.split_whitespace() {
-            if let Some(slot) = phrase.0.get_mut(words) {
+            if let Some(slot) = phrase.words.get_mut(words) {
                 let position = words + 1;
                 *slot = find(word).ok_or(Error::PhraseWord { position })?;
             }
@@ -63,11 +72,24 @@ impl RecoveryPhrase {
         Ok(phrase)
     }
 
+    /// Marks the phrase as typed by the person now, at a keyboard. A phrase from a
+    /// variable or a file does not show that the person still has it, so it stays
+    /// unmarked. Only a marked phrase sets the time of the last phrase check of a
+    /// [`RootStore`](crate::RootStore).
+    pub fn typed_by_person(mut self) -> Self {
+        self.typed = true;
+        self
+    }
+
+    pub(crate) fn typed(&self) -> bool {
+        self.typed
+    }
+
     /// The canonical form of the phrase: the 7 words in lowercase with one space between
     /// them. The text is a plain secret, and it is erased when it is dropped.
     pub fn canonical(&self) -> Zeroizing<String> {
         let mut text = Zeroizing::new(String::with_capacity(WORDS * (LONGEST_WORD + 1)));
-        for (place, index) in self.0.iter().enumerate() {
+        for (place, index) in self.words.iter().enumerate() {
             if place > 0 {
                 text.push(' ');
             }
@@ -385,7 +407,7 @@ mod tests {
     fn the_words_are_wiped_when_the_phrase_is_dropped() {
         fn wiped_on_drop<T: ZeroizeOnDrop>(_: &T) {}
 
-        wiped_on_drop(&RecoveryPhrase::parse(PHRASE).unwrap().0);
+        wiped_on_drop(&RecoveryPhrase::parse(PHRASE).unwrap().words);
         wiped_on_drop(&RecoveryPhrase::parse(PHRASE).unwrap().canonical());
     }
 }

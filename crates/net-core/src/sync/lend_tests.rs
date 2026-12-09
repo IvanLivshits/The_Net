@@ -379,7 +379,7 @@ async fn the_phrase_and_one_approved_device_make_a_new_set_of_the_same_key() {
 
     let state = world
         .store
-        .quorum_renew(machine.id(), Some(&pass()), &phrase(), collected)
+        .quorum_renew(machine.id(), TIME, Some(&pass()), &phrase(), collected)
         .unwrap();
     assert_eq!((state.set(), state.devices().len()), (2, 3));
     loop {

@@ -225,6 +225,14 @@ pub enum RootCmd {
     #[command(about = "Show the stored identity and check that its keys belong to it")]
     Show,
     #[command(
+        about = "Show how the identity is protected against a loss, with warnings",
+        long_about = "Show how the identity is protected against a loss, with warnings.\n\n\
+                      Prints the mode, what restores the next root key, the shares of the devices, \
+                      the rotations that are left and the date of the last phrase check. \
+                      It asks for no passphrase and no phrase, and it changes nothing."
+    )]
+    Status,
+    #[command(
         about = "Print the backup string of a root key, to keep a copy off this device",
         group(ArgGroup::new("slot").required(true).multiple(false))
     )]
@@ -331,6 +339,15 @@ pub enum PhraseCmd {
         )]
         yes: bool,
     },
+    #[command(
+        about = "Check that you still have the recovery phrase",
+        long_about = "Check that you still have the recovery phrase.\n\n\
+                      Asks for the phrase and prints `matches` or `does not match`. It changes nothing \
+                      but the date of the last check. In phrase mode the check is offline. \
+                      In quorum mode this machine holds nothing to compare the phrase with, so a device \
+                      of yours must approve, as for a rotation: run `net listen` there."
+    )]
+    Check,
 }
 
 #[derive(Subcommand, Debug)]

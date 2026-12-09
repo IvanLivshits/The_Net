@@ -92,7 +92,7 @@ The root key of a person (signatures are not used by the CLI yet):
 - Quorum mode is in the module `recovery`, internal to the core. `create(phrase, current, seq, threshold, xs, set)` makes the next key of a quorum and the shares of the devices. It checks the parameters first, with `check_split`. Then it takes a seed of 32 random bytes from the operating system. The next key comes from that seed with the tags for Ed25519 and ML-DSA-65, as in phrase mode. The share of the phrase is the share that the Argon2id output of the phrase gives for `set`, at the position 255. `split_with` takes it as a given share, so it is not among the shares that `create` returns, and it is stored nowhere.
 - `recover(phrase, shares, log)` gives the next key back. With a phrase it computes the share of the phrase from `log.current()`, `log.root_seq()` plus 1 and the set and the threshold of the first device share, puts it before the device shares and combines them. Without a phrase it combines the device shares alone. It tries each version of the derivation that the code knows.
 - `recover` always derives the key from the seed and compares it with the commitment of the log, with `KeyLog::commits_to`. A key that the log does not commit to is `Error::RecoveryMismatch` and never a key. This catches a wrong phrase, shares with a changed threshold, shares of another set and shares of another rotation. An error names no share and holds no secret.
-- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. The section on phrase mode says how an identity starts and rotates with the phrase alone. The section on recovery says how a new machine restores the identity. Not there yet: the check of the phrase and the status do not know the modes (task 1.4.8), and a rotation without the phrase (task 1.4.11).
+- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. The section on phrase mode says how an identity starts and rotates with the phrase alone. The section on recovery says how a new machine restores the identity. The section on the protection status says how the status and the check of the phrase work. Not there yet: a rotation without the phrase (task 1.4.11).
 - A plain key file of an older version has the format `0x01` and still loads. It stays plain: nothing replaces a stored file.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. The string of a hybrid key has 148 characters, and the string of an Ed25519 key has 83. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
@@ -452,6 +452,47 @@ The CLI:
 - `net root recover <INVITE>...` first checks that the machine has no identity and no proof, and that the invites parse. Then it asks each helper in turn and prints the 6 digits for each. It asks for the phrase, or reads `NET_RECOVERY_PHRASE`.
 - It prints the candidates and asks for the devices to drop, by name or short id, and then for one confirmation. Without a terminal it stops before it contacts a helper, unless `--keep-all` is given.
 - It asks for a new passphrase last, commits, and installs `node.proof`, `node.bundle` and `node.revoked` of the machine. Its stdout stays empty.
+
+## Protection status
+
+[ADR 0008](adr/0008-recovery.md) decides the rules. The module is `root_store::status`. Everything that a person must know is typed data in the core. The CLI only prints it, and a later desktop program uses the same types.
+
+- `RootStore::recovery_status(own, now)` returns a `RecoveryStatus`. It reads no secret and writes nothing. `own` is the node of the machine, which holds no share. `now` is the time in seconds: the core reads no clock.
+- `mode()` is the `RootMode`. `restores()` is a `Restores`: `Phrase`, `Quorum { threshold }` or `StoredNextKey`. `set()` is the number of the set of shares. `rotations_left()` counts down from 16. `phrase_checked_at()` is the time of the last check.
+- `holders()` lists the devices of `quorum.state` as `ShareHolder` values: the `NamedDevice` (key, and the name from the registry), `delivered()` and `revoked()`. A share is delivered when its file is gone from `pending-shares`: the device confirmed it.
+- `warnings()` lists `RecoveryWarning` values, the most severe first. `severity()` gives `Critical`, `Warning` or `Info`.
+
+The warnings and their rules:
+
+| Warning | Severity | Rule |
+|---|---|---|
+| `NotRestorable { have, need }` | Critical | Quorum mode. Fewer delivered shares on devices that are not revoked than the threshold less one |
+| `NoRotationsLeft` | Critical | The key log holds 16 rotations |
+| `ShareNotDelivered { device }` | Warning | The share of a device that is not revoked still waits |
+| `NoShare { device }` | Warning | A device of the registry that is not revoked and not `own` is not in the quorum |
+| `TooFewDevices { have, need }` | Warning | Fewer devices can get a share than a new set needs: 2, or the threshold less one if that is more |
+| `RevokedHoldsShare { device }` | Warning | A revoked device is in the quorum and no share waits for it |
+| `FewRotationsLeft { left }` | Warning | 1 to 3 rotations are left |
+| `NextKeyStored` | Warning | Stored mode and `next.key` is on the machine |
+| `PhraseNeverChecked` | Warning | Phrase mode or quorum mode, and no `phrase.checked` |
+| `PhraseNotChecked { days }` | Info | The last check is 90 days ago or more |
+| `DevicesAloneRestore { threshold }` | Info | As many devices have a delivered share as the threshold |
+
+The check of the phrase:
+
+- `RootStore::check_phrase(phrase, now)` is for phrase mode. It derives the key and compares it with the commitment of the key log. It needs no passphrase and no network. Another mode is `NotPhraseMode`.
+- `RootStore::quorum_check_phrase(phrase, collected, now)` is for quorum mode. `collected` comes from `node.collect_shares`, as for a rotation, and must hold the shares of as many devices as the threshold less one. The phrase and the shares restore the key in memory, and the log confirms it.
+- Both return `true` or `false`. A wrong phrase is `false` and not an error.
+- `RecoveryPhrase::typed_by_person()` marks a phrase that a person typed now. Only a marked phrase sets the date. The CLI marks a phrase from the terminal and never a phrase from `NET_RECOVERY_PHRASE`.
+- `phrase.checked` is 9 bytes: the version `0x01` and the time as a u64 in big-endian. A match of a marked phrase writes it. So do `init_with_phrase`, each rotation with a phrase, `quorum_renew` and `recover`, after they committed. These never fail because of the file: they replace it, and they ignore an error of the write.
+- A damaged `phrase.checked` is `Error::InvalidCheckFile` for the status and for the two checks only.
+
+The CLI:
+
+- `net root status` prints the status on stdout: the mode, what restores the key, each share, the rotations that are left, the date of the last check, and one line for each warning with its severity. The exit code is 0 also with warnings.
+- `net root phrase check` prints `matches` and exits with 0, or prints `does not match` and exits with 1. In quorum mode it asks for the passphrase, shows the 6 digits and waits for the approval on a device.
+- `net root show` prints the source of the next key by the mode: `on this device`, `not on this device`, `from the recovery phrase` or `in shares`.
+- A machine with a root directory and without `node.proof` takes its proof from `root/rotation.bundle` when a command starts a node. This finishes a recovery that a crash stopped after the rename.
 
 ## Quorum operations
 

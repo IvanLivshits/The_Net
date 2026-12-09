@@ -286,6 +286,13 @@ pub enum Error {
     )]
     RecoveryWithoutShare,
 
+    /// The file with the time of the last phrase check holds something else.
+    #[error("{} is not a file of the last phrase check", .path.display())]
+    InvalidCheckFile {
+        /// The file.
+        path: PathBuf,
+    },
+
     /// The file of phrase mode in the root directory holds something else.
     #[error("the file of phrase mode is not valid: {0}")]
     InvalidPhraseFile(&'static str),

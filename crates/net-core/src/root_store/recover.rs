@@ -54,6 +54,7 @@ pub struct RecoveryPlan {
     revoked: Vec<NodeId>,
     version: u64,
     own: NodeId,
+    typed: bool,
 }
 
 impl RecoveryPlan {
@@ -264,6 +265,7 @@ impl RootStore {
             candidates,
             revoked,
             own,
+            typed: phrase.typed(),
         })
     }
 
@@ -385,7 +387,10 @@ impl RootStore {
             Ok(true)
         })();
         match written {
-            Ok(true) => Ok(report),
+            Ok(true) => {
+                self.phrase_was_used(plan.typed, issued_at);
+                Ok(report)
+            }
             Ok(false) => Err(not_written(
                 &temp,
                 io::Error::other("the test stopped here"),

@@ -49,11 +49,15 @@ impl RootStore {
     /// the current key and the number 1. The inception record commits to it, and it is not
     /// stored. The rest is as in [`RootStore::init`].
     ///
+    /// If the phrase is [`typed_by_person`](RecoveryPhrase::typed_by_person), `now` is
+    /// stored as the time of the last phrase check, in seconds since the Unix epoch.
+    ///
     /// The call is slow, as [`RecoveryPhrase::next_key`].
     pub fn init_with_phrase(
         &self,
         passphrase: &Passphrase,
         phrase: &RecoveryPhrase,
+        now: u64,
     ) -> Result<PersonId> {
         passphrase.check_strength()?;
         self.vacant()?;
@@ -63,7 +67,9 @@ impl RootStore {
         self.save(PHRASE, &self.phrase_state(0), |present| {
             self.incomplete(present)
         })?;
-        self.finish(&current, &next.public(), passphrase)
+        let person = self.finish(&current, &next.public(), passphrase)?;
+        self.phrase_was_used(phrase.typed(), now);
+        Ok(person)
     }
 
     /// Moves an identity with a stored next key to phrase mode, with one rotation of the
@@ -210,7 +216,7 @@ mod tests {
 
     fn in_phrase_mode(dir: &TempDir) -> RootStore {
         let store = RootStore::cheap(&dir.file("root"));
-        store.init_with_phrase(&pass(), &phrase()).unwrap();
+        store.init_with_phrase(&pass(), &phrase(), TIME).unwrap();
         issue(&store, OWN);
         issue(&store, 3);
         store
@@ -276,10 +282,10 @@ mod tests {
         let dir = TempDir::new("phrase-init");
         let store = RootStore::cheap(&dir.file("root"));
         let weak = Passphrase::new("short".to_string());
-        assert!(store.init_with_phrase(&weak, &phrase()).is_err());
+        assert!(store.init_with_phrase(&weak, &phrase(), TIME).is_err());
         assert!(!store.dir.exists());
 
-        let person = store.init_with_phrase(&pass(), &phrase()).unwrap();
+        let person = store.init_with_phrase(&pass(), &phrase(), TIME).unwrap();
 
         let status = store.status().unwrap();
         assert_eq!(*status.person_id(), person);
@@ -304,7 +310,7 @@ mod tests {
             Err(Error::AlreadyPhraseMode { .. })
         ));
         assert!(matches!(
-            store.init_with_phrase(&pass(), &phrase()),
+            store.init_with_phrase(&pass(), &phrase(), TIME),
             Err(Error::RecordExists { .. })
         ));
     }

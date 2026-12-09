@@ -62,6 +62,22 @@ net root show
 
 The command needs no passphrase. The `person` line is the id that you give to other people. The `root key` line names the algorithm of the root key and a short fingerprint of the key. It is for a check by eye only. Do not send it in place of the id. The `encrypted` line tells if a passphrase protects the key files.
 
+See how the identity is protected against a loss:
+
+```
+net root status
+```
+
+The command asks for nothing and changes nothing. It prints the mode, what restores the next root key, the share of each device, the rotations that are left of 16 and the date of the last phrase check. Then it prints the warnings, the most important first: `[critical]`, `[warning]` or `[info]`. The status knows only the files of this machine. It cannot see where your phrase and your devices are: keep the phrase away from your devices, and do not keep as many devices as the threshold in one place.
+
+Check that you still have the recovery phrase:
+
+```
+net root phrase check
+```
+
+The command prints `matches` or `does not match`. In phrase mode it works offline. In quorum mode this machine holds nothing to compare the phrase with, so run `net listen` on a device and answer `y` there, as for a rotation. The status reminds you 90 days after the last check. A phrase from `NET_RECOVERY_PHRASE` does not count as a check.
+
 Print the backup string of a root key, to keep a copy off this device.
 
 ```
