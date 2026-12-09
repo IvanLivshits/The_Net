@@ -6,7 +6,7 @@ use std::{
 use zeroize::Zeroizing;
 
 use crate::{
-    backup::RootSlot,
+    backup::{self, Backup, BackupMode, Head, RootSlot},
     bundle::RotationBundle,
     device_cert::{DeviceCert, DeviceName, DeviceRole},
     device_proof::{self, DeviceProof},
@@ -20,7 +20,7 @@ use crate::{
     revocation::{MAX_BYTES, MAX_NODES, RevocationList},
     root::{RootKey, RootPublicKey},
     rotation::KeyLog,
-    sealed::{self, Policy},
+    sealed::{self, Policy, Sealing},
     share,
 };
 
@@ -35,6 +35,8 @@ const QUORUM: &str = "quorum.state";
 const PENDING: &str = "pending-shares";
 const PHRASE: &str = "phrase.state";
 
+#[cfg(test)]
+mod backup_tests;
 mod phrase;
 mod quorum;
 mod recover;
@@ -226,9 +228,168 @@ impl RootStore {
                 dir: self.dir.clone(),
             });
         }
+        let log = self.load_log()?;
+        if status.mode != RootMode::Stored || !log.rotations().is_empty() {
+            return Err(Error::BackupNeedsFile {
+                dir: self.dir.clone(),
+            });
+        }
 
-        let key = self.load_checked(slot, passphrase, &self.load_log()?)?;
+        let key = self.load_checked(slot, passphrase, &log)?;
         Ok(key.to_backup(slot))
+    }
+
+    /// Writes the backup of the stored identity to the new file `path`. It never replaces a
+    /// file.
+    ///
+    /// The backup holds the key log, the mode of the identity, the current root key, and
+    /// the next root key if it is stored here. So it restores an identity that rotated,
+    /// and an identity in phrase mode: there it holds no next key, and the phrase is still
+    /// needed to rotate. An identity in quorum mode is [`Error::NoBackupInQuorumMode`]: its
+    /// backup is the recovery phrase and the devices.
+    ///
+    /// The root keys in the file are encrypted with `backup_passphrase`, which must have at
+    /// least 10 characters. The mode and the key log are public and are not encrypted, but
+    /// the encryption covers them: a file with a changed byte does not open.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. Each key is decrypted with
+    /// `passphrase` and checked against the key log. The call hashes two passphrases and is
+    /// slow.
+    pub fn export_backup(
+        &self,
+        path: &Path,
+        passphrase: Option<&Passphrase>,
+        backup_passphrase: &Passphrase,
+    ) -> Result<()> {
+        backup_passphrase.check_strength()?;
+        let sealing = Sealing::fresh(&self.policy)?;
+        let bytes = self.backup_bytes(passphrase, backup_passphrase, sealing)?;
+        write_new(path, &bytes).map_err(|source| Error::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    pub(crate) fn backup_bytes(
+        &self,
+        passphrase: Option<&Passphrase>,
+        backup_passphrase: &Passphrase,
+        sealing: Sealing,
+    ) -> Result<Vec<u8>> {
+        let status = self.status()?;
+        let mode = match status.mode {
+            RootMode::Stored => BackupMode::Stored,
+            RootMode::Phrase => BackupMode::Phrase {
+                test: self.recipe.test(),
+            },
+            RootMode::Quorum => {
+                return Err(Error::NoBackupInQuorumMode {
+                    dir: self.dir.clone(),
+                });
+            }
+        };
+        let log = self.load_log()?;
+        let current = self.load_checked(RootSlot::Current, passphrase, &log)?;
+        let next = match status.next_on_device() {
+            true => Some(self.load_checked(RootSlot::Next, passphrase, &log)?),
+            false => None,
+        };
+        let backup = Backup {
+            mode,
+            log,
+            current,
+            next,
+        };
+        backup.encode(backup_passphrase, sealing)
+    }
+
+    /// Reads the public part of the backup file `path`: the person, the number of the root
+    /// key and the mode. It needs no passphrase and changes nothing.
+    ///
+    /// The check value of the file and its key log are verified. The keys are not opened,
+    /// so this does not prove that the file opens.
+    pub fn backup_info(&self, path: &Path) -> Result<BackupInfo> {
+        let bytes = read_backup(path)?;
+        let head = Head::read(&bytes, &self.policy)?;
+        Ok(BackupInfo {
+            person_id: head.log.person_id(),
+            root_seq: head.log.root_seq(),
+            mode: match head.mode {
+                BackupMode::Stored => RootMode::Stored,
+                BackupMode::Phrase { .. } => RootMode::Phrase,
+            },
+        })
+    }
+
+    /// Restores a person from the backup file `path`. Returns the id of the person.
+    ///
+    /// The file is checked first: its check value and the key log. Then
+    /// `backup_passphrase` opens the root keys, and each key must belong to the log. A file
+    /// that fails is [`Error::InvalidBackupFile`], and a wrong passphrase of the backup is
+    /// [`Error::WrongBackupPassphrase`]. The identity comes back with its rotations and its
+    /// mode. The registry of devices and the revocation list are not in a backup.
+    ///
+    /// A backup that was made before the last rotation restores an older root key. A
+    /// rotation with it makes a second branch of the key log, which other devices report
+    /// as a conflict. The caller shows [`RootStore::backup_info`] to the person first.
+    ///
+    /// The keys are encrypted with `passphrase`, which must have at least 10 characters.
+    /// With `expect`, the log must belong to that person. The directory must be empty, as
+    /// for [`RootStore::init`]. Nothing is written if anything is refused.
+    pub fn import_backup(
+        &self,
+        path: &Path,
+        backup_passphrase: &Passphrase,
+        expect: Option<&PersonId>,
+        passphrase: &Passphrase,
+    ) -> Result<PersonId> {
+        passphrase.check_strength()?;
+        let bytes = read_backup(path)?;
+        self.restore_backup(&bytes, backup_passphrase, expect, passphrase)
+    }
+
+    pub(crate) fn restore_backup(
+        &self,
+        bytes: &[u8],
+        backup_passphrase: &Passphrase,
+        expect: Option<&PersonId>,
+        passphrase: &Passphrase,
+    ) -> Result<PersonId> {
+        passphrase.check_strength()?;
+        let head = Head::read(bytes, &self.policy)?;
+        let found = head.log.person_id();
+        if let Some(expected) = expect
+            && *expected != found
+        {
+            return Err(Error::PersonMismatch {
+                expected: *expected,
+                found,
+            });
+        }
+        if let BackupMode::Phrase { test } = head.mode
+            && !self.same_recipe(test)?
+        {
+            return Err(Error::InvalidPhraseFile(phrase::NOT_TEST));
+        }
+        self.vacant()?;
+        let backup = head.open(backup_passphrase).map_err(|error| match error {
+            Error::WrongPassphrase => Error::WrongBackupPassphrase,
+            other => other,
+        })?;
+
+        if let BackupMode::Phrase { .. } = backup.mode {
+            let state = self.phrase_state(backup.log.root_seq());
+            self.save(PHRASE, &state, |present| self.incomplete(present))?;
+        }
+        if let Some(next) = &backup.next {
+            self.save_next(next, passphrase)?;
+        }
+        self.save_current(&backup.current, passphrase)?;
+        self.save(KEY_LOG, &backup.log.to_canonical_bytes(), |present| {
+            self.incomplete(present)
+        })?;
+        self.save_record(backup.log.inception())?;
+        Ok(found)
     }
 
     /// Issues a certificate for the device `node` and returns the proof that the device shows.
@@ -657,6 +818,42 @@ impl RootStore {
             Error::WrongPassphrase | Error::PassphraseRequired => source,
             other => invalid(path, Box::new(other)),
         })
+    }
+}
+
+fn read_backup(path: &Path) -> Result<Vec<u8>> {
+    read_limited(path, backup::MAX_FILE).map_err(|source| match source.kind() {
+        io::ErrorKind::InvalidData => Error::InvalidBackupFile(backup::TOO_LARGE),
+        _ => Error::ReadFile {
+            path: path.to_path_buf(),
+            source,
+        },
+    })
+}
+
+/// What a backup file says without its passphrase. [`RootStore::backup_info`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupInfo {
+    person_id: PersonId,
+    root_seq: u32,
+    mode: RootMode,
+}
+
+impl BackupInfo {
+    /// The id of the person of the backup.
+    pub fn person_id(&self) -> &PersonId {
+        &self.person_id
+    }
+
+    /// The number of the root key that was current when the backup was made: the number
+    /// of rotations before it.
+    pub fn root_seq(&self) -> u32 {
+        self.root_seq
+    }
+
+    /// The mode of the identity in the backup. It is never [`RootMode::Quorum`].
+    pub fn mode(&self) -> RootMode {
+        self.mode
     }
 }
 

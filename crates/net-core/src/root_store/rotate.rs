@@ -49,6 +49,7 @@ impl Plan<'_> {
             Self::Stored => false,
             Self::Start { phrase, .. }
             | Self::Quorum { phrase, .. }
+            | Self::LostPhrase { phrase, .. }
             | Self::PhraseStart { phrase }
             | Self::Phrase { phrase } => phrase.typed(),
         }
@@ -62,6 +63,10 @@ pub(super) enum Plan<'a> {
         threshold: u8,
     },
     Quorum {
+        phrase: &'a RecoveryPhrase,
+        collected: CollectedShares,
+    },
+    LostPhrase {
         phrase: &'a RecoveryPhrase,
         collected: CollectedShares,
     },
@@ -274,6 +279,22 @@ impl RootStore {
                 let revealed = self.recipe.recover(Some(phrase), &collected.shares, &old)?;
                 (revealed, After::Quorum(phrase, state.threshold()))
             }
+            Plan::LostPhrase { phrase, collected } => {
+                let state = self.read_quorum()?.ok_or_else(|| Error::NotQuorumMode {
+                    dir: self.dir.clone(),
+                })?;
+                collected.fits(&state, &old)?;
+                enough(state.threshold(), &members)?;
+                let need = usize::from(state.threshold());
+                if collected.shares.len() < need {
+                    return Err(Error::TooFewShares {
+                        have: collected.shares.len(),
+                        need,
+                    });
+                }
+                let revealed = self.recipe.recover(None, &collected.shares, &old)?;
+                (revealed, After::Quorum(phrase, state.threshold()))
+            }
         };
         let seq = old.root_seq().saturating_add(1);
         let in_phrase_mode = matches!(after, After::Phrase(_));
@@ -409,8 +430,8 @@ impl RootStore {
         let dir = self.dir.clone();
         let stored = status.mode == RootMode::Stored && status.next_on_device();
         Err(match (plan, status.mode) {
-            (Plan::Quorum { .. }, RootMode::Quorum) => return Ok(()),
-            (Plan::Quorum { .. }, _) => Error::NotQuorumMode { dir },
+            (Plan::Quorum { .. } | Plan::LostPhrase { .. }, RootMode::Quorum) => return Ok(()),
+            (Plan::Quorum { .. } | Plan::LostPhrase { .. }, _) => Error::NotQuorumMode { dir },
             (Plan::Phrase { .. }, RootMode::Phrase) => return Ok(()),
             (Plan::Phrase { .. }, _) => Error::NotPhraseMode { dir },
             (Plan::Start { .. }, RootMode::Phrase) => return Ok(()),
@@ -527,12 +548,13 @@ pub(super) type SealedSet<'a> = (Vec<Share>, &'a QuorumState, &'a KeyLog, &'a Ro
 pub(super) fn members(
     devices: &[IssuedDevice],
     revoked: Option<&RevocationList>,
-    own: NodeId,
+    own: impl Into<Option<NodeId>>,
 ) -> Vec<NodeId> {
+    let own = own.into();
     let mut members: Vec<NodeId> = Vec::new();
     for device in devices {
         let node = device.node();
-        let out = node == own || revoked.is_some_and(|list| list.contains(&node));
+        let out = Some(node) == own || revoked.is_some_and(|list| list.contains(&node));
         if !out && !members.contains(&node) {
             members.push(node);
         }

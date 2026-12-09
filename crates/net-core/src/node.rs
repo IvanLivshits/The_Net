@@ -102,7 +102,7 @@ impl Node {
             }
             Discovery::Local(directory) => {
                 let endpoint = bind_local(secret, &directory, config.port).await?;
-                let _ = events.send(NetEvent::Online { relays: Vec::new() });
+                let _ = events.send(NetEvent::LocalMode);
                 (endpoint, Some(directory), None)
             }
         };

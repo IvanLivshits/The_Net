@@ -344,7 +344,7 @@ mod tests {
         let quiet = tokio::time::timeout(Duration::from_millis(200), async {
             loop {
                 match events.next().await {
-                    Some(NetEvent::Online { .. }) => continue,
+                    Some(NetEvent::LocalMode) => continue,
                     other => return other,
                 }
             }

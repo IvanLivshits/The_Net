@@ -233,10 +233,26 @@ pub enum RootCmd {
     )]
     Status,
     #[command(
-        about = "Print the backup string of a root key, to keep a copy off this device",
+        about = "Make a backup of the identity, to keep a copy off this device",
+        long_about = "Make a backup of the identity, to keep a copy off this device.\n\n\
+                      `--out <FILE>` writes the backup file: the key log, the mode, the current root key, \
+                      and the next root key if this machine stores it. The root keys in the file are \
+                      encrypted with a passphrase of the backup, which the command asks for. \
+                      Use it for every identity that \
+                      rotated or has a recovery phrase. `--current` and `--next` print the short backup \
+                      string of one key, only for an identity without rotations and without a phrase. \
+                      An identity in quorum mode has no backup file: its recovery phrase and its devices \
+                      are the backup. A backup string is a secret in plain text.",
         group(ArgGroup::new("slot").required(true).multiple(false))
     )]
     Export {
+        #[arg(
+            long,
+            group = "slot",
+            value_name = "FILE",
+            help = "Write the backup file of the identity to a new file"
+        )]
+        out: Option<PathBuf>,
         #[arg(long, group = "slot", help = "Export the current root key")]
         current: bool,
         #[arg(
@@ -246,8 +262,23 @@ pub enum RootCmd {
         )]
         next: bool,
     },
-    #[command(about = "Restore an identity from its two backup strings, read from standard input")]
+    #[command(
+        about = "Restore an identity from a backup file, or from its two backup strings on standard input"
+    )]
     Import {
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "The backup file that `net root export --out` wrote. \
+                    Without it, the two backup strings are read from standard input"
+        )]
+        from: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "from",
+            help = "Do not ask to confirm that no rotation was made after the backup"
+        )]
+        yes: bool,
         #[arg(
             long,
             value_name = "PERSON_ID",
@@ -290,11 +321,22 @@ pub enum RootCmd {
                       The revocation list is signed again. Use this when the current root key \
                       is lost or stolen.\n\
                       Devices that miss this rotation are not accepted by this machine until \
-                      they have their new proof: see `net root bundle`."
+                      they have their new proof: see `net root bundle`.\n\n\
+                      `--lost-phrase` is for quorum mode, when the recovery phrase is lost. \
+                      As many devices as the threshold approve the request and give their shares, \
+                      and no phrase is needed. The rotation makes a new phrase and shows it one time. \
+                      The old phrase restores nothing after it. In phrase mode a lost phrase cannot \
+                      be replaced."
     )]
     Rotate {
         #[arg(long, help = "Do not ask for the confirmation")]
         yes: bool,
+        #[arg(
+            long,
+            help = "Quorum mode: rotate without the recovery phrase, with the shares of as many \
+                    devices as the threshold, and get a new phrase"
+        )]
+        lost_phrase: bool,
     },
     #[command(about = "Print the new proof of a device, as the last rotation made it")]
     Bundle {
@@ -534,7 +576,7 @@ mod tests {
     fn parse_export(flags: &[&str]) -> Result<RootSlot, clap::Error> {
         let args = ["net", "root", "export"].iter().chain(flags);
         let Cmd::Root {
-            cmd: RootCmd::Export { current, next },
+            cmd: RootCmd::Export { current, next, .. },
         } = Cli::try_parse_from(args)?.cmd
         else {
             panic!("expected root export");
@@ -568,7 +610,7 @@ mod tests {
     fn parse_import(args: &[&str]) -> Result<Option<String>, clap::Error> {
         let args = ["net", "root", "import"].iter().chain(args);
         let Cmd::Root {
-            cmd: RootCmd::Import { expect },
+            cmd: RootCmd::Import { expect, .. },
         } = Cli::try_parse_from(args)?.cmd
         else {
             panic!("expected root import");
@@ -960,18 +1002,26 @@ mod tests {
     #[test]
     fn root_rotate_asks_unless_yes_is_given() {
         for (args, expected) in [
-            (&["net", "root", "rotate"][..], false),
-            (&["net", "root", "rotate", "--yes"][..], true),
+            (&["net", "root", "rotate"][..], (false, false)),
+            (&["net", "root", "rotate", "--yes"][..], (true, false)),
+            (
+                &["net", "root", "rotate", "--lost-phrase"][..],
+                (false, true),
+            ),
+            (
+                &["net", "root", "rotate", "--lost-phrase", "--yes"][..],
+                (true, true),
+            ),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
 
             let Cmd::Root {
-                cmd: RootCmd::Rotate { yes },
+                cmd: RootCmd::Rotate { yes, lost_phrase },
             } = cli.cmd
             else {
                 panic!("expected root rotate");
             };
-            assert_eq!(yes, expected);
+            assert_eq!((yes, lost_phrase), expected);
         }
     }
 

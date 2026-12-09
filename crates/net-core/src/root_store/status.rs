@@ -279,12 +279,18 @@ impl RootStore {
     /// it needs no passphrase and no phrase, and it reads no secret.
     ///
     /// The store is checked first, as in [`RootStore::status`]. `own` is the node of this
-    /// machine, which holds no share. `now` is the time in seconds since the Unix epoch.
+    /// machine, which holds no share. With `None`, for a machine that has no node key yet,
+    /// no device of the registry is taken as this machine. `now` is the time in seconds since the Unix epoch.
     /// A file of the last phrase check that is damaged is [`Error::InvalidCheckFile`].
     ///
     /// The status knows what the files of this machine show. It cannot know where the
     /// phrase and the devices are, or if a device lost its share after it confirmed it.
-    pub fn recovery_status(&self, own: NodeId, now: u64) -> Result<RecoveryStatus> {
+    pub fn recovery_status(
+        &self,
+        own: impl Into<Option<NodeId>>,
+        now: u64,
+    ) -> Result<RecoveryStatus> {
+        let own = own.into();
         let status = self.status()?;
         let log = self.load_log()?;
         let used = u8::try_from(log.rotations().len()).unwrap_or(u8::MAX);
@@ -527,6 +533,30 @@ mod tests {
             .quorum_start(node(OWN), TIME, &pass(), &typed(), threshold)
             .unwrap();
         store
+    }
+
+    #[test]
+    fn a_status_without_a_node_of_this_machine_takes_no_device_as_this_machine() {
+        let dir = TempDir::new("status-no-own");
+        let store = quorum(&dir, &[3, 4], 2);
+        deliver(&store, &[3, 4]);
+        let without_share = |own: Option<NodeId>| -> Vec<NodeId> {
+            let status = store.recovery_status(own, TIME).unwrap();
+            let mut found = Vec::new();
+            for warning in status.warnings() {
+                if let RecoveryWarning::NoShare { device } = warning {
+                    found.push(device.node());
+                }
+            }
+            found
+        };
+
+        assert!(without_share(Some(node(OWN))).is_empty());
+        assert_eq!(without_share(None), [node(OWN)]);
+        assert_eq!(
+            store.recovery_status(None, TIME).unwrap().holders().len(),
+            2
+        );
     }
 
     fn in_phrase_mode(dir: &TempDir) -> RootStore {

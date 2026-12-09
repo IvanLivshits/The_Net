@@ -71,6 +71,91 @@ impl Policy {
     }
 }
 
+pub(crate) const SEALING: usize = 10 + SALT + NONCE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sealing {
+    cost: Cost,
+    salt: [u8; SALT],
+    nonce: [u8; NONCE],
+}
+
+impl Sealing {
+    pub(crate) fn fresh(policy: &Policy) -> Result<Self> {
+        let mut salt = [0u8; SALT];
+        let mut nonce = [0u8; NONCE];
+        for bytes in [&mut salt[..], &mut nonce[..]] {
+            getrandom::fill(bytes).map_err(|source| Error::Random(Box::new(source)))?;
+        }
+        Ok(Self {
+            cost: policy.cost,
+            salt,
+            nonce,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixed(policy: &Policy, salt: [u8; SALT], nonce: [u8; NONCE]) -> Self {
+        Self {
+            cost: policy.cost,
+            salt,
+            nonce,
+        }
+    }
+
+    pub(crate) fn to_bytes(self) -> [u8; SEALING] {
+        let mut bytes = [0u8; SEALING];
+        bytes[0] = ARGON2ID;
+        bytes[1..5].copy_from_slice(&self.cost.memory_kib.to_be_bytes());
+        bytes[5..9].copy_from_slice(&self.cost.passes.to_be_bytes());
+        bytes[9] = self.cost.lanes;
+        bytes[10..10 + SALT].copy_from_slice(&self.salt);
+        bytes[10 + SALT..].copy_from_slice(&self.nonce);
+        bytes
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8; SEALING], policy: &Policy) -> Option<Self> {
+        let [kdf, m0, m1, m2, m3, t0, t1, t2, t3, lanes, random @ ..] = bytes;
+        let (salt, nonce) = random.split_at(SALT);
+        let cost = Cost {
+            memory_kib: u32::from_be_bytes([*m0, *m1, *m2, *m3]),
+            passes: u32::from_be_bytes([*t0, *t1, *t2, *t3]),
+            lanes: *lanes,
+        };
+        if *kdf != ARGON2ID || !policy.accepts(cost) {
+            return None;
+        }
+        Some(Self {
+            cost,
+            salt: salt.try_into().ok()?,
+            nonce: nonce.try_into().ok()?,
+        })
+    }
+
+    pub(crate) fn seal(
+        self,
+        passphrase: &Passphrase,
+        secret: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>> {
+        cipher(passphrase, self.cost, &self.salt)?
+            .encrypt(&XNonce::from(self.nonce), Payload { msg: secret, aad })
+            .map_err(|_| Error::InvalidEncryptedRoot("the key could not be encrypted"))
+    }
+
+    pub(crate) fn open(
+        self,
+        passphrase: &Passphrase,
+        sealed: &[u8],
+        aad: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        cipher(passphrase, self.cost, &self.salt)?
+            .decrypt(&XNonce::from(self.nonce), Payload { msg: sealed, aad })
+            .map(Zeroizing::new)
+            .map_err(|_| Error::WrongPassphrase)
+    }
+}
+
 pub(crate) fn seal(key: &RootKey, passphrase: &Passphrase, policy: &Policy) -> Result<Vec<u8>> {
     let mut salt = [0u8; SALT];
     let mut nonce = [0u8; NONCE];
@@ -242,6 +327,44 @@ mod tests {
                           3cba5d72ca6709bf1d94121bf3748801b40f6f5c7c49fb2033426ec1abe560c9\
                           b98392cbc608b850e065228e5bce01c690fc139475919f5928490ec05f641477\
                           725010e6d347";
+
+    #[test]
+    fn a_sealing_opens_only_with_its_passphrase_its_bytes_and_its_associated_data() {
+        use super::{SEALING, Sealing};
+        let policy = Policy::cheap();
+        let sealing = Sealing::fixed(&policy, [3; SALT], [4; NONCE]);
+        let sealed = sealing.seal(&passphrase(), b"secret", b"public").unwrap();
+
+        assert_eq!(sealed.len(), 6 + 16);
+        assert!(!sealed.windows(6).any(|window| window == b"secret"));
+        let opened = sealing.open(&passphrase(), &sealed, b"public").unwrap();
+        assert_eq!(opened.as_slice(), b"secret");
+        let other = Passphrase::new("correct horse batterz".to_string());
+        assert!(matches!(
+            sealing.open(&other, &sealed, b"public"),
+            Err(Error::WrongPassphrase)
+        ));
+        assert!(matches!(
+            sealing.open(&passphrase(), &sealed, b"publid"),
+            Err(Error::WrongPassphrase)
+        ));
+
+        let bytes = sealing.to_bytes();
+        assert_eq!(bytes.len(), SEALING);
+        assert_eq!(bytes[..10], [1, 0, 0, 0, 16, 0, 0, 0, 2, 1]);
+        assert_eq!(Sealing::from_bytes(&bytes, &policy), Some(sealing));
+        assert_eq!(Sealing::from_bytes(&bytes, &Policy::standard()), None);
+        let mut unknown = bytes;
+        unknown[0] = 2;
+        assert_eq!(Sealing::from_bytes(&unknown, &policy), None);
+
+        let (first, second) = (
+            Sealing::fresh(&policy).unwrap(),
+            Sealing::fresh(&policy).unwrap(),
+        );
+        assert_ne!(first.to_bytes()[10..], second.to_bytes()[10..]);
+        assert_eq!(first.to_bytes()[..10], bytes[..10]);
+    }
 
     fn passphrase() -> Passphrase {
         Passphrase::new("correct horse battery".to_string())

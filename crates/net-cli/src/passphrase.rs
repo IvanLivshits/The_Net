@@ -9,6 +9,10 @@ const UNLOCK: &str = "Passphrase of the root keys: ";
 const NEW: &str = "New passphrase for the root keys (at least 10 characters): ";
 const REPEAT: &str = "Repeat the passphrase: ";
 
+pub const BACKUP_ENV: &str = "NET_BACKUP_PASSPHRASE";
+const UNLOCK_BACKUP: &str = "Passphrase of the backup: ";
+const NEW_BACKUP: &str = "Passphrase for the backup (at least 10 characters): ";
+
 #[derive(Debug)]
 pub enum PassphraseError {
     Mismatch,
@@ -24,6 +28,22 @@ pub fn choose() -> Result<Passphrase, PassphraseError> {
     choose_with(from_env(std::env::var(ENV))?, rpassword::prompt_password)
 }
 
+pub fn unlock_backup() -> Result<Passphrase, PassphraseError> {
+    asked_once(
+        from_env(std::env::var(BACKUP_ENV))?,
+        UNLOCK_BACKUP,
+        rpassword::prompt_password,
+    )
+}
+
+pub fn choose_backup() -> Result<Passphrase, PassphraseError> {
+    asked_twice(
+        from_env(std::env::var(BACKUP_ENV))?,
+        NEW_BACKUP,
+        rpassword::prompt_password,
+    )
+}
+
 fn from_env(value: Result<String, VarError>) -> Result<Option<String>, PassphraseError> {
     match value {
         Ok(text) if text.is_empty() => Ok(None),
@@ -35,25 +55,41 @@ fn from_env(value: Result<String, VarError>) -> Result<Option<String>, Passphras
 
 fn unlock_with(
     env: Option<String>,
+    ask: impl FnMut(&'static str) -> io::Result<String>,
+) -> Result<Passphrase, PassphraseError> {
+    asked_once(env, UNLOCK, ask)
+}
+
+fn choose_with(
+    env: Option<String>,
+    ask: impl FnMut(&'static str) -> io::Result<String>,
+) -> Result<Passphrase, PassphraseError> {
+    asked_twice(env, NEW, ask)
+}
+
+fn asked_once(
+    env: Option<String>,
+    prompt: &'static str,
     mut ask: impl FnMut(&'static str) -> io::Result<String>,
 ) -> Result<Passphrase, PassphraseError> {
     match env {
         Some(text) => Ok(Passphrase::new(text)),
-        None => ask(UNLOCK)
+        None => ask(prompt)
             .map(Passphrase::new)
             .map_err(|_| PassphraseError::NoTerminal),
     }
 }
 
-fn choose_with(
+fn asked_twice(
     env: Option<String>,
+    new: &'static str,
     mut ask: impl FnMut(&'static str) -> io::Result<String>,
 ) -> Result<Passphrase, PassphraseError> {
     if let Some(text) = env {
         return Ok(Passphrase::new(text));
     }
 
-    let mut first = Zeroizing::new(ask(NEW).map_err(|_| PassphraseError::NoTerminal)?);
+    let mut first = Zeroizing::new(ask(new).map_err(|_| PassphraseError::NoTerminal)?);
     let second = Zeroizing::new(ask(REPEAT).map_err(|_| PassphraseError::NoTerminal)?);
     if *first != *second {
         return Err(PassphraseError::Mismatch);
@@ -78,6 +114,41 @@ mod tests {
         let opened = store.load_current(Some(&Passphrase::new(text.to_string())));
         std::fs::remove_dir_all(&dir).unwrap();
         opened.is_ok()
+    }
+
+    #[test]
+    fn the_backup_passphrase_has_its_own_variable_and_prompts() {
+        use super::{BACKUP_ENV, ENV, NEW_BACKUP, UNLOCK_BACKUP, asked_once, asked_twice};
+        assert_eq!(BACKUP_ENV, "NET_BACKUP_PASSPHRASE");
+        assert_ne!(BACKUP_ENV, ENV);
+
+        let mut prompts = Vec::new();
+        let typed = asked_twice(None, NEW_BACKUP, |prompt| {
+            prompts.push(prompt);
+            Ok("typed passphrase".to_string())
+        });
+        assert!(typed.is_ok());
+        assert_eq!(prompts, [NEW_BACKUP, REPEAT]);
+
+        let mut answers = ["one passphrase", "another passphrase"].into_iter();
+        let differ = asked_twice(None, NEW_BACKUP, |_| {
+            Ok(answers.next().unwrap().to_string())
+        });
+        assert!(matches!(differ, Err(PassphraseError::Mismatch)));
+
+        let mut prompts = Vec::new();
+        let opened = asked_once(None, UNLOCK_BACKUP, |prompt| {
+            prompts.push(prompt);
+            Ok("typed passphrase".to_string())
+        });
+        assert!(opened.is_ok());
+        assert_eq!(prompts, [UNLOCK_BACKUP]);
+        assert!(asked_once(Some("from the env".to_string()), UNLOCK_BACKUP, no_terminal).is_ok());
+        assert!(asked_twice(Some("from the env".to_string()), NEW_BACKUP, no_terminal).is_ok());
+        assert!(matches!(
+            asked_twice(None, NEW_BACKUP, no_terminal),
+            Err(PassphraseError::NoTerminal)
+        ));
     }
 
     fn no_terminal(_: &'static str) -> io::Result<String> {

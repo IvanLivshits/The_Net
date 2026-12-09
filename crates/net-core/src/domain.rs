@@ -5,6 +5,7 @@ use crate::error::{Error, Result};
 const MAX_CONTEXT: usize = 255;
 
 pub(crate) const BACKUP: Tag = Tag::new("thenet/backup/v1");
+pub(crate) const BACKUP_FILE: Tag = Tag::new("thenet/backup-file/v1");
 pub(crate) const INVITE: Tag = Tag::new("thenet/invite/v1");
 pub(crate) const NEXT_ROOT: Tag = Tag::new("thenet/next-root/v1");
 pub(crate) const PAIR_CODE: Tag = Tag::new("thenet/pair-code/v1");
@@ -150,6 +151,8 @@ mod tests {
         assert_ne!(hash(NEXT_ROOT, b"x"), hash(PERSON, b"x"));
         assert_ne!(hash(BACKUP, b"x"), hash(PERSON, b"x"));
         assert_eq!(BACKUP.0, "thenet/backup/v1");
+        assert_eq!(super::BACKUP_FILE.0, "thenet/backup-file/v1");
+        assert_ne!(hash(super::BACKUP_FILE, b"x"), hash(BACKUP, b"x"));
         assert_eq!(INVITE.0, "thenet/invite/v1");
         assert_eq!(PAIR_CODE.0, "thenet/pair-code/v1");
         assert_eq!(PAIR_PROOF.0, "thenet/pair-proof/v1");

@@ -100,7 +100,7 @@ pub fn own_text(own: OwnProof, proof: &Path) -> String {
 }
 
 pub const KEEP_NEXT: &str =
-    "Keep a copy of the new next key off this device: `net root export --next`.";
+    "Make a new backup and keep it off this device: `net root export --out <FILE>`.";
 pub const NEXT_IN_QUORUM: &str =
     "The next root key is not on this machine: your recovery phrase and your devices restore it.";
 
@@ -385,7 +385,7 @@ mod tests {
             text,
             format!(
                 "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
-                 Keep a copy of the new next key off this device: `net root export --next`.\n\
+                 Make a new backup and keep it off this device: `net root export --out <FILE>`.\n\
                  \n\
                  The other devices take their new proofs by themselves: the next time one of them\n\
                  connects to this machine, or to a device that already has its new proof.\n\
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(
             next_steps(&bundle(&machine), machine.own, RootMode::Stored),
             "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
-             Keep a copy of the new next key off this device: `net root export --next`."
+             Make a new backup and keep it off this device: `net root export --out <FILE>`."
         );
         assert_eq!(
             next_steps(&bundle(&machine), machine.own, RootMode::Quorum),

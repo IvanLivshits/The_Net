@@ -1,14 +1,14 @@
 use std::{io, path::Path, time::Duration};
 
 use net_core::{
-    Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId,
-    RevocationList, RootSlot, RootStatus, Route,
+    Access, BackupInfo, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId,
+    OpenDirectory, PersonId, RevocationList, RootMode, RootSlot, RootStatus, Route,
 };
 
 use crate::status::next_key_text;
 use crate::{
     input::{InputError, LIMIT},
-    passphrase::{ENV, PassphraseError},
+    passphrase::{BACKUP_ENV, ENV, PassphraseError},
 };
 
 const NOT_A_BACKUP: &str = "a line is not a backup string. Nothing was changed.";
@@ -42,6 +42,23 @@ pub fn root_refusal(error: &Error) -> Option<String> {
             "the next key is not on this device ({}). Nothing to export.",
             dir.display()
         )),
+        Error::BackupNeedsFile { .. } => Some(
+            "this identity has rotations or a recovery phrase, so a backup string cannot restore it. \
+             Write the backup file: `net root export --out <FILE>`."
+                .to_string(),
+        ),
+        Error::NoBackupInQuorumMode { .. } => Some(
+            "this identity is in quorum mode and has no backup file. \
+             Your recovery phrase and your devices are the backup: \
+             `net root recover` restores the identity on a new machine with them. Nothing was written."
+                .to_string(),
+        ),
+        Error::WrongBackupPassphrase => {
+            Some("the passphrase of the backup is wrong. Nothing was changed.".to_string())
+        }
+        Error::InvalidBackupFile(reason) => Some(format!(
+            "this is not a valid backup file: {reason}. Nothing was changed."
+        )),
         Error::WrongRootSlot { .. } => {
             Some("the first line must be the current key and the second the next key.".to_string())
         }
@@ -68,6 +85,33 @@ pub fn passphrase_refusal(error: &PassphraseError) -> String {
             format!("no terminal to ask for the passphrase. Set `{ENV}` or run in a terminal.")
         }
     }
+}
+
+pub fn backup_passphrase_refusal(error: &PassphraseError) -> String {
+    match error {
+        PassphraseError::Mismatch => {
+            "the two passphrases of the backup differ. Nothing was written.".to_string()
+        }
+        PassphraseError::NotText => format!("`{BACKUP_ENV}` is not valid text."),
+        PassphraseError::NoTerminal => format!(
+            "no terminal to ask for the passphrase of the backup. Set `{BACKUP_ENV}` or run in a terminal."
+        ),
+    }
+}
+
+pub const IMPORT_NEEDS_TERMINAL: &str = "an import of a backup file needs your answer, and standard input is not a terminal. \
+     Nothing was changed. Run it in a terminal, or give --yes if no rotation was made after the backup.";
+
+pub fn stale_question(info: &BackupInfo) -> String {
+    format!(
+        "This backup holds root key number {} of {}.\n\
+         If you rotated after this backup was made, do not import it: the machine would be behind, \
+         and its next rotation would make a second branch of your key log. Your devices report \
+         that as a conflict.\n\
+         Type \"yes\" if no rotation was made after this backup: ",
+        info.root_seq(),
+        info.person_id()
+    )
 }
 
 pub fn identity_exists(dir: &Path) -> String {
@@ -97,6 +141,27 @@ pub fn import_notice(dir: &Path) -> String {
         "Root keys stored in {}\n\
          Anyone who has this directory controls your identity.",
         dir.display()
+    )
+}
+
+pub fn backup_notice(path: &Path, mode: RootMode) -> String {
+    let holds = match mode {
+        RootMode::Phrase => {
+            "It holds the key log and the current root key. It holds no next key: \
+             your recovery phrase gives it, and a rotation after an import asks for the phrase."
+        }
+        _ => "It holds the key log and the root keys that this machine stores.",
+    };
+    format!(
+        "Backup written to {}\n{holds}\n\
+         The root keys in it are encrypted with the passphrase of the backup. \
+         Without that passphrase the backup restores nothing, so keep the passphrase too.\n\
+         The key log in it is not encrypted: it is public.\n\
+         It does not hold the list of your devices or the revocation list.\n\
+         Make a new backup after each rotation. A backup from before a rotation restores a machine \
+         that is behind: its next rotation makes a second branch of your key log, \
+         and your devices report that as a conflict.",
+        path.display()
     )
 }
 
@@ -269,7 +334,10 @@ pub fn status_text(status: &RootStatus, dir: &Path) -> String {
 
 pub fn event_line(event: &NetEvent) -> Option<String> {
     let line = match event {
-        NetEvent::Online { relays } if relays.is_empty() => "online".to_string(),
+        NetEvent::LocalMode => {
+            "local mode: only nodes of the same local directory find this one".to_string()
+        }
+        NetEvent::Online { relays } if relays.is_empty() => "online, no relay".to_string(),
         NetEvent::Online { relays } => {
             let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
             format!("relay    : {}", relays.join(", "))
@@ -478,15 +546,22 @@ pub fn dial_refusal(error: &Error, peer: NodeId, has_proof: bool) -> Option<Stri
             "{} is not one of your devices: {reason}",
             peer.short()
         )),
+        Error::Connect(_) | Error::ConnectTimeout => Some(format!(
+            "cannot reach {}: the node is offline or the key is wrong. \
+             Check the key, and run `net listen` on the other node.",
+            peer.short()
+        )),
         _ => None,
     }
 }
 
-pub fn dial_hint(error: &Error) -> Option<&'static str> {
-    match error {
-        Error::ConnectTimeout => Some("hint: is the other node running `net listen`?"),
-        _ => None,
-    }
+pub fn open_directory_warning(found: &OpenDirectory) -> String {
+    format!(
+        "warning: {dir} can be written by other users of this machine (mode {:o}). \
+         Someone who writes it can replace your keys. Fix it: chmod go-w {dir}",
+        found.mode(),
+        dir = found.path().display()
+    )
 }
 
 pub fn current_route_text(route: Option<&Route>) -> String {
@@ -526,11 +601,11 @@ mod tests {
 
     use super::{
         NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, current_route_text,
-        dial_event_line, dial_hint, dial_refusal, ends_the_node, event_line, export_warning,
-        file_exists, identity_exists, import_notice, import_prompt, input_refusal, install_notice,
-        issue_notice, list_without_proof, ms, not_replaced, passphrase_refusal, peer_line,
-        person_line, ping_line, proof_refusal, proof_text, revocation_refusal, revoked_line,
-        root_refusal, route_text, save_refusal, show_text,
+        dial_event_line, dial_refusal, ends_the_node, event_line, export_warning, file_exists,
+        identity_exists, import_notice, import_prompt, input_refusal, install_notice, issue_notice,
+        list_without_proof, ms, not_replaced, open_directory_warning, passphrase_refusal,
+        peer_line, person_line, ping_line, proof_refusal, proof_text, revocation_refusal,
+        revoked_line, root_refusal, route_text, save_refusal, show_text,
     };
 
     #[test]
@@ -896,7 +971,7 @@ mod tests {
                 .unwrap(),
                 "bf585af6f8 is not one of your devices: the peer has no device proof"
             );
-            assert_eq!(dial_refusal(&Error::ConnectTimeout, peer, has_proof), None);
+            assert_eq!(dial_refusal(&Error::EchoMismatch, peer, has_proof), None);
             assert_eq!(
                 dial_refusal(
                     &Error::HelloFailed("the proof is not valid"),
@@ -1339,8 +1414,15 @@ mod tests {
     }
 
     #[test]
-    fn online_without_relays_says_only_online() {
-        assert_eq!(line(NetEvent::Online { relays: Vec::new() }), "online");
+    fn online_without_relays_and_local_mode_have_different_lines() {
+        assert_eq!(
+            line(NetEvent::Online { relays: Vec::new() }),
+            "online, no relay"
+        );
+        assert_eq!(
+            line(NetEvent::LocalMode),
+            "local mode: only nodes of the same local directory find this one"
+        );
     }
 
     #[test]
@@ -1486,12 +1568,50 @@ mod tests {
     }
 
     #[test]
-    fn only_a_connect_timeout_gets_a_hint() {
-        assert_eq!(
-            dial_hint(&Error::ConnectTimeout),
-            Some("hint: is the other node running `net listen`?")
+    fn a_node_that_cannot_be_reached_gets_one_line_without_the_cause_chain() {
+        let peer: NodeId = NODE.parse().unwrap();
+        let chain = Error::Connect(Box::new(std::io::Error::other(
+            "Connecting: no addressing information available",
+        )));
+        let expected = format!(
+            "cannot reach {}: the node is offline or the key is wrong. \
+             Check the key, and run `net listen` on the other node.",
+            peer.short()
         );
-        assert_eq!(dial_hint(&Error::EchoMismatch), None);
+
+        for error in [chain, Error::ConnectTimeout] {
+            let text = dial_refusal(&error, peer, true).unwrap();
+            assert_eq!(text, expected);
+            assert_eq!(text.lines().count(), 1);
+        }
+        assert_eq!(dial_refusal(&Error::EchoMismatch, peer, true), None);
+    }
+
+    #[test]
+    fn an_open_directory_gets_a_warning_with_the_command_that_closes_it() {
+        let dir = std::env::temp_dir().join(format!("net-cli-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let set = |mode| {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            set(0o775);
+            let found = net_core::OpenDirectory::check(&dir).unwrap();
+            assert_eq!(
+                open_directory_warning(&found),
+                format!(
+                    "warning: {dir} can be written by other users of this machine (mode 775). \
+                     Someone who writes it can replace your keys. Fix it: chmod go-w {dir}",
+                    dir = dir.display()
+                )
+            );
+            set(0o700);
+        }
+        assert_eq!(net_core::OpenDirectory::check(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
