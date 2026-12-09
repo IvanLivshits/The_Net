@@ -95,6 +95,29 @@ pub fn phrase_notice(phrase: &RecoveryPhrase) -> Zeroizing<String> {
     ))
 }
 
+pub const LOST_NEEDS_QUORUM: &str = "`net root rotate --lost-phrase` works only in quorum mode. Nothing was changed.\n\
+     This identity keeps its next root key on this machine and has no recovery phrase: run `net root rotate`.";
+
+pub const LOST_IN_PHRASE_MODE: &str = "a lost recovery phrase cannot be replaced in phrase mode: \
+     only the phrase gives the next root key. Nothing was changed.\n\
+     The identity works as before, but it cannot rotate, so a stolen root key cannot be answered. \
+     If you find the phrase, run `net root rotate`, or `net root quorum start` to add your devices.";
+
+pub fn lost_phrase_notice(phrase: &RecoveryPhrase) -> Zeroizing<String> {
+    Zeroizing::new(format!(
+        "{}\nYour old phrase restores nothing after this rotation.",
+        *phrase_notice(phrase)
+    ))
+}
+
+pub fn too_few_holders(have: usize, need: usize) -> String {
+    format!(
+        "{have} of your devices hold a share and are not revoked, and a rotation without the phrase needs {need}. \
+         Nothing was changed, and no device was asked.\n\
+         `net root status` shows which devices did not take their share yet."
+    )
+}
+
 pub fn approval_text(counted: bool) -> &'static str {
     if counted { APPROVED } else { TOO_LATE }
 }

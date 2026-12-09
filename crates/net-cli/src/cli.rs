@@ -313,11 +313,22 @@ pub enum RootCmd {
                       The revocation list is signed again. Use this when the current root key \
                       is lost or stolen.\n\
                       Devices that miss this rotation are not accepted by this machine until \
-                      they have their new proof: see `net root bundle`."
+                      they have their new proof: see `net root bundle`.\n\n\
+                      `--lost-phrase` is for quorum mode, when the recovery phrase is lost. \
+                      As many devices as the threshold approve the request and give their shares, \
+                      and no phrase is needed. The rotation makes a new phrase and shows it one time. \
+                      The old phrase restores nothing after it. In phrase mode a lost phrase cannot \
+                      be replaced."
     )]
     Rotate {
         #[arg(long, help = "Do not ask for the confirmation")]
         yes: bool,
+        #[arg(
+            long,
+            help = "Quorum mode: rotate without the recovery phrase, with the shares of as many \
+                    devices as the threshold, and get a new phrase"
+        )]
+        lost_phrase: bool,
     },
     #[command(about = "Print the new proof of a device, as the last rotation made it")]
     Bundle {
@@ -983,18 +994,26 @@ mod tests {
     #[test]
     fn root_rotate_asks_unless_yes_is_given() {
         for (args, expected) in [
-            (&["net", "root", "rotate"][..], false),
-            (&["net", "root", "rotate", "--yes"][..], true),
+            (&["net", "root", "rotate"][..], (false, false)),
+            (&["net", "root", "rotate", "--yes"][..], (true, false)),
+            (
+                &["net", "root", "rotate", "--lost-phrase"][..],
+                (false, true),
+            ),
+            (
+                &["net", "root", "rotate", "--lost-phrase", "--yes"][..],
+                (true, true),
+            ),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();
 
             let Cmd::Root {
-                cmd: RootCmd::Rotate { yes },
+                cmd: RootCmd::Rotate { yes, lost_phrase },
             } = cli.cmd
             else {
                 panic!("expected root rotate");
             };
-            assert_eq!(yes, expected);
+            assert_eq!((yes, lost_phrase), expected);
         }
     }
 

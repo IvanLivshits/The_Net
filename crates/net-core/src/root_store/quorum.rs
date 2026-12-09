@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use super::{
-    PENDING, QUORUM, RootStore, phrase::NOT_TEST, rotate::Plan, rotate::enough, rotate::members,
+    PENDING, QUORUM, RootStore, exists, phrase::NOT_TEST, rotate::Plan, rotate::enough,
+    rotate::members,
 };
 use crate::{
     backup::RootSlot,
@@ -12,6 +13,7 @@ use crate::{
     quorum::{CollectedShares, QuorumState, Request, ShareCall},
     root_store::RotationReport,
     shamir::os_random,
+    share::pending_path,
 };
 
 impl RootStore {
@@ -62,6 +64,69 @@ impl RootStore {
         os_random(&mut nonce)?;
         let request = Request::sign(&log, &root, state.set(), requester, nonce)?;
         Ok(ShareCall::new(request, &state))
+    }
+
+    /// Makes a request for the shares of the current set that restores the next key without
+    /// the phrase, for [`RootStore::quorum_rotate_lost_phrase`]. It asks for as many shares
+    /// as the threshold.
+    ///
+    /// Only a device that is not revoked and confirmed its share can answer. With fewer
+    /// such devices than the threshold the error is [`Error::TooFewShares`], and no device
+    /// is asked.
+    pub fn share_call_without_phrase(
+        &self,
+        requester: NodeId,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<ShareCall> {
+        self.status()?;
+        let state = self.quorum_state()?;
+        let log = self.load_log()?;
+        let root = self.load_checked(RootSlot::Current, passphrase, &log)?;
+        let revoked = self.read_list(&log)?;
+        let pending = self.pending_shares();
+        let mut have = 0;
+        for device in state.devices() {
+            let out = revoked.as_ref().is_some_and(|list| list.contains(&device));
+            if !out && !exists(&pending_path(&pending, device))? {
+                have += 1;
+            }
+        }
+        let need = usize::from(state.threshold());
+        if have < need {
+            return Err(Error::TooFewShares { have, need });
+        }
+        let mut nonce = [0u8; 32];
+        os_random(&mut nonce)?;
+        let request = Request::sign(&log, &root, state.set(), requester, nonce)?;
+        Ok(ShareCall::without_phrase(request, &state))
+    }
+
+    /// Rotates the root key of an identity in quorum mode whose phrase is lost, and gives
+    /// the identity the new phrase `phrase`.
+    ///
+    /// `collected` must hold as many shares as the threshold
+    /// ([`Error::TooFewShares`] with fewer). They restore the next key without the phrase,
+    /// and the key log confirms it before a file is written. The rotation reveals that key.
+    /// The key after it comes from a new random seed with a new set of shares, number 1,
+    /// for the devices that are not revoked now. `phrase` gives one share of the new set.
+    /// The old phrase restores nothing after this call.
+    ///
+    /// The call derives a share from the phrase and is slow, as
+    /// [`RecoveryPhrase::next_key`].
+    pub fn quorum_rotate_lost_phrase(
+        &self,
+        own: NodeId,
+        issued_at: u64,
+        passphrase: &Passphrase,
+        phrase: &RecoveryPhrase,
+        collected: CollectedShares,
+    ) -> Result<RotationReport> {
+        self.rotate_with(
+            own,
+            issued_at,
+            passphrase,
+            Plan::LostPhrase { phrase, collected },
+        )
     }
 
     /// Moves the identity to quorum mode with one rotation of the root key.
@@ -543,6 +608,236 @@ mod tests {
                 !store.dir.join("rotation.ready").exists()
                     && !store.dir.join("rotation.new").exists()
             );
+            if done {
+                break;
+            }
+            after += 1;
+            assert!(after < 40);
+        }
+        assert!(after > 8);
+    }
+
+    fn lost(
+        store: &RootStore,
+        new: &RecoveryPhrase,
+        seeds: &[u8],
+    ) -> crate::error::Result<super::RotationReport> {
+        let collected = collected(store, seeds);
+        store.quorum_rotate_lost_phrase(node(OWN), TIME + 1, &pass(), new, collected)
+    }
+
+    fn restores(store: &RootStore, phrase: &RecoveryPhrase, seed: u8) -> bool {
+        let log = store.key_log().unwrap();
+        let share = held(store, seed);
+        store
+            .recipe
+            .recover(Some(phrase), std::slice::from_ref(&share), &log)
+            .is_ok()
+    }
+
+    #[test]
+    fn a_rotation_without_the_phrase_needs_the_threshold_of_shares_and_gives_a_new_phrase() {
+        let dir = TempDir::new("quorum-lost");
+        let store = store_with(&dir, &[3, 4, 5]);
+        start(&store, 2).unwrap();
+        let new = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+        let old_log = store.key_log().unwrap();
+        let old = [held(&store, 3), held(&store, 4)];
+
+        let before = contents(&store);
+        assert!(matches!(
+            lost(&store, &new, &[3]),
+            Err(Error::TooFewShares { have: 1, need: 2 })
+        ));
+        let other = Passphrase::new("another horse battery".to_string());
+        assert!(matches!(
+            store.quorum_rotate_lost_phrase(
+                node(OWN),
+                TIME,
+                &other,
+                &new,
+                collected(&store, &[3, 4])
+            ),
+            Err(Error::WrongPassphrase)
+        ));
+        let mut stale = collected(&store, &[3, 4]);
+        stale.set = 2;
+        assert!(matches!(
+            store.quorum_rotate_lost_phrase(node(OWN), TIME, &pass(), &new, stale),
+            Err(Error::InvalidShareRequest(OTHER_SET))
+        ));
+        let mut twice = collected(&store, &[3]);
+        twice.shares.push(held(&store, 3));
+        assert!(
+            store
+                .quorum_rotate_lost_phrase(node(OWN), TIME, &pass(), &new, twice)
+                .is_err()
+        );
+        assert_eq!(contents(&store), before);
+
+        let report = lost(&store, &new, &[3, 4]).unwrap();
+
+        assert_eq!((report.root_seq(), report.reissued()), (2, 4));
+        let log = store.key_log().unwrap();
+        let state = store.quorum().unwrap().unwrap();
+        assert_eq!(
+            (state.root_seq(), state.set(), state.threshold()),
+            (2, 1, 2)
+        );
+        assert_eq!(state.devices(), [node(3), node(4), node(5)]);
+        assert_eq!(pending(&store), sorted(&[3, 4, 5]));
+        assert!(!store.dir.join("next.key").exists());
+        let revealed = store.recipe.recover(None, &old, &old_log).unwrap();
+        assert_eq!(revealed.public(), *log.current());
+
+        for seed in [3, 4, 5] {
+            assert!(restores(&store, &new, seed));
+            assert!(!restores(&store, &phrase(), seed));
+        }
+        assert!(
+            store
+                .recipe
+                .recover(Some(&phrase()), &old[..1], &log)
+                .is_err()
+        );
+        let after = contents(&store);
+        let with_old = store.quorum_rotate(
+            node(OWN),
+            TIME + 2,
+            &pass(),
+            &phrase(),
+            collected(&store, &[3]),
+        );
+        assert!(matches!(
+            with_old,
+            Err(Error::RecoveryMismatch | Error::SharesDoNotCombine(_))
+        ));
+        assert_eq!(contents(&store), after);
+        let next = store
+            .quorum_rotate(node(OWN), TIME + 2, &pass(), &new, collected(&store, &[4]))
+            .unwrap();
+        assert_eq!(next.root_seq(), 3);
+    }
+
+    #[test]
+    fn a_rotation_without_the_phrase_at_the_threshold_3_needs_three_shares() {
+        let dir = TempDir::new("quorum-lost-3");
+        let store = store_with(&dir, &[3, 4, 5]);
+        start(&store, 3).unwrap();
+        let new = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+
+        let before = contents(&store);
+        assert!(matches!(
+            lost(&store, &new, &[3, 4]),
+            Err(Error::TooFewShares { have: 2, need: 3 })
+        ));
+        assert_eq!(contents(&store), before);
+
+        assert_eq!(lost(&store, &new, &[3, 4, 5]).unwrap().root_seq(), 2);
+        assert_eq!(store.quorum().unwrap().unwrap().threshold(), 3);
+    }
+
+    #[test]
+    fn a_rotation_without_the_phrase_exists_only_in_quorum_mode() {
+        let dir = TempDir::new("quorum-lost-modes");
+        let new = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+        let empty = || CollectedShares {
+            root_seq: 0,
+            set: 1,
+            shares: Vec::new(),
+            from: Vec::new(),
+        };
+        let stored = store_with(&dir, &[3, 4]);
+        let in_phrase = RootStore::cheap(&dir.file("phrase"));
+        in_phrase
+            .init_with_phrase(&pass(), &phrase(), TIME)
+            .unwrap();
+
+        for store in [&stored, &in_phrase] {
+            let before = contents(store);
+            assert!(matches!(
+                store.quorum_rotate_lost_phrase(node(OWN), TIME, &pass(), &new, empty()),
+                Err(Error::NotQuorumMode { .. })
+            ));
+            assert!(matches!(
+                store.share_call_without_phrase(node(OWN), Some(&pass())),
+                Err(Error::NotQuorumMode { .. })
+            ));
+            assert_eq!(contents(store), before);
+        }
+    }
+
+    #[test]
+    fn a_call_without_the_phrase_needs_the_threshold_of_delivered_shares() {
+        let dir = TempDir::new("quorum-lost-call");
+        let store = store_with(&dir, &[3, 4, 5]);
+        start(&store, 2).unwrap();
+        let call = || store.share_call_without_phrase(node(OWN), Some(&pass()));
+        let deliver = |seed: u8| {
+            let path = crate::share::pending_path(&store.pending_shares(), node(seed));
+            std::fs::remove_file(path).unwrap();
+        };
+
+        assert!(matches!(
+            call(),
+            Err(Error::TooFewShares { have: 0, need: 2 })
+        ));
+        deliver(3);
+        assert!(matches!(
+            call(),
+            Err(Error::TooFewShares { have: 1, need: 2 })
+        ));
+        deliver(4);
+        let made = call().unwrap();
+        assert_eq!(made.need(), 2);
+        assert_eq!(made.devices(), [node(3), node(4), node(5)]);
+        assert_eq!(
+            store.share_call(node(OWN), Some(&pass())).unwrap().need(),
+            1
+        );
+        let other = Passphrase::new("another horse battery".to_string());
+        assert!(matches!(
+            store.share_call_without_phrase(node(OWN), Some(&other)),
+            Err(Error::WrongPassphrase)
+        ));
+
+        store.revoke(node(4), node(OWN), Some(&pass())).unwrap();
+        assert!(matches!(
+            call(),
+            Err(Error::TooFewShares { have: 1, need: 2 })
+        ));
+    }
+
+    #[test]
+    fn a_crash_at_any_step_of_a_rotation_without_the_phrase_leaves_one_phrase_in_force() {
+        let new = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
+        let mut after = 1;
+        loop {
+            let dir = TempDir::new(&format!("quorum-lost-crash-{after}"));
+            let store = store_with(&dir, &[3, 4]);
+            start(&store, 2).unwrap();
+            let done = lost(&store.stopping_after(after), &new, &[3, 4]).is_ok();
+
+            store.status().unwrap();
+            let log = store.key_log().unwrap();
+            let state = store.quorum().unwrap().unwrap();
+            assert_eq!(state.root_seq(), log.root_seq(), "step {after}");
+            assert_eq!(pending(&store), sorted(&[3, 4]), "step {after}");
+            let (old_works, new_works) =
+                (restores(&store, &phrase(), 3), restores(&store, &new, 3));
+            match log.root_seq() {
+                1 => assert!(old_works && !new_works, "step {after}"),
+                2 => assert!(new_works && !old_works, "step {after}"),
+                other => panic!("step {after}: root key number {other}"),
+            }
+            assert!(done || log.root_seq() == 1 || after > 8, "step {after}");
+            assert!(
+                !store.dir.join("rotation.ready").exists()
+                    && !store.dir.join("rotation.new").exists()
+            );
+            if log.root_seq() == 1 {
+                assert_eq!(lost(&store, &new, &[3, 4]).unwrap().root_seq(), 2);
+            }
             if done {
                 break;
             }

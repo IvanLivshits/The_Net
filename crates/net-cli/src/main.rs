@@ -71,9 +71,9 @@ use crate::{
     qr::Matrix,
     quorum::{
         NOT_A_TERMINAL, REJECTED, REVOKED_NEEDS_ROTATION, approval_question, approval_text,
-        ask_phrase, collect_event_line, collect_notice, delivery, others, phrase_env,
-        phrase_notice, quorum_refusal, renewed_notice, start_permitted, start_question,
-        started_notice, too_few,
+        ask_phrase, collect_event_line, collect_notice, delivery, lost_phrase_notice, others,
+        phrase_env, phrase_notice, quorum_refusal, renewed_notice, start_permitted, start_question,
+        started_notice, too_few, too_few_holders,
     },
     recover::{
         DROP_QUESTION, HELPED, KEEP_NEEDS_TERMINAL, NOT_CONFIRMED, candidates, candidates_table,
@@ -164,10 +164,10 @@ async fn main() -> Result<()> {
             cmd: RootCmd::Import { expect, from },
         } => root_import(cli.root_dir, expect, from).await,
         Cmd::Root {
-            cmd: RootCmd::Rotate { yes },
+            cmd: RootCmd::Rotate { yes, lost_phrase },
         } => {
             let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
-            root_rotate(cli.root_dir, node, yes).await
+            root_rotate(cli.root_dir, node, yes, lost_phrase).await
         }
         Cmd::Root {
             cmd:
@@ -536,15 +536,24 @@ fn import(store: &RootStore, dir: &Path, expect: Option<&PersonId>) -> Result<Pe
         .map_err(refuse)
 }
 
-async fn root_rotate(root_dir: Option<PathBuf>, node: NodeArgs, yes: bool) -> Result<()> {
+async fn root_rotate(
+    root_dir: Option<PathBuf>,
+    node: NodeArgs,
+    yes: bool,
+    lost_phrase: bool,
+) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
     let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
     let (store, key_file) = (root_store(&dir), node.key_file.clone());
     let mode = tokio::task::spawn_blocking(move || store.mode())
         .await?
         .map_err(refuse)?;
-    if mode == RootMode::Quorum {
-        return quorum_rotate(node, dir, issued_at, yes).await;
+    match (lost_phrase, mode) {
+        (true, RootMode::Quorum) => return lost_phrase_rotate(node, dir, issued_at, yes).await,
+        (true, RootMode::Phrase) => bail!(quorum::LOST_IN_PHRASE_MODE),
+        (true, RootMode::Stored) => bail!(quorum::LOST_NEEDS_QUORUM),
+        (false, RootMode::Quorum) => return quorum_rotate(node, dir, issued_at, yes).await,
+        (false, _) => {}
     }
     tokio::task::spawn_blocking(move || rotate(&dir, &key_file, issued_at, yes, mode)).await?
 }
@@ -560,6 +569,13 @@ fn refuse_quorum(error: Error) -> anyhow::Error {
     }
 }
 
+fn refuse_holders(error: Error) -> anyhow::Error {
+    match error {
+        Error::TooFewShares { have, need } => anyhow!(too_few_holders(have, need)),
+        other => refuse_quorum(other),
+    }
+}
+
 fn typed_phrase() -> Result<RecoveryPhrase> {
     let env = phrase_env(std::env::var(quorum::ENV));
     ask_phrase(env, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))
@@ -570,10 +586,23 @@ async fn collect(
     dir: &Path,
     passphrase: Arc<Passphrase>,
 ) -> Result<(NodeId, CollectedShares)> {
+    collect_for(args, dir, passphrase, true).await
+}
+
+async fn collect_for(
+    args: NodeArgs,
+    dir: &Path,
+    passphrase: Arc<Passphrase>,
+    with_phrase: bool,
+) -> Result<(NodeId, CollectedShares)> {
     let node = bind(args).await?;
     let own = node.id();
     let (store, unlocking) = (root_store(dir), passphrase.clone());
-    let call = tokio::task::spawn_blocking(move || store.share_call(own, Some(&unlocking))).await;
+    let call = tokio::task::spawn_blocking(move || match with_phrase {
+        true => store.share_call(own, Some(&unlocking)),
+        false => store.share_call_without_phrase(own, Some(&unlocking)),
+    })
+    .await;
     let collected = match call {
         Ok(Ok(call)) => {
             eprintln!("{}", collect_notice(call.code(), call.need()));
@@ -582,6 +611,7 @@ async fn collect(
             printing.abort();
             collected.map_err(refuse_quorum)
         }
+        Ok(Err(error)) if !with_phrase => Err(refuse_holders(error)),
         Ok(Err(error)) => Err(refuse_quorum(error)),
         Err(error) => Err(error.into()),
     };
@@ -710,6 +740,37 @@ async fn quorum_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: bool) 
         let store = root_store(&root);
         let report = store
             .quorum_rotate(own, issued_at, &passphrase, &phrase, collected)
+            .map_err(refuse_quorum)?;
+        after_rotation(&store, &key_file, own, &report)
+    })
+    .await??;
+    deliver(args, &dir).await
+}
+
+async fn lost_phrase_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: bool) -> Result<()> {
+    let early = (dir.clone(), args.key_file.clone());
+    let asked = tokio::task::spawn_blocking(move || {
+        rotate::permitted(yes, stdin().is_terminal(), || {
+            eprint!("{}", rotate::question());
+            read_line(stdin().lock())
+        })
+        .map_err(|refusal| anyhow!(refusal))?;
+        let passphrase = Arc::new(unlock().map_err(ask_failed)?);
+        let own = load_identity(&early.1)?.id();
+        root_store(&early.0)
+            .share_call_without_phrase(own, Some(&passphrase))
+            .map_err(refuse_holders)?;
+        Ok::<_, anyhow::Error>(passphrase)
+    });
+    let passphrase = asked.await??;
+    let (own, collected) = collect_for(args.clone(), &dir, passphrase.clone(), false).await?;
+
+    let (root, key_file) = (dir.clone(), args.key_file.clone());
+    tokio::task::spawn_blocking(move || {
+        let phrase = made_phrase(lost_phrase_notice)?;
+        let store = root_store(&root);
+        let report = store
+            .quorum_rotate_lost_phrase(own, issued_at, &passphrase, &phrase, collected)
             .map_err(refuse_quorum)?;
         after_rotation(&store, &key_file, own, &report)
     })
