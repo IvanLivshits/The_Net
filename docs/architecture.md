@@ -91,7 +91,7 @@ The root key of a person (signatures are not used by the CLI yet):
 - Quorum mode is in the module `recovery`, internal to the core. `create(phrase, current, seq, threshold, xs, set)` makes the next key of a quorum and the shares of the devices. It checks the parameters first, with `check_split`. Then it takes a seed of 32 random bytes from the operating system. The next key comes from that seed with the tags for Ed25519 and ML-DSA-65, as in phrase mode. The share of the phrase is the share that the Argon2id output of the phrase gives for `set`, at the position 255. `split_with` takes it as a given share, so it is not among the shares that `create` returns, and it is stored nowhere.
 - `recover(phrase, shares, log)` gives the next key back. With a phrase it computes the share of the phrase from `log.current()`, `log.root_seq()` plus 1 and the set and the threshold of the first device share, puts it before the device shares and combines them. Without a phrase it combines the device shares alone. It tries each version of the derivation that the code knows.
 - `recover` always derives the key from the seed and compares it with the commitment of the log, with `KeyLog::commits_to`. A key that the log does not commit to is `Error::RecoveryMismatch` and never a key. This catches a wrong phrase, shares with a changed threshold, shares of another set and shares of another rotation. An error names no share and holds no secret.
-- A device gets and stores its share as the section on share delivery says. Not there yet: no new set is made when the devices change (task 1.4.7), and the check of the phrase and the status do not know quorum mode (task 1.4.8). `RootStore` and the CLI do not use the phrase or the shares yet, so `create`, `seal_pending` and `recover` have no caller outside the tests.
+- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. Not there yet: the check of the phrase and the status do not know quorum mode (task 1.4.8), a rotation without the phrase (task 1.4.11), and a recovery on a new machine.
 - A plain key file of an older version has the format `0x01` and still loads. It stays plain: nothing replaces a stored file.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. The string of a hybrid key has 148 characters, and the string of an Ed25519 key has 83. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
@@ -204,7 +204,8 @@ into lines of text:
 - `RotationBundleUpdated`: the node took a newer rotation bundle. `from` is the peer that gave it, or `None` if the node read it from its file.
 - `RotationSyncFailed`: the node did not take a rotation bundle or a proof, from a peer or from a file, or could not store it. The reason is a fixed text.
 - `ShareStored`: the node stored its share of the quorum. `ShareDelivered`: a device stored the share that this node kept for it, and the node removed its copy. Both hold the number of the root key and the number of the set.
-- `ShareSyncFailed`: a share did not reach its device, or the node did not take a share. The reason is a fixed text.
+- `ShareGiven`: the person approved a request, and the node gave its share to the machine that holds the root keys.
+- `ShareSyncFailed`: a share did not reach its device, the node did not take a share, or a request for a share got none. The reason is a fixed text.
 - `EventsMissed`: the reader was too slow and events were dropped.
 
 Both sides of a connection get their events in a fixed order. `Connected` comes first. One of `PeerIdentified`, `HelloFailed`, `PeerRejected`, `RejectedByPeer`, `KeyLogConflict`, `CaughtUp`, `PeerCaughtUp` and `NotReissued` comes next. After `PeerIdentified`, one more event can come if a node rejects the peer later: `PeerRejected` on the node that rejects, and `RejectedByPeer` on the other node. This occurs when a node takes a revocation list that names a connected peer, and when a dialer rejects an acceptor that already admitted it. `Disconnected` comes last, one time for each `Connected`. Each of these events has a `Direction`: `Incoming` if the peer dialed this node, `Outgoing` if this node dialed the peer. A dial that finds no connection emits no event. `dial` returns its result as before: the events come in addition.
@@ -303,9 +304,10 @@ After the hello, each side of a connection can open bidirectional streams, and e
 | `0x02` | Revocation sync |
 | `0x03` | Rotation bundle |
 | `0x04` | Recovery share |
+| `0x05` | Request for a recovery share |
 
 - A node resets a stream with a service byte that it does not know, with the error code 2. The connection stays open, and the node emits no event.
-- A node without a device proof does not know the services `0x02`, `0x03` and `0x04`.
+- A node without a device proof does not know the services `0x02` to `0x05`.
 - A node waits at most 5 seconds for the service byte.
 - A node of a version before the service byte cannot ping a node of this version.
 
@@ -384,7 +386,7 @@ The message, all integers in big-endian:
 
 The root machine:
 
-- `recovery::create` gives the next key and the shares of the devices. `share::seal_pending` seals each share to its device, signs it with the current root key and writes it to `NodeConfig::pending_shares`, one file for each device. It consumes the shares, and they are wiped. It refuses a signer that is not the current key of the log. No command calls these two yet. The log must commit to the key that `create` returns, so the log is made between the two calls.
+- `recovery::create` gives the next key and the shares of the devices. `share::seal_pending` seals each share to its device, signs it with the current root key and writes it to `NodeConfig::pending_shares`, one file for each device. It consumes the shares, and they are wiped. It refuses a signer that is not the current key of the log. The log must commit to the key that `create` returns, so the log is made between the two calls. `RootStore` calls them in its quorum operations.
 - After a good hello, in each direction, a node that has a file for the peer opens a stream with the service byte `0x04`. It sends the length of the message as a u16 and the message.
 - The device answers one byte. `0x01`: it stored the share. `0x02`: it holds this set or a newer one. `0x00`: it refuses.
 - After `0x01` or `0x02` the node removes the file, if the file still holds the same message, and emits `ShareDelivered`. After `0x00`, an unknown byte, or no answer in 5 seconds, the file stays and the node emits `ShareSyncFailed`. The node sends the share again at the next hello.
@@ -397,6 +399,53 @@ The device:
 - A set is newer if its `root_seq` is higher, or if the `root_seq` is equal and the number of the set is higher. A newer set replaces the stored one. An equal or an older set changes nothing, and the device answers `0x02`.
 - The device stores the message as it came in `NodeConfig::share_file`, and emits `ShareStored`. A node without that file refuses each share. The check and the write run off the async runtime.
 - To use the share, a later task reads the file, verifies the message with the key log again and opens it with the node key.
+
+## Quorum operations
+
+[ADR 0008](adr/0008-recovery.md) decides the rules. The modules are `quorum` (the state, the request and the answer), `sync::lend` (the exchange and the approval) and `root_store::quorum` (the operations).
+
+The state is the file `quorum.state` in the root directory: version `0x01`, the number of the root key (u32), the number of the set (u32), the threshold, the count of devices (u16), and for each device its `NodeId` and its position. `RootStore::quorum()` returns it as a `QuorumState`. The devices are the devices of the registry that are not revoked, without the machine of the store. The positions are 1, 2, 3 and so on, in the order of the registry.
+
+The request, all integers in big-endian:
+
+| Field | Bytes |
+|---|---|
+| Version, `0x01` | 1 |
+| `PersonId` | 32 |
+| `root_seq` | 4 |
+| Number of the set | 4 |
+| Nonce, random | 32 |
+| `NodeId` of the node that asks | 32 |
+| Length of the signature | 2 |
+| Signature of the current root key, context `thenet/share-request/v1` | as the length says |
+
+- `RootStore::share_call(requester, passphrase)` makes the request with a new nonce, as a `ShareCall`. The digest of the request is SHA-256 over `frame("thenet/share-call/v1", request)`. `ShareCall::code()` gives 6 digits from the digest.
+- `node.collect_shares(call, limit)` connects to each device of the call at the same time. On each connection it first sends the share that waits for that device, if one does. Then it opens a stream with the service byte `0x05` and sends the length of the request as a u16 and the request. It returns when as many devices as the threshold less one gave their share, and closes the other connections. With fewer, the error is `TooFewShares`.
+- The device reads at most 8 KiB. It refuses a request of another person, of another `root_seq` than its key log, without the signature of the current root key of its log, or with another node in it than the node that sent it. It refuses if it holds no valid share. If it holds a share of another set, it answers `0x02` and the number of its set.
+- Then the request goes to the person. `node.share_requests()` returns the stream of `ShareRequest` values, each with `peer()`, `code()`, `approve()` and `reject()`. Dropping a request rejects it. A node without a reader of that stream refuses at once. The node waits 2 minutes for the person. `approve()` returns `false` if the answer came after that time.
+- At most one request waits for the person. The node refuses each other request in that time, with no question. After a rejection, a dropped request or an expired one, the node refuses each request of the same peer for 60 seconds, with no question. An approval starts no such time.
+- After the approval the device answers `0x01`, the number of the set, the threshold, the position and the sealed `y`. The seal is the seal of the share delivery, to the node key of the node that asks. The associated data is `0x02`, the set, the threshold, the position, the `NodeId` of the device and the digest of the request. The device emits `ShareGiven`. Each other answer is `0x00`, and the device emits `ShareSyncFailed`.
+- The node that asks opens the answer with its node key and with its own request. It checks the set, the threshold and the position against the call. So an answer for another request, from another device or for another position does not open.
+- The shares come back as a `CollectedShares`. Its `Debug` shows only the devices. The shares are wiped when it is dropped.
+
+The operations of `RootStore`:
+
+- `quorum_start(own, issued_at, passphrase, phrase, threshold)` is one rotation. It reveals the stored next key. `recovery::create` makes the key after it from a random seed, with set 1 for the devices. The new log commits to that key. The staged files of the rotation hold `quorum.state` and the directory `pending-shares` with the sealed shares, and no `next.key`. The step that commits the rotation removes the old `next.key` and replaces `pending-shares`.
+- `quorum_rotate(own, issued_at, passphrase, phrase, collected)` restores the next key from the phrase and the collected shares. `recover` checks it against the key log. The rest is the same rotation: a new seed, set 1, new certificates, the revocation list signed again.
+- `quorum_renew(own, passphrase, phrase, collected)` restores the seed in the same way and splits it again with the next number of the set, with the share of the phrase for that set as a given share. The current root key signs the new sealed shares. `quorum.state` and `pending-shares` are replaced in one step under the lock of a rotation. Nothing else changes.
+- Each of the three needs at least two devices, and at least as many as the threshold less one. Otherwise the error is `TooFewDevices` and nothing changes.
+- The collected shares must be of the set and of the root key of the store. A wrong phrase gives `RecoveryMismatch` or `SharesDoNotCombine`, and nothing changes.
+- `RootStore::rotate` in quorum mode returns `NextNotOnDevice`, as before.
+- `RootStore::revoke` removes the sealed share that waits for the revoked device.
+- The derivation of the share of the phrase is slow: one Argon2id run for each operation. A caller in async code uses `spawn_blocking`.
+
+The CLI:
+
+- `net root quorum start [--threshold N]` checks the devices, asks for the word `quorum` and the passphrase, makes a phrase, prints it one time on standard output and asks the person to type it again. Then it calls `quorum_start`. `--yes` skips the word `quorum`. It does not skip the second typing of the phrase: that is the only check that the person wrote the phrase down. With `NET_RECOVERY_PHRASE`, the command uses that phrase, prints no phrase and asks for no second typing.
+- `net root rotate` in quorum mode and `net root quorum renew` ask for the passphrase and the phrase, start a node, print the 6 digits and collect the shares. Then they call `quorum_rotate` or `quorum_renew`. The phrase comes from the terminal without echo, or from `NET_RECOVERY_PHRASE`.
+- After the change, each of the three starts a node again and dials each device of the set, for at most 30 seconds. It counts the `ShareDelivered` events. With fewer devices than the threshold less one, it prints a warning in capital letters that names the devices without a share, and it exits with the code 1. The change stays. The other devices get their shares from a `net listen` on the machine.
+- `net listen` reads the requests. On a terminal it prints the node that asks and the 6 digits, and it gives the share only for `y` or `yes`. If the answer comes after the request expired, it prints `Too late: the request expired, nothing was given.` Without a terminal it rejects each request. `net dial` and `net devices` never give a share.
+- `net device revoke` in quorum mode tells the person to run `net root rotate`.
 
 ## Ping
 

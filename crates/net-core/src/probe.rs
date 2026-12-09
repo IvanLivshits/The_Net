@@ -113,7 +113,7 @@ pub(crate) async fn probe_one(endpoint: Endpoint, hello: Arc<Hello>, id: NodeId)
         .unwrap_or_else(ProbeStatus::Offline)
 }
 
-struct Closing(Connection);
+pub(crate) struct Closing(pub(crate) Connection);
 
 impl Drop for Closing {
     fn drop(&mut self) {
@@ -145,7 +145,7 @@ async fn check(
     })
 }
 
-async fn greeted(
+pub(crate) async fn greeted(
     endpoint: &Endpoint,
     hello: &Hello,
     id: NodeId,

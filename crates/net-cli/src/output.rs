@@ -375,6 +375,10 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
             "recovery share of set {set} for root key number {root_seq} delivered to {}",
             peer.short()
         ),
+        NetEvent::ShareGiven { to, root_seq, set } => format!(
+            "recovery share of set {set} for root key number {root_seq} given to {}",
+            to.short()
+        ),
         NetEvent::ShareSyncFailed { peer, reason } => format!(
             "[!] recovery share not moved with {}: {reason}",
             peer.short()
@@ -720,6 +724,14 @@ mod tests {
                 set: 3
             }),
             "recovery share of set 3 for root key number 2 delivered to bf585af6f8"
+        );
+        assert_eq!(
+            line(NetEvent::ShareGiven {
+                to: peer(),
+                root_seq: 2,
+                set: 3
+            }),
+            "recovery share of set 3 for root key number 2 given to bf585af6f8"
         );
         assert_eq!(
             line(NetEvent::ShareSyncFailed {

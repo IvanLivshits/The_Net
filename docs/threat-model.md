@@ -45,7 +45,17 @@ Recovery, as [ADR 0008](adr/0008-recovery.md) plans it. The code does not have i
 - In quorum mode with the threshold 2, two devices together restore the next key without the phrase. A thief of both gets the identity. Someone who has all shares but one can guess the phrase offline, at the cost above.
 - A full set of older shares restores the next key until a rotation changes it. So a lost or revoked device that holds a share needs a rotation.
 
-Delivery of the shares to the devices. The code has the delivery, and no command makes a set of shares yet:
+Theft of the root machine in quorum mode:
+
+- The machine holds the current root key, encrypted with the passphrase, and no `next.key`. It holds no share of its own. So the thief does not have the next key, and a rotation by the person locks the thief out.
+- The thief who also has the passphrase can sign requests for shares. A device gives its share only after the person approves on that device, with the 6 digits of the request on both screens. A person who approves a request that they did not start gives the thief a share. With the threshold 2, two such approvals on two devices give the thief the next key. A device shows one question at a time, and after a rejection or an expired request it shows no question from the same node for 60 seconds. This slows a thief who repeats requests. It does not stop a person who approves without a look at the code.
+- The phrase is required by honest software only. Software that the thief changed can combine the shares of devices at the threshold without the phrase. Only the approvals on the devices, with the code, stop it.
+- The thief with the current root key can issue certificates and revoke devices until the person rotates. This is as before.
+- After a rotation or a new set, the new shares exist only as encrypted messages on the root machine until the devices take them. The command delivers them at once, and it fails loudly if fewer devices than the threshold less one confirmed. If the machine is lost in that window, the identity cannot rotate or recover: the devices hold shares of an older key or of an older set. After the delivery, the phrase and those devices restore the key without the machine.
+- A recovery on a new machine has no command yet. Until it exists, a lost root machine means that the person cannot rotate, also with the phrase and all devices.
+- `NET_RECOVERY_PHRASE` gives the phrase to scripts. Other processes of the same user can read the environment.
+
+Delivery of the shares to the devices:
 
 - The root machine makes the shares in memory and encrypts each one to the node key of its device at once. It stores only the encrypted shares, in `root/pending-shares`, and removes each one when its device confirms that it stored the share. The root machine cannot open them with its own keys. So a thief of the root machine does not get the next key from these files today.
 - The encryption is classical: the Ed25519 node key becomes an X25519 key, as in libsodium, and the share is encrypted with XChaCha20-Poly1305. It is not post-quantum, and the root key is.

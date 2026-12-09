@@ -16,10 +16,12 @@ use crate::{
     issued::{self, IssuedDevice, MAX_DEVICES},
     passphrase::Passphrase,
     person::{InceptionRecord, PersonId},
+    recovery::{self, Recipe},
     revocation::{MAX_BYTES, MAX_NODES, RevocationList},
     root::{RootKey, RootPublicKey},
     rotation::KeyLog,
     sealed::{self, Policy},
+    share,
 };
 
 const CURRENT: &str = "current.key";
@@ -29,7 +31,10 @@ const KEY_LOG: &str = "key.log";
 const REVOKED: &str = "revoked.list";
 const DEVICES: &str = "devices.list";
 const BUNDLE: &str = "rotation.bundle";
+const QUORUM: &str = "quorum.state";
+const PENDING: &str = "pending-shares";
 
+mod quorum;
 mod rotate;
 
 pub use rotate::RotationReport;
@@ -40,6 +45,7 @@ pub use rotate::RotationReport;
 pub struct RootStore {
     dir: PathBuf,
     policy: Policy,
+    recipe: Recipe,
     #[cfg(test)]
     stop_after: Option<usize>,
 }
@@ -50,6 +56,7 @@ impl RootStore {
         Self {
             dir: dir.to_path_buf(),
             policy: Policy::standard(),
+            recipe: recovery::V1,
             #[cfg(test)]
             stop_after: None,
         }
@@ -60,6 +67,7 @@ impl RootStore {
         Self {
             dir: dir.to_path_buf(),
             policy: Policy::cheap(),
+            recipe: recovery::testing::SMALL,
             stop_after: None,
         }
     }
@@ -287,7 +295,8 @@ impl RootStore {
     /// higher. The current root key signs it. The new list replaces the stored one in one
     /// step, so a crash leaves the old list or the new one. `own` is the device that holds
     /// this store: it cannot revoke itself. A device that is already revoked is an error.
-    /// On an error nothing is written.
+    /// On an error nothing is written. A share of the quorum that waits for the device in
+    /// [`RootStore::pending_shares`] is removed.
     pub fn revoke(
         &self,
         node: NodeId,
@@ -337,6 +346,7 @@ impl RootStore {
             .write(&list.to_canonical_bytes())
             .and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
+        let _ = share::remove_pending(&self.dir.join(PENDING), node);
         Ok(list)
     }
 

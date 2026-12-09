@@ -158,6 +158,13 @@ fn refusal(code: u8) -> PairFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PairCode(u32);
 
+impl PairCode {
+    pub(crate) fn of(digest: &[u8; 32]) -> Self {
+        let [a, b, c, d, e, f, g, h, ..] = *digest;
+        Self((u64::from_be_bytes([a, b, c, d, e, f, g, h]) % CODE_MODULUS) as u32)
+    }
+}
+
 impl fmt::Display for PairCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:06}", self.0)
@@ -185,9 +192,7 @@ pub(crate) fn pair_proof(
 
 pub(crate) fn pair_code(secret: &[u8; SECRET_LENGTH], device: NodeId, issuer: NodeId) -> PairCode {
     let digest = hash(PAIR_CODE, &parties(secret, device, issuer));
-    let [a, b, c, d, e, f, g, h, ..] = digest;
-    let number = u64::from_be_bytes([a, b, c, d, e, f, g, h]) % CODE_MODULUS;
-    PairCode(number as u32)
+    PairCode::of(&digest)
 }
 
 fn parties(secret: &[u8; SECRET_LENGTH], device: NodeId, issuer: NodeId) -> Zeroizing<Vec<u8>> {

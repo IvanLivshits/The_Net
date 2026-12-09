@@ -99,15 +99,20 @@ pub fn own_text(own: OwnProof, proof: &Path) -> String {
     }
 }
 
-pub fn next_steps(bundle: &RotationBundle, own: NodeId) -> String {
+pub const KEEP_NEXT: &str =
+    "Keep a copy of the new next key off this device: `net root export --next`.";
+pub const NEXT_IN_QUORUM: &str =
+    "The next root key is not on this machine: your recovery phrase and your devices restore it.";
+
+pub fn next_steps(bundle: &RotationBundle, own: NodeId, quorum: bool) -> String {
     let others: Vec<&DeviceCert> = bundle
         .certs()
         .iter()
         .filter(|cert| cert.node() != own)
         .collect();
-    let mut text = String::from(
-        "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
-         Keep a copy of the new next key off this device: `net root export --next`.",
+    let mut text = format!(
+        "A device that got its proof before the registry existed has no new certificate. Pair it again.\n{}",
+        if quorum { NEXT_IN_QUORUM } else { KEEP_NEXT }
     );
     if others.is_empty() {
         return text;
@@ -365,7 +370,7 @@ mod tests {
         let machine = rotated_store(true);
         rotated(&machine.store, machine.own);
 
-        let text = next_steps(&bundle(&machine), machine.own);
+        let text = next_steps(&bundle(&machine), machine.own, false);
 
         assert_eq!(
             text,
@@ -394,15 +399,22 @@ mod tests {
         rotated(&machine.store, machine.own);
 
         assert_eq!(
-            next_steps(&bundle(&machine), machine.own),
+            next_steps(&bundle(&machine), machine.own, false),
             "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
              Keep a copy of the new next key off this device: `net root export --next`."
         );
+        assert_eq!(
+            next_steps(&bundle(&machine), machine.own, true),
+            "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
+             The next root key is not on this machine: your recovery phrase and your devices restore it."
+        );
         let other = Identity::generate().id();
-        assert!(next_steps(&bundle(&machine), other).ends_with(&format!(
-            "Devices with a new proof:\n  {}  desk",
-            machine.own.short()
-        )));
+        assert!(
+            next_steps(&bundle(&machine), other, false).ends_with(&format!(
+                "Devices with a new proof:\n  {}  desk",
+                machine.own.short()
+            ))
+        );
     }
 
     #[test]

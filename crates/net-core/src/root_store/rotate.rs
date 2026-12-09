@@ -5,7 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{BUNDLE, CURRENT, DEVICES, KEY_LOG, NEXT, REVOKED, RootStore, exists, replaces};
+use super::{
+    BUNDLE, CURRENT, DEVICES, KEY_LOG, NEXT, PENDING, QUORUM, REVOKED, RootStore, exists, replaces,
+};
 use crate::{
     backup::RootSlot,
     bundle::RotationBundle,
@@ -18,9 +20,15 @@ use crate::{
     id::NodeId,
     issued::{self, IssuedDevice},
     passphrase::Passphrase,
+    phrase::RecoveryPhrase,
+    quorum::{CollectedShares, MAX_DEVICES, QuorumState},
     revocation::RevocationList,
+    root::RootKey,
+    rotation::KeyLog,
     rotation::MAX_ROTATIONS,
     sealed,
+    shamir::{Share, os_random},
+    share::seal_pending,
 };
 
 const LOCK: &str = "rotation.lock";
@@ -28,7 +36,20 @@ const STAGING: &str = "rotation.new";
 const READY: &str = "rotation.ready";
 const MARK: &[u8] = b"rotation";
 const GUARDED: [&str; 2] = [REVOKED, DEVICES];
-const MOVED: [&str; 6] = [DEVICES, REVOKED, BUNDLE, NEXT, CURRENT, KEY_LOG];
+const NEXT_GONE: &str = "next.gone";
+const MOVED: [&str; 7] = [DEVICES, REVOKED, BUNDLE, QUORUM, NEXT, CURRENT, KEY_LOG];
+
+pub(super) enum Plan<'a> {
+    Stored,
+    Start {
+        phrase: &'a RecoveryPhrase,
+        threshold: u8,
+    },
+    Quorum {
+        phrase: &'a RecoveryPhrase,
+        collected: CollectedShares,
+    },
+}
 
 /// What a rotation of the root key did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,11 +145,46 @@ impl RootStore {
         issued_at: u64,
         passphrase: &Passphrase,
     ) -> Result<RotationReport> {
+        self.rotate_with(own, issued_at, passphrase, Plan::Stored)
+    }
+
+    pub(super) fn locked(&self) -> Result<Locked> {
+        let path = self.dir.join(LOCK);
+        let lock = match claim(&path, true) {
+            Ok(Claim::Taken(lock)) => lock,
+            Ok(Claim::Busy | Claim::Missing) => return Err(Error::RotationInProgress { path }),
+            Err(source) => return Err(Error::WriteFile { path, source }),
+        };
+        self.settle()?;
+        Ok(lock)
+    }
+
+    pub(super) fn rotate_with(
+        &self,
+        own: NodeId,
+        issued_at: u64,
+        passphrase: &Passphrase,
+        plan: Plan<'_>,
+    ) -> Result<RotationReport> {
         let status = self.status()?;
-        if !status.next_on_device() {
-            return Err(Error::NextNotOnDevice {
-                dir: self.dir.clone(),
-            });
+        let state = self.read_quorum()?;
+        match (&plan, &state) {
+            (Plan::Quorum { .. }, None) => {
+                return Err(Error::NotQuorumMode {
+                    dir: self.dir.clone(),
+                });
+            }
+            (Plan::Start { .. }, Some(_)) => {
+                return Err(Error::AlreadyQuorumMode {
+                    dir: self.dir.clone(),
+                });
+            }
+            (Plan::Stored | Plan::Start { .. }, _) if !status.next_on_device() => {
+                return Err(Error::NextNotOnDevice {
+                    dir: self.dir.clone(),
+                });
+            }
+            _ => {}
         }
         for name in GUARDED {
             let tmp = Replacing::tmp(&self.dir.join(name));
@@ -137,13 +193,7 @@ impl RootStore {
             }
         }
 
-        let path = self.dir.join(LOCK);
-        let lock = match claim(&path, true) {
-            Ok(Claim::Taken(lock)) => lock,
-            Ok(Claim::Busy | Claim::Missing) => return Err(Error::RotationInProgress { path }),
-            Err(source) => return Err(Error::WriteFile { path, source }),
-        };
-        self.settle()?;
+        let lock = self.locked()?;
         let mut work = Work {
             store: self,
             taken: Vec::new(),
@@ -177,8 +227,49 @@ impl RootStore {
 
         let stored = self.read_list(&log)?;
         let mut devices = self.read_devices()?;
-        let revealed = self.load_checked(RootSlot::Next, Some(passphrase), &log)?;
-        let (log, next) = log.rotate(&revealed)?;
+        let members = members(&devices, stored.as_ref(), own);
+        let old = log;
+        let (revealed, quorum) = match plan {
+            Plan::Stored => {
+                let revealed = self.load_checked(RootSlot::Next, Some(passphrase), &old)?;
+                (revealed, None)
+            }
+            Plan::Start { phrase, threshold } => {
+                enough(threshold, &members)?;
+                let revealed = self.load_checked(RootSlot::Next, Some(passphrase), &old)?;
+                (revealed, Some((phrase, threshold)))
+            }
+            Plan::Quorum { phrase, collected } => {
+                let state = self.read_quorum()?.ok_or_else(|| Error::NotQuorumMode {
+                    dir: self.dir.clone(),
+                })?;
+                collected.fits(&state, &old)?;
+                enough(state.threshold(), &members)?;
+                let revealed = self.recipe.recover(Some(phrase), &collected.shares, &old)?;
+                (revealed, Some((phrase, state.threshold())))
+            }
+        };
+        let (log, next, sets) = match quorum {
+            None => {
+                let (log, next) = old.rotate(&revealed)?;
+                (log, Some(next), None)
+            }
+            Some((phrase, threshold)) => {
+                let seq = old.root_seq().saturating_add(1);
+                let state = QuorumState::new(seq, 1, threshold, &members)?;
+                let (next, shares) = self.recipe.create(
+                    phrase,
+                    &revealed.public(),
+                    seq.saturating_add(1),
+                    threshold,
+                    &state.xs(),
+                    1,
+                    os_random,
+                )?;
+                let log = old.rotate_to(&revealed, &next.public())?;
+                (log, None, Some((state, shares)))
+            }
+        };
 
         let list = match &stored {
             Some(stored) => {
@@ -230,21 +321,30 @@ impl RootStore {
             own_reissued: certs.iter().any(|cert| cert.node() == own),
         };
 
-        let mut files = vec![
-            (CURRENT, sealed::seal(&revealed, passphrase, &self.policy)?),
-            (NEXT, sealed::seal(&next, passphrase, &self.policy)?),
-            (KEY_LOG, log.to_canonical_bytes()),
-        ];
+        let mut files = vec![(CURRENT, sealed::seal(&revealed, passphrase, &self.policy)?)];
+        if let Some(next) = &next {
+            files.push((NEXT, sealed::seal(next, passphrase, &self.policy)?));
+        }
+        files.push((KEY_LOG, log.to_canonical_bytes()));
+        if let Some((state, _)) = &sets {
+            files.push((QUORUM, state.encode()));
+            files.push((NEXT_GONE, Vec::new()));
+        }
         if let Some(list) = &list {
             files.push((REVOKED, list.to_canonical_bytes()));
         }
         if !devices.is_empty() {
             files.push((DEVICES, issued::encode(&devices)));
         }
-        files.push((BUNDLE, RotationBundle::new(log, certs).encode()));
+        files.push((BUNDLE, RotationBundle::new(log.clone(), certs).encode()));
 
         let staging = self.dir.join(STAGING);
         create_private_dir(&staging).map_err(|source| not_written(&staging, source))?;
+        if let Some((state, shares)) = sets {
+            let pending = staging.join(PENDING);
+            seal_pending(shares, &state.devices(), &log, &revealed, &pending)?;
+            work.step()?;
+        }
         for (name, bytes) in &files {
             let path = staging.join(name);
             write_synced(&path, bytes).map_err(|source| not_written(&path, source))?;
@@ -294,8 +394,51 @@ impl RootStore {
         Ok(())
     }
 
+    pub(super) fn commit(&self, files: &[(&str, Vec<u8>)], sealed: SealedSet<'_>) -> Result<()> {
+        let staging = self.dir.join(STAGING);
+        create_private_dir(&staging).map_err(|source| not_written(&staging, source))?;
+        let staged = (|| {
+            let (shares, state, log, signer) = sealed;
+            seal_pending(
+                shares,
+                &state.devices(),
+                log,
+                signer,
+                &staging.join(PENDING),
+            )?;
+            for (name, bytes) in files {
+                let path = staging.join(name);
+                write_synced(&path, bytes).map_err(|source| not_written(&path, source))?;
+            }
+            sync_parent(&staging.join(PENDING)).map_err(|source| not_written(&staging, source))?;
+            let ready = self.dir.join(READY);
+            rename(&staging, &ready)
+                .and_then(|()| sync_parent(&ready))
+                .map_err(|source| not_written(&ready, source))
+        })();
+        if staged.is_err() {
+            let _ = remove_dir_all(&staging);
+        }
+        staged?;
+        self.apply(&mut || Ok(()))
+    }
+
     fn apply(&self, step: &mut dyn FnMut() -> Result<()>) -> Result<()> {
         let ready = self.dir.join(READY);
+        if exists(&ready.join(NEXT_GONE))? {
+            let next = self.dir.join(NEXT);
+            remove_if_present(&next).map_err(|source| not_written(&next, source))?;
+            step()?;
+        }
+        let pending = ready.join(PENDING);
+        if exists(&pending)? {
+            let target = self.dir.join(PENDING);
+            if exists(&target)? {
+                remove_dir_all(&target).map_err(|source| not_written(&target, source))?;
+            }
+            rename(&pending, &target).map_err(|source| not_written(&target, source))?;
+            step()?;
+        }
         for name in MOVED {
             let target = self.dir.join(name);
             match rename(ready.join(name), &target) {
@@ -311,6 +454,36 @@ impl RootStore {
             .map_err(|source| not_written(&ready, source))?;
         step()
     }
+}
+
+pub(super) type SealedSet<'a> = (Vec<Share>, &'a QuorumState, &'a KeyLog, &'a RootKey);
+
+pub(super) fn members(
+    devices: &[IssuedDevice],
+    revoked: Option<&RevocationList>,
+    own: NodeId,
+) -> Vec<NodeId> {
+    let mut members: Vec<NodeId> = Vec::new();
+    for device in devices {
+        let node = device.node();
+        let out = node == own || revoked.is_some_and(|list| list.contains(&node));
+        if !out && !members.contains(&node) {
+            members.push(node);
+        }
+    }
+    members
+}
+
+pub(super) fn enough(threshold: u8, members: &[NodeId]) -> Result<()> {
+    let need = usize::from(threshold).saturating_sub(1).max(2);
+    if threshold < 2 || members.len() < need || members.len() > MAX_DEVICES {
+        return Err(Error::TooFewDevices {
+            threshold,
+            have: members.len(),
+            need,
+        });
+    }
+    Ok(())
 }
 
 fn busy(name: &str, path: PathBuf) -> Error {

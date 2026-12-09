@@ -2579,6 +2579,33 @@ fn root_rotate_without_a_terminal_and_without_yes_changes_nothing() {
 }
 
 #[test]
+fn root_quorum_refuses_an_identity_that_cannot_use_it_and_changes_nothing() {
+    let paired = paired("quorum-refused");
+    let dir = &paired.machine.dir;
+    let before = (files(&dir.file("root")), plain_files(&dir.0));
+
+    let output = paired.machine.run(&["root", "quorum", "renew"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert_eq!(
+        stderr(&output),
+        "Error: this identity is not in quorum mode. Nothing was changed. \
+         See `net root quorum start`.\n"
+    );
+
+    let output = paired.machine.run(&["root", "quorum", "start", "--yes"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert_eq!(
+        stderr(&output),
+        "Error: a quorum with the threshold 2 needs at least 2 other devices that are not \
+         revoked, and this identity has 1. The threshold is at least 2. Nothing was changed.\n\
+         Add a device with `net pair invite` first.\n"
+    );
+    assert_eq!((files(&dir.file("root")), plain_files(&dir.0)), before);
+}
+
+#[test]
 fn root_rotate_moves_the_machine_to_the_next_key_and_reports_it() {
     let paired = paired("rotate");
     let dir = &paired.machine.dir;

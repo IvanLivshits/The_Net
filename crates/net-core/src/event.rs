@@ -184,6 +184,16 @@ pub enum NetEvent {
         /// The number of the set of shares.
         set: u32,
     },
+    /// The person approved a request, and the node gave its share to the machine that
+    /// holds the root keys.
+    ShareGiven {
+        /// The node that got the share.
+        to: NodeId,
+        /// The number of the root key of the share.
+        root_seq: u32,
+        /// The number of the set of shares.
+        set: u32,
+    },
     /// A share did not reach its device, or the node did not take a share.
     ShareSyncFailed {
         /// The peer of the exchange.
