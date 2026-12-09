@@ -233,10 +233,24 @@ pub enum RootCmd {
     )]
     Status,
     #[command(
-        about = "Print the backup string of a root key, to keep a copy off this device",
+        about = "Make a backup of the identity, to keep a copy off this device",
+        long_about = "Make a backup of the identity, to keep a copy off this device.\n\n\
+                      `--out <FILE>` writes the backup file: the key log, the mode, the current root key, \
+                      and the next root key if this machine stores it. Use it for every identity that \
+                      rotated or has a recovery phrase. `--current` and `--next` print the short backup \
+                      string of one key, only for an identity without rotations and without a phrase. \
+                      An identity in quorum mode has no backup file: its recovery phrase and its devices \
+                      are the backup. A backup is a secret in plain text.",
         group(ArgGroup::new("slot").required(true).multiple(false))
     )]
     Export {
+        #[arg(
+            long,
+            group = "slot",
+            value_name = "FILE",
+            help = "Write the backup file of the identity to a new file"
+        )]
+        out: Option<PathBuf>,
         #[arg(long, group = "slot", help = "Export the current root key")]
         current: bool,
         #[arg(
@@ -246,8 +260,17 @@ pub enum RootCmd {
         )]
         next: bool,
     },
-    #[command(about = "Restore an identity from its two backup strings, read from standard input")]
+    #[command(
+        about = "Restore an identity from a backup file, or from its two backup strings on standard input"
+    )]
     Import {
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "The backup file that `net root export --out` wrote. \
+                    Without it, the two backup strings are read from standard input"
+        )]
+        from: Option<PathBuf>,
         #[arg(
             long,
             value_name = "PERSON_ID",
@@ -534,7 +557,7 @@ mod tests {
     fn parse_export(flags: &[&str]) -> Result<RootSlot, clap::Error> {
         let args = ["net", "root", "export"].iter().chain(flags);
         let Cmd::Root {
-            cmd: RootCmd::Export { current, next },
+            cmd: RootCmd::Export { current, next, .. },
         } = Cli::try_parse_from(args)?.cmd
         else {
             panic!("expected root export");
@@ -568,7 +591,7 @@ mod tests {
     fn parse_import(args: &[&str]) -> Result<Option<String>, clap::Error> {
         let args = ["net", "root", "import"].iter().chain(args);
         let Cmd::Root {
-            cmd: RootCmd::Import { expect },
+            cmd: RootCmd::Import { expect, .. },
         } = Cli::try_parse_from(args)?.cmd
         else {
             panic!("expected root import");

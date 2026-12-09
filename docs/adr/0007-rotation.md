@@ -25,7 +25,7 @@ A person has a current root key and a commitment to the next one ([ADR 0003](000
 - A running node takes a newer proof and a newer bundle from their files, as it takes a newer revocation list. So the node of the root machine learns of a rotation without a new start.
 - Two valid records with one `seq` are a conflict: the next key leaked. A node that sees a conflict keeps its own log, takes neither record, closes the connection and reports the conflict loudly.
 - The two branches of a conflict cannot be told apart, because one key signed both. The person rotates again at once on their own branch: the attacker does not know the next key of that branch. The devices on that branch take the longer log. The person resets each device that took the other branch and pairs it again.
-- Recovery is a rotation on a new machine, with the next key from a phrase or from shares ([ADR 0008](0008-recovery.md)), or from a backup of the key. It needs the key log: from a device of the person, or from a backup that holds the log. The backup string of a key does not hold the log today (task 1.4.9).
+- Recovery is a rotation on a new machine, with the next key from a phrase or from shares ([ADR 0008](0008-recovery.md)), or from a backup of the key. It needs the key log: from a device of the person, or from a backup file, which holds the log (`net root export --out`). The short backup string of a key does not hold the log, so it exists only for an identity without rotations.
 
 ## Consequences
 

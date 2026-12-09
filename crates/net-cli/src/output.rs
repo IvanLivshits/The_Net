@@ -2,7 +2,7 @@ use std::{io, path::Path, time::Duration};
 
 use net_core::{
     Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, PersonId,
-    RevocationList, RootSlot, RootStatus, Route,
+    RevocationList, RootMode, RootSlot, RootStatus, Route,
 };
 
 use crate::status::next_key_text;
@@ -41,6 +41,20 @@ pub fn root_refusal(error: &Error) -> Option<String> {
         Error::NextNotOnDevice { dir } => Some(format!(
             "the next key is not on this device ({}). Nothing to export.",
             dir.display()
+        )),
+        Error::BackupNeedsFile { .. } => Some(
+            "this identity has rotations or a recovery phrase, so a backup string cannot restore it. \
+             Write the backup file: `net root export --out <FILE>`."
+                .to_string(),
+        ),
+        Error::NoBackupInQuorumMode { .. } => Some(
+            "this identity is in quorum mode and has no backup file. \
+             Your recovery phrase and your devices are the backup: \
+             `net root recover` restores the identity on a new machine with them. Nothing was written."
+                .to_string(),
+        ),
+        Error::InvalidBackupFile(reason) => Some(format!(
+            "this is not a valid backup file: {reason}. Nothing was changed."
         )),
         Error::WrongRootSlot { .. } => {
             Some("the first line must be the current key and the second the next key.".to_string())
@@ -97,6 +111,24 @@ pub fn import_notice(dir: &Path) -> String {
         "Root keys stored in {}\n\
          Anyone who has this directory controls your identity.",
         dir.display()
+    )
+}
+
+pub fn backup_notice(path: &Path, mode: RootMode) -> String {
+    let holds = match mode {
+        RootMode::Phrase => {
+            "It holds the key log and the current root key. It holds no next key: \
+             your recovery phrase gives it, and a rotation after an import asks for the phrase."
+        }
+        _ => "It holds the key log and the root keys that this machine stores.",
+    };
+    format!(
+        "Backup written to {}\n{holds}\n\
+         The file is a secret in plain text: anyone who has it controls your identity.\n\
+         Keep it off this device and do not send it in a chat or by email.\n\
+         It does not hold the list of your devices or the revocation list.\n\
+         Make a new backup after each rotation: an older file restores an older root key.",
+        path.display()
     )
 }
 

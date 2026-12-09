@@ -4,10 +4,137 @@ use data_encoding::BASE32_NOPAD_NOCASE;
 use zeroize::Zeroizing;
 
 use crate::{
-    domain::{BACKUP, hash},
+    domain::{BACKUP, BACKUP_FILE, hash},
     error::{Error, Result},
     root::{RootAlgorithm, RootKey},
+    rotation::KeyLog,
 };
+
+const MAGIC: &[u8; 4] = b"tnkb";
+const FILE_VERSION: u8 = 0x02;
+const STORED: u8 = 0x00;
+const PHRASE: u8 = 0x01;
+const PHRASE_TEST: u8 = 0xF1;
+const DIGEST: usize = 32;
+
+pub(crate) const MAX_FILE: u64 = 256 * 1024;
+pub(crate) const TOO_LARGE: &str = "the file is too large for a backup";
+pub(crate) const NOT_A_FILE: &str = "the file does not start as a backup file";
+pub(crate) const UNKNOWN_VERSION: &str = "the version is not known";
+pub(crate) const DAMAGED: &str = "the check value does not match, so the file is damaged";
+pub(crate) const CUT_SHORT: &str = "the file ends too early";
+pub(crate) const UNKNOWN_MODE: &str = "the mode is not known";
+pub(crate) const BAD_LOG: &str = "the key log is not valid";
+pub(crate) const BAD_KEY: &str = "a root key is not valid";
+pub(crate) const FOREIGN_KEY: &str = "a root key does not belong to the key log";
+pub(crate) const NEXT_WITH_PHRASE: &str = "a next key comes with the mark of phrase mode";
+pub(crate) const TRAILING: &str = "bytes follow the last key";
+
+fn bad(reason: &'static str) -> Error {
+    Error::InvalidBackupFile(reason)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackupMode {
+    Stored,
+    Phrase { test: bool },
+}
+
+pub(crate) struct Backup {
+    pub(crate) mode: BackupMode,
+    pub(crate) log: KeyLog,
+    pub(crate) current: RootKey,
+    pub(crate) next: Option<RootKey>,
+}
+
+impl Backup {
+    pub(crate) fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let log = self.log.to_canonical_bytes();
+        let mut bytes = Zeroizing::new(Vec::with_capacity(log.len() + 4096));
+        bytes.extend_from_slice(MAGIC);
+        bytes.push(FILE_VERSION);
+        bytes.push(match self.mode {
+            BackupMode::Stored => STORED,
+            BackupMode::Phrase { test: false } => PHRASE,
+            BackupMode::Phrase { test: true } => PHRASE_TEST,
+        });
+        bytes.extend_from_slice(&(log.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&log);
+        for key in [Some(&self.current), self.next.as_ref()] {
+            let secret = key.map(RootKey::to_secret_bytes).unwrap_or_default();
+            bytes.extend_from_slice(&(secret.len() as u16).to_be_bytes());
+            bytes.extend_from_slice(&secret);
+        }
+        let digest = hash(BACKUP_FILE, &bytes);
+        bytes.extend_from_slice(&digest);
+        bytes
+    }
+
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self> {
+        let (magic, _) = bytes.split_first_chunk::<4>().ok_or(bad(NOT_A_FILE))?;
+        if magic != MAGIC {
+            return Err(bad(NOT_A_FILE));
+        }
+        let split = bytes.len().checked_sub(DIGEST).ok_or(bad(CUT_SHORT))?;
+        let (body, digest) = bytes.split_at_checked(split).ok_or(bad(CUT_SHORT))?;
+        let [_, _, _, _, version, mode, rest @ ..] = body else {
+            return Err(bad(CUT_SHORT));
+        };
+        if *version != FILE_VERSION {
+            return Err(bad(UNKNOWN_VERSION));
+        }
+        if hash(BACKUP_FILE, body) != digest {
+            return Err(bad(DAMAGED));
+        }
+        let mode = match *mode {
+            STORED => BackupMode::Stored,
+            PHRASE => BackupMode::Phrase { test: false },
+            PHRASE_TEST => BackupMode::Phrase { test: true },
+            _ => return Err(bad(UNKNOWN_MODE)),
+        };
+
+        let (length, rest) = rest.split_first_chunk::<4>().ok_or(bad(CUT_SHORT))?;
+        let (log, rest) = rest
+            .split_at_checked(u32::from_be_bytes(*length) as usize)
+            .ok_or(bad(CUT_SHORT))?;
+        let log = KeyLog::from_canonical_bytes(log).map_err(|_| bad(BAD_LOG))?;
+
+        let (current, rest) = secret(rest)?;
+        let (next, rest) = secret(rest)?;
+        if !rest.is_empty() {
+            return Err(bad(TRAILING));
+        }
+        let current = current.ok_or(bad(BAD_KEY))?;
+        if current.public() != *log.current() {
+            return Err(bad(FOREIGN_KEY));
+        }
+        match (&next, mode) {
+            (Some(next), BackupMode::Stored) if !log.commits_to(&next.public()) => {
+                return Err(bad(FOREIGN_KEY));
+            }
+            (Some(_), BackupMode::Phrase { .. }) => return Err(bad(NEXT_WITH_PHRASE)),
+            _ => {}
+        }
+        Ok(Self {
+            mode,
+            log,
+            current,
+            next,
+        })
+    }
+}
+
+fn secret(bytes: &[u8]) -> Result<(Option<RootKey>, &[u8])> {
+    let (length, rest) = bytes.split_first_chunk::<2>().ok_or(bad(CUT_SHORT))?;
+    let (secret, rest) = rest
+        .split_at_checked(usize::from(u16::from_be_bytes(*length)))
+        .ok_or(bad(CUT_SHORT))?;
+    if secret.is_empty() {
+        return Ok((None, rest));
+    }
+    let key = RootKey::from_secret_bytes(secret).map_err(|_| bad(BAD_KEY))?;
+    Ok((Some(key), rest))
+}
 
 const VERSION: u8 = 0x01;
 const CURRENT_ID: u8 = 0x01;

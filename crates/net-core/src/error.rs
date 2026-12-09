@@ -371,6 +371,25 @@ pub enum Error {
     #[error("the text is not a backup of a root key")]
     InvalidBackup,
 
+    /// The bytes are not a backup file of an identity, or the file is damaged.
+    #[error("this is not a valid backup file: {0}")]
+    InvalidBackupFile(&'static str),
+
+    /// The identity has rotations or a recovery phrase, so its backup is a file with the
+    /// key log and not a short string.
+    #[error("the backup of {} is a file with the key log, not a string", .dir.display())]
+    BackupNeedsFile {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
+
+    /// The identity is in quorum mode. Its backup is the recovery phrase and the devices.
+    #[error("{} is in quorum mode and has no backup file", .dir.display())]
+    NoBackupInQuorumMode {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
+
     /// The checksum of a backup does not match. A character was mistyped.
     #[error("the backup has a mistyped character: its checksum does not match")]
     BackupChecksum,

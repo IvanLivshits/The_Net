@@ -78,16 +78,33 @@ net root phrase check
 
 The command prints `matches` or `does not match`. In phrase mode it works offline. In quorum mode this machine holds nothing to compare the phrase with, so run `net listen` on a device and answer `y` there, as for a rotation. The status reminds you 90 days after the last check. A phrase from `NET_RECOVERY_PHRASE` does not count as a check.
 
-Print the backup string of a root key, to keep a copy off this device.
+Make a backup of the identity, to keep a copy off this device.
+
+```
+net root export --out identity.backup
+```
+
+The command asks for the passphrase and writes a new file. It never replaces a file. The file holds the key log, the mode of the identity, the current root key, and the next root key if this machine stores it. In phrase mode it holds no next key: the recovery phrase gives it. The file is a secret in plain text, without the passphrase: anyone who has it controls your identity. It does not hold the list of your devices or the revocation list. Make a new backup after each rotation: an older file restores an older root key.
+
+An identity in quorum mode has no backup file. Its recovery phrase and its devices are the backup, and `net root recover` restores it.
+
+Restore the identity on another machine from the backup file.
+
+```
+net root import --from identity.backup
+net root import --from identity.backup --expect <PERSON_ID>
+```
+
+The identity comes back with its rotations and its mode. In phrase mode the next `net root rotate` asks for the phrase.
+
+An identity without rotations and without a recovery phrase also has a short backup string for each key. An identity that rotated or has a phrase refuses these two commands and names `--out`.
 
 ```
 net root export --current
 net root export --next
 ```
 
-The command asks for the passphrase. The string starts with `tnk_`. It is the secret key in plain text, without the passphrase: anyone who has it controls your identity. Only the string goes to standard output. The command exports only a key that belongs to the stored identity.
-
-Restore the identity on another device from the two backup strings.
+The string starts with `tnk_`. It is the secret key in plain text. Only the string goes to standard output. Restore the identity from the two strings.
 
 ```
 net root import
@@ -100,7 +117,7 @@ With `--expect`, the command fails if the keys belong to another person. The roo
 
 A script can give the passphrase in the environment variable `NET_ROOT_PASSPHRASE`. The command then does not ask. Other processes of the same user can read the environment, so use the variable only for tests and scripts.
 
-A root directory that an older version made holds plain keys, and `net root show` prints `encrypted: no` for it. To encrypt the keys, import them into a new directory and then replace the old one. `net root export` prints plain secrets, so send them through a pipe and not into a file.
+A root directory that an older version made holds plain keys, and `net root show` prints `encrypted: no` for it. To encrypt the keys, import them into a new directory and then replace the old one. `net root export` prints plain secrets, so send them through a pipe and not into a file. If the identity already rotated, use `net root export --out <FILE>` and `net root import --from <FILE>`, and remove the file after the import.
 
 ```
 { net root export --current; net root export --next; } | net --root-dir ~/.thenet/root-new root import
@@ -229,7 +246,7 @@ The command prints one line: `Rotated to root key number 1. 2 devices got a new 
 
 After a rotation:
 
-- With a stored next key only: keep a copy of the new next key off this device with `net root export --next`. In phrase mode and in quorum mode no file holds the next key, and the command says so.
+- With a stored next key or in phrase mode: make a new backup with `net root export --out <FILE>` and keep it off this device. An older backup restores an older root key. In quorum mode there is no backup file: the phrase and the devices are the backup.
 - The machine stores its own new proof. A `net listen` that runs on it takes the new proof by itself in a few seconds.
 - Your other devices take their new proofs by themselves. A device catches up the next time it connects to this machine, or to a device that already caught up. So a phone that was off can catch up from the laptop while this machine is off. `net listen` prints `[^] <key> caught up` on the device that gave the proof, and `[^] this device caught up from <key>` on the device that took it. `net dial` and `net devices` do the same and then go on.
 - If two of your devices know different rotations with the same number, they stop and `net listen` prints `[!!] KEY LOG CONFLICT`. Somebody else then holds one of your root keys. Rotate again on the machine that holds the root keys, and reset and pair again each device that reports the conflict with it.

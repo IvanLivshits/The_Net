@@ -72,7 +72,8 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 
 - Recovery needs the key log: it gives the current root public key and the number for the salt, and the new rotation record continues it.
 - Each device of the person holds the log in its device proof. So any own device gives it, also a device with the limited role.
-- A backup that holds the log gives it too.
+- A backup file gives it too. `net root export --out` writes the key log, the mode and the root keys that the machine stores. `net root import --from` restores them, and the next rotation in phrase mode asks for the phrase.
+- Quorum mode has no backup file. A file with the current root key next to the devices would be a second way to the identity that needs no approval.
 - If all devices are lost and no backup holds the log, recovery is not possible. The phrase and the `PersonId` alone are not enough. Part 2 lifts this limit with a pointer in the DHT (ADR 0007).
 
 ### Quorum shares
@@ -126,7 +127,7 @@ The machine that holds the root keys is lost. The person has the phrase and at l
 - The mode is not asked. If a helper gave a share of the current root key, the identity is in quorum mode: the phrase and the shares of as many devices as the threshold less one restore the next key. Each such device runs `net device help-recover`, and the new machine takes all the invites in one command. Without a share, the phrase alone must give the key.
 - The restored key is always compared with the commitment of the key log before a file is written.
 - A phrase that fails without a share has two possible causes, and the error names both: the phrase is wrong, or the identity is in quorum mode and the helper holds no share.
-- An identity with a stored next key is not recovered this way. Its two backup strings restore it with `net root import`.
+- An identity with a stored next key is not recovered this way. Its backup file restores it with `net root import --from`. Its two backup strings restore it only if it never rotated.
 - The recovery has two steps. The first step checks everything and writes nothing: it gives the restored key, the longest log and the candidate devices. The candidates are the devices of the bundles and the helpers themselves, without the devices that a revocation list of a helper names. With several helpers the lists are joined.
 - A helper can miss a revocation that came after it was last online. So the person sees the candidates, with name, role and short key, and names the devices to drop. The machine that was lost is a candidate too: the person drops it. Without a terminal the command needs `--keep-all`.
 - The second step rotates. The restored key becomes the current key. In phrase mode the key after it comes from the same phrase. In quorum mode it comes from a new seed with a new set, number 1, for the devices that stay. If fewer than two other devices stay, the identity becomes phrase mode with the same phrase, and the command says so.
@@ -164,7 +165,8 @@ The machine that holds the root keys is lost. The person has the phrase and at l
 
 - `RootStore::rotate` needs `next.key` on the machine and returns `NextNotOnDevice` without it. Quorum mode has `RootStore::quorum_rotate`, which gets the next key from the phrase and the collected shares. Phrase mode has `RootStore::phrase_rotate`, which derives it from the phrase.
 - A rotation in quorum mode without the phrase, with a new phrase, is task 1.4.11.
-- A recovery without the phrase is task 1.4.11. A recovery with no device, from a backup that holds the key log, is task 1.4.9.
+- A recovery without the phrase is task 1.4.11. A recovery with no device needs a backup file: `net root import --from`, and then a rotation.
 - The key log holds at most 16 rotations (`MAX_ROTATIONS` in `rotation.rs`). The move to phrase mode and each revocation in quorum mode spend them.
-- The backup string `tnk_` holds one key and not the key log. Task 1.4.9 adds a backup that holds the log.
+- The backup string `tnk_` holds one key and not the key log. `RootStore::export` gives it only for an identity with a stored next key and no rotations. Every other identity gets the backup file, which holds the log. A hybrid log with 16 rotations is about 90 KB, so the backup with the log is a file and not a string.
+- A backup file is as old as its last rotation. A file from before a rotation restores a root key that is no longer the current one, and that key controls nothing.
 - The seal of a share is classical. A hybrid seal with ML-KEM next to X25519 needs a new dependency.

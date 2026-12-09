@@ -257,8 +257,8 @@ fn help_describes_every_command_and_flag() {
         "Create a new identity: a root key, a recovery phrase and the id of the person",
         "Derive the next root key from a recovery phrase and store it nowhere",
         "Show the stored identity and check that its keys belong to it",
-        "Print the backup string of a root key, to keep a copy off this device",
-        "Restore an identity from its two backup strings, read from standard input",
+        "Make a backup of the identity, to keep a copy off this device",
+        "Restore an identity from a backup file, or from its two backup strings on standard input",
         "Move to the next root key and make a new certificate for each device",
         "Print the new proof of a device, as the last rotation made it",
     ] {
@@ -824,7 +824,7 @@ const WARNING: &str = "in plain text";
 #[test]
 fn root_export_prints_only_the_backup_string_on_stdout() {
     let dir = TempDir::new("export");
-    root(&dir, &["init"]);
+    stored(&dir);
 
     let export = root(&dir, &["export", "--current"]);
 
@@ -3048,7 +3048,13 @@ fn root_init_makes_an_identity_in_phrase_mode_and_stores_no_next_key_and_no_phra
          Your recovery phrase is the backup.\n"
     );
     let current = root(&dir, &["export", "--current"]);
-    assert!(current.status.success(), "{}", stderr(&current));
+    assert_eq!(current.status.code(), Some(1));
+    assert!(stdout(&current).is_empty());
+    assert!(
+        stderr(&current).contains("net root export --out <FILE>"),
+        "{}",
+        stderr(&current)
+    );
 
     let wrong = net_env(&dir.file("node.key"), &root_dir)
         .env("NET_RECOVERY_PHRASE", OTHER_PHRASE)
@@ -3614,4 +3620,220 @@ fn help_describes_the_status_and_the_phrase_check() {
         assert!(check.contains(text), "missing `{text}` in:\n{check}");
     }
     assert!(!key_file.exists());
+}
+
+fn export_to(dir: &TempDir, root_dir: &str, file: &Path) -> Output {
+    net_env(&dir.file("node.key"), &dir.file(root_dir))
+        .args(["root", "export", "--out"])
+        .arg(file)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn import_from(dir: &TempDir, root_dir: &str, file: &Path, extra: &[&str]) -> Output {
+    net_env(&dir.file("node.key"), &dir.file(root_dir))
+        .args(["root", "import", "--from"])
+        .arg(file)
+        .args(extra)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_backup_file_restores_a_phrase_identity_that_rotated_and_it_rotates_with_the_phrase() {
+    let dir = TempDir::new("backup-phrase");
+    let person = person(&dir);
+    let rotated = root(&dir, &["rotate", "--yes"]);
+    assert!(rotated.status.success(), "{}", stderr(&rotated));
+    let file = dir.file("identity.backup");
+
+    let export = export_to(&dir, "root", &file);
+
+    assert!(export.status.success(), "{}", stderr(&export));
+    assert!(stdout(&export).is_empty());
+    let err = stderr(&export);
+    for text in [
+        "Backup written to ",
+        "It holds no next key: your recovery phrase gives it",
+        "The file is a secret in plain text",
+        "It does not hold the list of your devices or the revocation list.",
+    ] {
+        assert!(err.contains(text), "missing `{text}` in:\n{err}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let bytes = std::fs::read(&file).unwrap();
+    assert_eq!(&bytes[..5], b"tnkb\x02");
+
+    let again = export_to(&dir, "root", &file);
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        stderr(&again).contains("already exists"),
+        "{}",
+        stderr(&again)
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+
+    let import = import_from(&dir, "copy", &file, &["--expect", &person]);
+    assert!(import.status.success(), "{}", stderr(&import));
+    assert_eq!(stdout(&import).trim_end(), person);
+    let copy = dir.file("copy");
+    assert!(!copy.join("next.key").exists());
+    assert_eq!(
+        std::fs::read(copy.join("key.log")).unwrap(),
+        std::fs::read(dir.file("root").join("key.log")).unwrap()
+    );
+    let show = net_env(&dir.file("node.key"), &copy)
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+    assert!(stdout(&show).contains("next key : from the recovery phrase\n"));
+
+    let wrong = net_env(&dir.file("node.key"), &copy)
+        .env("NET_RECOVERY_PHRASE", OTHER_PHRASE)
+        .args(["root", "rotate", "--yes"])
+        .output()
+        .unwrap();
+    assert!(stderr(&wrong).ends_with(WRONG_PHRASE), "{}", stderr(&wrong));
+    let right = net_env(&dir.file("node.key"), &copy)
+        .args(["root", "rotate", "--yes"])
+        .output()
+        .unwrap();
+    assert!(right.status.success(), "{}", stderr(&right));
+    assert!(
+        stdout(&right).starts_with("Rotated to root key number 2."),
+        "{}",
+        stdout(&right)
+    );
+    assert_no_phrase(&copy, &[&export, &import, &right]);
+}
+
+#[test]
+fn a_stored_identity_that_rotated_exports_a_file_and_no_string() {
+    let dir = TempDir::new("backup-stored");
+    stored(&dir);
+    let rotated = root(&dir, &["rotate", "--yes"]);
+    assert!(rotated.status.success(), "{}", stderr(&rotated));
+    assert!(
+        stderr(&rotated).contains("net root export --out <FILE>"),
+        "{}",
+        stderr(&rotated)
+    );
+
+    for slot in ["--current", "--next"] {
+        let string = root(&dir, &["export", slot]);
+        assert_eq!(string.status.code(), Some(1));
+        assert!(stdout(&string).is_empty());
+        assert!(
+            stderr(&string).contains("a backup string cannot restore it"),
+            "{}",
+            stderr(&string)
+        );
+    }
+
+    let file = dir.file("identity.backup");
+    let export = export_to(&dir, "root", &file);
+    assert!(export.status.success(), "{}", stderr(&export));
+    assert!(
+        stderr(&export)
+            .contains("It holds the key log and the root keys that this machine stores."),
+        "{}",
+        stderr(&export)
+    );
+    let import = import_from(&dir, "copy", &file, &[]);
+    assert!(import.status.success(), "{}", stderr(&import));
+    assert_eq!(stdout(&import).trim_end(), STORED_PERSON);
+    assert!(dir.file("copy").join("next.key").exists());
+    let again = net_env(&dir.file("node.key"), &dir.file("copy"))
+        .args(["root", "rotate", "--yes"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout(&again).starts_with("Rotated to root key number 2."),
+        "{}",
+        stderr(&again)
+    );
+}
+
+#[test]
+fn an_import_of_a_bad_backup_file_writes_nothing() {
+    let dir = TempDir::new("backup-bad");
+    stored(&dir);
+    let file = dir.file("identity.backup");
+    assert!(export_to(&dir, "root", &file).status.success());
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[20] ^= 1;
+    let damaged = dir.file("damaged.backup");
+    std::fs::write(&damaged, &bytes).unwrap();
+    let text = dir.file("text.backup");
+    std::fs::write(&text, STORED_CURRENT).unwrap();
+    let copy = dir.file("copy");
+
+    for (source, reason) in [
+        (
+            &damaged,
+            "the check value does not match, so the file is damaged",
+        ),
+        (&text, "the file does not start as a backup file"),
+    ] {
+        let import = import_from(&dir, "copy", source, &[]);
+        assert_eq!(import.status.code(), Some(1));
+        assert!(stdout(&import).is_empty());
+        let err = stderr(&import);
+        assert!(err.contains("this is not a valid backup file"), "{err}");
+        assert!(err.contains(reason), "{err}");
+        assert!(!copy.exists());
+    }
+    let other = import_from(&dir, "copy", &file, &["--expect", OLD_PERSON]);
+    assert_eq!(other.status.code(), Some(1));
+    assert!(!copy.exists());
+
+    let before = files(&dir.file("root"));
+    let taken = import_from(&dir, "root", &file, &[]);
+    assert_eq!(taken.status.code(), Some(1));
+    assert!(
+        stderr(&taken).contains("an identity already exists in"),
+        "{}",
+        stderr(&taken)
+    );
+    assert_eq!(files(&dir.file("root")), before);
+}
+
+#[test]
+fn a_quorum_has_no_backup_file_and_the_refusal_names_the_backup() {
+    let paired = paired("backup-quorum");
+    let dir = &paired.machine.dir;
+    paired.machine.issue("tablet", &[]);
+    test_store(&dir.file("root"))
+        .quorum_start(
+            paired.machine.own.parse().unwrap(),
+            now(),
+            &net_core::Passphrase::new(PASSPHRASE.to_string()),
+            &net_core::RecoveryPhrase::parse(PHRASE).unwrap(),
+            2,
+        )
+        .unwrap();
+    let file = dir.file("identity.backup");
+
+    let export = export_to(dir, "root", &file);
+
+    assert_eq!(export.status.code(), Some(1));
+    assert!(stdout(&export).is_empty());
+    let err = stderr(&export);
+    assert!(
+        err.contains("is in quorum mode and has no backup file"),
+        "{err}"
+    );
+    assert!(
+        err.contains("Your recovery phrase and your devices are the backup"),
+        "{err}"
+    );
+    assert!(err.contains("net root recover"), "{err}");
+    assert!(!file.exists());
 }

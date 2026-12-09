@@ -97,11 +97,15 @@ Delivery of the shares to the devices:
 - A device stores its share in `node.share`, as the message came: encrypted to its own node key. The key lies in `node.key` on the same device. This protects against a leak of `node.share` alone, for example from a backup that leaves out the key. It does not protect against the theft of the device: the thief has both files and has the share. A share is one share, below the threshold.
 - A device takes a share only if the current root key of its key log signed it for this device. So another device of the person, or a stranger, cannot replace the share of a device, and a share that an old root key signed is refused.
 - A device that is stolen with its share, at the threshold 2, lets the thief guess the phrase offline at the cost above: the device share and a guessed phrase give a key that the public key log confirms or refutes.
-- The backup string `tnk_` holds a key and not the key log (task 1.4.9).
+- The backup string `tnk_` holds a key and not the key log. It exists only for an identity with a stored next key and no rotations. Every other identity has the backup file, which holds the log.
 - The store needs hard links to save a root key, so `net root init` and `net root import` fail on FAT and exFAT.
 
 Backup commands:
 
+- A backup file (`net root export --out`) is a plain secret with no passphrase. It holds the current root key, and the next root key if the machine stores it. Anyone who reads the file controls the identity. In phrase mode it holds no next key, so a thief of the file can sign with the current key until you rotate with the phrase. The file has the mode `0600`. Its 32-byte check value finds damage and does not stop a forgery: the import also checks each key against the key log.
+- A backup file is not updated by a rotation. A file from before the last rotation restores an old root key that controls nothing. Make a new backup after each rotation.
+- A backup file does not hold the registry of devices or the revocation list. After an import, a rotation gives no new certificate to the old devices, and the root machine no longer knows which devices were revoked. Pair the devices again.
+- Quorum mode has no backup file: the file would give the identity without the approval of a device.
 - `net root export` prints a secret in plain text, and a backup string has no passphrase. The process does not wipe its stdout and stdin buffers. A terminal shows the keys that you type into `net root import`, so use a pipe.
 
 Network:

@@ -6,7 +6,7 @@ use std::{
 use zeroize::Zeroizing;
 
 use crate::{
-    backup::RootSlot,
+    backup::{self, Backup, BackupMode, RootSlot},
     bundle::RotationBundle,
     device_cert::{DeviceCert, DeviceName, DeviceRole},
     device_proof::{self, DeviceProof},
@@ -35,6 +35,8 @@ const QUORUM: &str = "quorum.state";
 const PENDING: &str = "pending-shares";
 const PHRASE: &str = "phrase.state";
 
+#[cfg(test)]
+mod backup_tests;
 mod phrase;
 mod quorum;
 mod recover;
@@ -226,9 +228,131 @@ impl RootStore {
                 dir: self.dir.clone(),
             });
         }
+        let log = self.load_log()?;
+        if status.mode != RootMode::Stored || !log.rotations().is_empty() {
+            return Err(Error::BackupNeedsFile {
+                dir: self.dir.clone(),
+            });
+        }
 
-        let key = self.load_checked(slot, passphrase, &self.load_log()?)?;
+        let key = self.load_checked(slot, passphrase, &log)?;
         Ok(key.to_backup(slot))
+    }
+
+    /// Writes the backup of the stored identity to the new file `path`. The file is a plain
+    /// secret, as a backup string is. It never replaces a file.
+    ///
+    /// The backup holds the key log, the mode of the identity, the current root key, and
+    /// the next root key if it is stored here. So it restores an identity that rotated,
+    /// and an identity in phrase mode: there it holds no next key, and the phrase is still
+    /// needed to rotate. An identity in quorum mode is [`Error::NoBackupInQuorumMode`]: its
+    /// backup is the recovery phrase and the devices.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. Each key is decrypted with
+    /// `passphrase` and checked against the key log.
+    pub fn export_backup(&self, path: &Path, passphrase: Option<&Passphrase>) -> Result<()> {
+        let bytes = self.backup_bytes(passphrase)?;
+        write_new(path, &bytes).map_err(|source| Error::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })
+    }
+
+    pub(crate) fn backup_bytes(
+        &self,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<Zeroizing<Vec<u8>>> {
+        let status = self.status()?;
+        let mode = match status.mode {
+            RootMode::Stored => BackupMode::Stored,
+            RootMode::Phrase => BackupMode::Phrase {
+                test: self.recipe.test(),
+            },
+            RootMode::Quorum => {
+                return Err(Error::NoBackupInQuorumMode {
+                    dir: self.dir.clone(),
+                });
+            }
+        };
+        let log = self.load_log()?;
+        let current = self.load_checked(RootSlot::Current, passphrase, &log)?;
+        let next = match status.next_on_device() {
+            true => Some(self.load_checked(RootSlot::Next, passphrase, &log)?),
+            false => None,
+        };
+        let backup = Backup {
+            mode,
+            log,
+            current,
+            next,
+        };
+        Ok(backup.encode())
+    }
+
+    /// Restores a person from the backup file `path`. Returns the id of the person.
+    ///
+    /// The file is checked first: its check value, the key log, and that each key belongs
+    /// to the log. A file that fails is [`Error::InvalidBackupFile`]. The identity comes
+    /// back with its rotations and its mode. The registry of devices and the revocation
+    /// list are not in a backup.
+    ///
+    /// The keys are encrypted with `passphrase`, which must have at least 10 characters.
+    /// With `expect`, the log must belong to that person. The directory must be empty, as
+    /// for [`RootStore::init`]. Nothing is written if anything is refused.
+    pub fn import_backup(
+        &self,
+        path: &Path,
+        expect: Option<&PersonId>,
+        passphrase: &Passphrase,
+    ) -> Result<PersonId> {
+        passphrase.check_strength()?;
+        let read = read_limited(path, backup::MAX_FILE).map_err(|source| match source.kind() {
+            io::ErrorKind::InvalidData => Error::InvalidBackupFile(backup::TOO_LARGE),
+            _ => Error::ReadFile {
+                path: path.to_path_buf(),
+                source,
+            },
+        })?;
+        self.restore_backup(&Zeroizing::new(read), expect, passphrase)
+    }
+
+    pub(crate) fn restore_backup(
+        &self,
+        bytes: &[u8],
+        expect: Option<&PersonId>,
+        passphrase: &Passphrase,
+    ) -> Result<PersonId> {
+        passphrase.check_strength()?;
+        let backup = Backup::decode(bytes)?;
+        let found = backup.log.person_id();
+        if let Some(expected) = expect
+            && *expected != found
+        {
+            return Err(Error::PersonMismatch {
+                expected: *expected,
+                found,
+            });
+        }
+        if let BackupMode::Phrase { test } = backup.mode
+            && !self.same_recipe(test)?
+        {
+            return Err(Error::InvalidPhraseFile(phrase::NOT_TEST));
+        }
+        self.vacant()?;
+
+        if let BackupMode::Phrase { .. } = backup.mode {
+            let state = self.phrase_state(backup.log.root_seq());
+            self.save(PHRASE, &state, |present| self.incomplete(present))?;
+        }
+        if let Some(next) = &backup.next {
+            self.save_next(next, passphrase)?;
+        }
+        self.save_current(&backup.current, passphrase)?;
+        self.save(KEY_LOG, &backup.log.to_canonical_bytes(), |present| {
+            self.incomplete(present)
+        })?;
+        self.save_record(backup.log.inception())?;
+        Ok(found)
     }
 
     /// Issues a certificate for the device `node` and returns the proof that the device shows.
