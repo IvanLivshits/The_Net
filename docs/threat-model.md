@@ -78,6 +78,16 @@ Recovery on a new machine (`net device help-recover` and `net root recover`):
 - A recovery writes all files in a directory next to the root directory and commits them with one rename. A crash before the rename leaves no identity, and the phrase and the devices still restore it.
 - An identity with a stored next key (`next.key`) is not recovered this way. It needs its two backup strings and `net root import`.
 
+The status and the phrase check (`net root status` and `net root phrase check`):
+
+- The status shows what the files of the root machine show. It reads no secret and needs no passphrase. Someone who can read the root directory learns from it nothing that the files do not already say: the mode, the names of the devices and the date of the last check.
+- `root/phrase.checked` holds one time and nothing that depends on the phrase. An attacker who can write to the root directory can change the date or damage the file. A changed date hides or shows a reminder. A damaged file stops the status and the check with an error, and no other command.
+- The date means that the person typed the phrase on that day. It does not mean that the person can still find it. A phrase from `NET_RECOVERY_PHRASE` sets no date.
+- In quorum mode the check of the phrase gives the root machine the shares of devices for one operation, as a rotation does. Each device asks its person first. A person who approves a request that they did not start gives a share away.
+- A share counts as delivered when its device confirmed it. The root machine cannot see if the device was reset, lost or restored from an old backup later. The warning "cannot be restored" then does not appear, and a recovery fails. Check the phrase in quorum mode from time to time: the check fails if the devices do not hold their shares.
+- A revoked device counts as a holder of a share that works until the next rotation, also if it never took its share. The warning is then too strong and never too weak.
+- The software cannot know where things are. You must judge this yourself: the phrase does not lie next to a device, as many devices as the threshold are not in one place, and the backup of a stored next key does not lie next to the machine.
+
 Delivery of the shares to the devices:
 
 - The root machine makes the shares in memory and encrypts each one to the node key of its device at once. It stores only the encrypted shares, in `root/pending-shares`, and removes each one when its device confirms that it stored the share. The root machine cannot open them with its own keys. So a thief of the root machine does not get the next key from these files today.

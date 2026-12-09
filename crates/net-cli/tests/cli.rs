@@ -3393,3 +3393,225 @@ fn device_help_recover_on_a_device_without_a_proof_prints_no_invite() {
     }
     assert!(!dir.file("root").exists());
 }
+
+fn status(key_file: &Path, root_dir: &Path) -> Output {
+    net_env(key_file, root_dir)
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .args(["root", "status"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn phrase_check(key_file: &Path, root_dir: &Path, phrase: &str) -> Output {
+    net_env(key_file, root_dir)
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .env("NET_RECOVERY_PHRASE", phrase)
+        .args(["root", "phrase", "check"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn root_status_of_a_stored_identity_warns_about_the_next_key_and_asks_nothing() {
+    let dir = TempDir::new("status-stored");
+    stored(&dir);
+    let (key_file, root) = (dir.file("node.key"), dir.file("root"));
+    let before = files(&root);
+
+    let output = status(&key_file, &root);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    for text in [
+        "mode           : stored next key\n",
+        "restored by    : the file next.key, or your backup of it\n",
+        "rotations left : 16 of 16\n",
+        "[warning] The next root key lies next to the current key.",
+        "The status knows only the files of this machine.",
+    ] {
+        assert!(out.contains(text), "missing `{text}` in:\n{out}");
+    }
+    assert!(!out.contains("phrase checked"), "{out}");
+    assert_eq!(files(&root), before);
+
+    let check = phrase_check(&key_file, &root, PHRASE);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(stdout(&check).is_empty());
+    assert!(
+        stderr(&check).contains("this identity has no recovery phrase"),
+        "{}",
+        stderr(&check)
+    );
+    assert_eq!(files(&root), before);
+}
+
+#[test]
+fn root_status_without_an_identity_points_to_root_init() {
+    let dir = TempDir::new("status-no-root");
+
+    let output = status(&dir.file("node.key"), &dir.file("root"));
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(stderr(&output).contains("net root init"));
+    assert!(!dir.file("node.key").exists());
+    assert!(!dir.file("root").exists());
+}
+
+#[test]
+fn the_phrase_check_says_matches_or_does_not_match_and_a_variable_sets_no_date() {
+    let dir = TempDir::new("status-phrase");
+    person(&dir);
+    let (key_file, root) = (dir.file("node.key"), dir.file("root"));
+    let before = files(&root);
+
+    let good = phrase_check(&key_file, &root, PHRASE);
+    let bad = phrase_check(&key_file, &root, OTHER_PHRASE);
+    let shown = status(&key_file, &root);
+    let show = net_env(&key_file, &root)
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+
+    assert!(good.status.success(), "{}", stderr(&good));
+    assert_eq!(stdout(&good), "matches\n");
+    assert_eq!(bad.status.code(), Some(1));
+    assert_eq!(stdout(&bad), "does not match\n");
+    assert!(stderr(&bad).is_empty(), "{}", stderr(&bad));
+    assert_eq!(files(&root), before);
+    assert!(!root.join("phrase.checked").exists());
+
+    assert!(shown.status.success(), "{}", stderr(&shown));
+    let out = stdout(&shown);
+    for text in [
+        "mode           : phrase\n",
+        "restored by    : the recovery phrase\n",
+        "rotations left : 16 of 16\n",
+        "phrase checked : never\n",
+        "[warning] You never typed the recovery phrase on this machine after you got it.",
+    ] {
+        assert!(out.contains(text), "missing `{text}` in:\n{out}");
+    }
+    assert!(stdout(&show).contains("next key : from the recovery phrase\n"));
+    assert!(!stdout(&show).contains("not on this device"));
+    assert_no_phrase(&root, &[&good, &bad, &shown, &show]);
+}
+
+#[test]
+fn root_status_of_a_quorum_names_the_devices_and_sorts_the_warnings() {
+    let paired = paired("status-quorum");
+    let dir = &paired.machine.dir;
+    paired.machine.issue("tablet", &[]);
+    let (key_file, root) = (dir.file("node.key"), dir.file("root"));
+    let phrase = net_core::RecoveryPhrase::parse(PHRASE)
+        .unwrap()
+        .typed_by_person();
+    test_store(&root)
+        .quorum_start(
+            paired.machine.own.parse().unwrap(),
+            now(),
+            &net_core::Passphrase::new(PASSPHRASE.to_string()),
+            &phrase,
+            2,
+        )
+        .unwrap();
+
+    let output = status(&key_file, &root);
+    let show = net_env(&key_file, &root)
+        .args(["root", "show"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "mode           : quorum");
+    assert!(
+        lines[1].starts_with("restored by    : any 2 of: the recovery phrase, phone ("),
+        "{out}"
+    );
+    assert!(lines[1].contains("tablet ("), "{out}");
+    assert!(!lines[1].contains("lost"), "{out}");
+    assert_eq!(lines[2], "set of shares  : 1");
+    for name in ["phone", "tablet"] {
+        let waits = lines.iter().any(|line| {
+            line.starts_with(&format!("share          : {name} ("))
+                && line.ends_with("share waits on this machine")
+        });
+        assert!(waits, "{out}");
+    }
+    assert!(out.contains("rotations left : 15 of 16\n"), "{out}");
+    assert!(out.contains("phrase checked : today\n"), "{out}");
+    let marks: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.starts_with('['))
+        .map(|line| &line[..line.find(']').unwrap() + 1])
+        .collect();
+    assert_eq!(marks, ["[critical]", "[warning]", "[warning]"], "{out}");
+    assert!(
+        out.contains("[critical] The next root key cannot be restored now, also with the phrase: your devices hold 0 of the 1 shares"),
+        "{out}"
+    );
+    assert!(
+        out.contains("has not taken its share. Run `net listen`"),
+        "{out}"
+    );
+    assert!(
+        stdout(&show).contains("next key : in shares: the recovery phrase and your devices\n"),
+        "{}",
+        stdout(&show)
+    );
+    assert_no_phrase(&root, &[&output, &show]);
+}
+
+#[test]
+fn a_damaged_file_of_the_last_check_stops_the_status_and_the_check_with_a_plain_text() {
+    let dir = TempDir::new("status-damaged");
+    person(&dir);
+    let (key_file, root) = (dir.file("node.key"), dir.file("root"));
+    std::fs::write(root.join("phrase.checked"), b"x").unwrap();
+
+    for output in [
+        status(&key_file, &root),
+        phrase_check(&key_file, &root, PHRASE),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        let err = stderr(&output);
+        assert!(err.contains("phrase.checked"), "{err}");
+        assert!(
+            err.contains("It holds no secret: remove it and run the command again."),
+            "{err}"
+        );
+    }
+    let rotate = net_env(&key_file, &root)
+        .args(["root", "rotate", "--yes"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(rotate.status.success(), "{}", stderr(&rotate));
+}
+
+#[test]
+fn help_describes_the_status_and_the_phrase_check() {
+    let dir = TempDir::new("status-help");
+    let key_file = dir.file("node.key");
+    let help = |args: &[&str]| stdout(&net(&key_file).args(args).output().unwrap());
+
+    assert!(help(&["root", "--help"]).contains("status"));
+    assert!(help(&["root", "phrase", "--help"]).contains("check"));
+    assert!(
+        help(&["root", "status", "--help"])
+            .contains("It asks for no passphrase and no phrase, and it changes nothing.")
+    );
+    let check = help(&["root", "phrase", "check", "--help"]);
+    for text in [
+        "prints `matches` or `does not match`",
+        "In quorum mode this machine holds nothing to compare the phrase with",
+    ] {
+        assert!(check.contains(text), "missing `{text}` in:\n{check}");
+    }
+    assert!(!key_file.exists());
+}

@@ -122,9 +122,13 @@ impl RootStore {
     /// `phrase` and `collected` restore the seed, and the key log confirms it. The new set
     /// has the next number. Its shares replace the shares that wait in
     /// [`RootStore::pending_shares`], in one step. Returns the new quorum.
+    ///
+    /// If the phrase is [`typed_by_person`](RecoveryPhrase::typed_by_person), `now` is
+    /// stored as the time of the last phrase check, in seconds since the Unix epoch.
     pub fn quorum_renew(
         &self,
         own: NodeId,
+        now: u64,
         passphrase: Option<&Passphrase>,
         phrase: &RecoveryPhrase,
         collected: CollectedShares,
@@ -153,6 +157,7 @@ impl RootStore {
 
         let encoded = new.encode_for(self.recipe.test());
         self.commit(&[(QUORUM, encoded)], (shares, &new, &log, &root))?;
+        self.phrase_was_used(phrase.typed(), now);
         Ok(new)
     }
 }
@@ -380,18 +385,30 @@ mod tests {
 
         let before = contents(&store);
         let wrong = RecoveryPhrase::parse(OTHER_PHRASE).unwrap();
-        let refused = store.quorum_renew(node(OWN), Some(&pass()), &wrong, collected(&store, &[3]));
+        let refused = store.quorum_renew(
+            node(OWN),
+            TIME,
+            Some(&pass()),
+            &wrong,
+            collected(&store, &[3]),
+        );
         assert!(matches!(refused, Err(Error::RecoveryMismatch)));
         let mut other = collected(&store, &[3]);
         other.set = 2;
         assert!(matches!(
-            store.quorum_renew(node(OWN), Some(&pass()), &phrase(), other),
+            store.quorum_renew(node(OWN), TIME, Some(&pass()), &phrase(), other),
             Err(Error::InvalidShareRequest(OTHER_SET))
         ));
         assert_eq!(contents(&store), before);
 
         let state = store
-            .quorum_renew(node(OWN), Some(&pass()), &phrase(), collected(&store, &[3]))
+            .quorum_renew(
+                node(OWN),
+                TIME,
+                Some(&pass()),
+                &phrase(),
+                collected(&store, &[3]),
+            )
             .unwrap();
 
         assert_eq!(
@@ -537,7 +554,7 @@ mod tests {
 
     fn in_phrase_mode(dir: &TempDir) -> RootStore {
         let store = RootStore::cheap(&dir.file("root"));
-        store.init_with_phrase(&pass(), &phrase()).unwrap();
+        store.init_with_phrase(&pass(), &phrase(), TIME).unwrap();
         for seed in [OWN, 3, 4] {
             issue(&store, seed);
         }

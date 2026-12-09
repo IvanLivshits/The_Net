@@ -74,7 +74,7 @@ pub fn new_phrase(
     let phrase = generate().map_err(|error| error.to_string())?;
     show(&notice(&phrase));
     repeated(&phrase, ask)?;
-    Ok(phrase)
+    Ok(phrase.typed_by_person())
 }
 
 pub fn init_notice(dir: &Path) -> String {

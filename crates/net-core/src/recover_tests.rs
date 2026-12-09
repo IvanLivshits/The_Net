@@ -46,7 +46,7 @@ impl World {
     fn new(name: &str, devices: usize, quorum: Option<u8>) -> Self {
         let dir = TempDir::new(name);
         let store = RootStore::cheap(&dir.file("root"));
-        store.init_with_phrase(&pass(), &phrase()).unwrap();
+        store.init_with_phrase(&pass(), &phrase(), TIME).unwrap();
         let machine = Identity::load_or_create(&dir.file("machine.key"))
             .unwrap()
             .id();
@@ -498,7 +498,8 @@ async fn a_quorum_with_the_threshold_3_needs_the_shares_of_two_helpers() {
     world.nothing_written();
 
     let two = vec![help(&first, &new).await, help(&second, &new).await];
-    let plan = store.recovery_plan(two, new.id(), &phrase()).unwrap();
+    let typed = phrase().typed_by_person();
+    let plan = store.recovery_plan(two, new.id(), &typed).unwrap();
     let keep = world.devices.clone();
     store
         .recover(plan, &keep, name("laptop"), TIME + 1, &pass())
@@ -506,6 +507,8 @@ async fn a_quorum_with_the_threshold_3_needs_the_shares_of_two_helpers() {
 
     let state = store.quorum().unwrap().unwrap();
     assert_eq!((state.threshold(), state.devices()), (3, keep));
+    let status = store.recovery_status(new.id(), TIME + 1).unwrap();
+    assert_eq!(status.phrase_checked_at(), Some(TIME + 1));
     for node in [first, second, new] {
         node.close().await;
     }
@@ -526,6 +529,8 @@ fn a_quorum_that_keeps_one_device_becomes_phrase_mode_with_the_same_phrase() {
         .unwrap();
 
     assert_eq!(store.mode().unwrap(), RootMode::Phrase);
+    let status = store.recovery_status(own, TIME + 1).unwrap();
+    assert_eq!(status.phrase_checked_at(), None);
     assert!(store.quorum().unwrap().is_none());
     assert!(!store.pending_shares().exists());
     let list = store.revocation_list().unwrap().unwrap();

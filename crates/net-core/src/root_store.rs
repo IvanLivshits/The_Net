@@ -39,10 +39,12 @@ mod phrase;
 mod quorum;
 mod recover;
 mod rotate;
+mod status;
 
 pub use phrase::RootMode;
 pub use recover::RecoveryPlan;
 pub use rotate::RotationReport;
+pub use status::{NamedDevice, RecoveryStatus, RecoveryWarning, Restores, Severity, ShareHolder};
 
 /// The directory that holds the identity of a person: the current root key, the next root key
 /// and the inception record. The keys are encrypted with a passphrase.
@@ -688,6 +690,11 @@ impl RootStatus {
     /// Tells if the next root key is stored in the same directory.
     pub fn next_on_device(&self) -> bool {
         self.next_on_device
+    }
+
+    /// Where the next root key comes from.
+    pub fn mode(&self) -> RootMode {
+        self.mode
     }
 
     /// Tells if every root key in the directory is encrypted with a passphrase.

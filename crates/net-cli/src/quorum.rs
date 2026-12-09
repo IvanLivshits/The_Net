@@ -58,11 +58,19 @@ pub fn ask_phrase(
     env: Option<Zeroizing<String>>,
     mut ask: impl FnMut(&'static str) -> io::Result<String>,
 ) -> Result<RecoveryPhrase, String> {
-    let text = match env {
-        Some(text) => text,
-        None => Zeroizing::new(ask(ASK).map_err(|_| NO_TERMINAL.to_string())?),
+    let (text, typed) = match env {
+        Some(text) => (text, false),
+        None => {
+            let text = ask(ASK).map_err(|_| NO_TERMINAL.to_string())?;
+            (Zeroizing::new(text), true)
+        }
     };
-    RecoveryPhrase::parse(&text).map_err(|error| phrase_refusal(&error))
+    let phrase = RecoveryPhrase::parse(&text).map_err(|error| phrase_refusal(&error))?;
+    Ok(if typed {
+        phrase.typed_by_person()
+    } else {
+        phrase
+    })
 }
 
 pub fn phrase_refusal(error: &Error) -> String {

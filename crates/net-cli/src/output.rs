@@ -5,6 +5,7 @@ use net_core::{
     RevocationList, RootSlot, RootStatus, Route,
 };
 
+use crate::status::next_key_text;
 use crate::{
     input::{InputError, LIMIT},
     passphrase::{ENV, PassphraseError},
@@ -251,11 +252,7 @@ pub fn status_text(status: &RootStatus, dir: &Path) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let next = if status.next_on_device() {
-        "on this device"
-    } else {
-        "not on this device"
-    };
+    let next = next_key_text(status.mode(), status.next_on_device());
 
     let encrypted = if status.encrypted() { "yes" } else { "no" };
 

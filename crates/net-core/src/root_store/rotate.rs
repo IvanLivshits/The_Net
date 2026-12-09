@@ -43,6 +43,18 @@ const MOVED: [&str; 8] = [
     DEVICES, REVOKED, BUNDLE, QUORUM, PHRASE, NEXT, CURRENT, KEY_LOG,
 ];
 
+impl Plan<'_> {
+    fn typed(&self) -> bool {
+        match self {
+            Self::Stored => false,
+            Self::Start { phrase, .. }
+            | Self::Quorum { phrase, .. }
+            | Self::PhraseStart { phrase }
+            | Self::Phrase { phrase } => phrase.typed(),
+        }
+    }
+}
+
 pub(super) enum Plan<'a> {
     Stored,
     Start {
@@ -191,6 +203,7 @@ impl RootStore {
         plan: Plan<'_>,
     ) -> Result<RotationReport> {
         self.permitted(&plan, &self.status()?)?;
+        let typed = plan.typed();
         for name in GUARDED {
             let tmp = Replacing::tmp(&self.dir.join(name));
             if exists(&tmp)? {
@@ -388,6 +401,7 @@ impl RootStore {
         work.step()?;
 
         self.apply(&mut || work.step())?;
+        self.phrase_was_used(typed, issued_at);
         Ok(report)
     }
 

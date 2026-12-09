@@ -187,7 +187,10 @@ pub fn refresh_own(store: &RootStore, key_file: &Path, own: NodeId) -> Result<bo
     let path = proof_path(key_file);
     let stored = match DeviceProof::load(&path) {
         Ok(stored) => stored,
-        Err(Error::ProofMissing { .. }) => return Ok(false),
+        Err(Error::ProofMissing { .. }) => {
+            new.install(&path, &own)?;
+            return Ok(true);
+        }
         Err(error) => return Err(error),
     };
     if stored.cert().node() != own || !new.log().is_longer_than(stored.log()) {
@@ -914,6 +917,40 @@ mod tests {
         assert!(!refresh_own(&machine.store, &key, own).unwrap());
         assert_eq!(DeviceProof::load(&proof_path(&key)).unwrap(), stored);
         assert!(machine.root.file("rotation.bundle").exists());
+    }
+
+    #[test]
+    fn a_machine_that_lost_its_proof_file_takes_its_proof_from_the_root_directory() {
+        let machine = root_machine();
+        let (key, own) = (machine.device.key_file(), machine.device.identity.id());
+        rotated(&machine.store, own);
+        let path = proof_path(&key);
+        let _ = std::fs::remove_file(&path);
+        for name in ["node.bundle", "node.revoked"] {
+            let _ = std::fs::remove_file(machine.device.dir.file(name));
+        }
+
+        let (replaced, _) = catch_up(&machine.store, &key, own).unwrap();
+
+        assert!(replaced);
+        let stored = DeviceProof::load(&path).unwrap();
+        stored.verify().unwrap();
+        assert_eq!((stored.cert().node(), stored.log().root_seq()), (own, 1));
+        assert_eq!(
+            RotationBundle::load(&bundle_path(&key)).unwrap(),
+            machine.store.rotation_bundle().unwrap()
+        );
+        assert!(!catch_up(&machine.store, &key, own).unwrap().0);
+        assert!(
+            node_config(
+                net_core::Identity::load_or_create(&key).unwrap(),
+                &machine.device.dir.file("root"),
+                &key,
+                None,
+                None,
+            )
+            .is_ok()
+        );
     }
 
     #[test]

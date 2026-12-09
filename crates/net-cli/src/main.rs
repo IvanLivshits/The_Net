@@ -13,6 +13,7 @@ mod quorum;
 mod recover;
 mod reset;
 mod rotate;
+mod status;
 #[cfg(test)]
 mod testing;
 
@@ -117,6 +118,37 @@ async fn main() -> Result<()> {
         }
         Cmd::Root { cmd: RootCmd::Init } => root_init(cli.root_dir).await,
         Cmd::Root { cmd: RootCmd::Show } => root_show(cli.root_dir).await,
+        Cmd::Root {
+            cmd: RootCmd::Status,
+        } => {
+            let dir = std::path::absolute(cli.root_dir.unwrap_or_else(default_root_dir))?;
+            let key_file = key_file(cli.key_file);
+            let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+            let text = tokio::task::spawn_blocking(move || {
+                let store = root_store(&dir);
+                store.status().map_err(refuse)?;
+                let own = load_identity(&key_file)?.id();
+                let status = store.recovery_status(own, now).map_err(refuse_check)?;
+                anyhow::Ok(status::status_text(&status, now))
+            })
+            .await??;
+            println!("{text}");
+            Ok(())
+        }
+        Cmd::Root {
+            cmd: RootCmd::Phrase {
+                cmd: PhraseCmd::Check,
+            },
+        } => {
+            let node = node_args(cli.root_dir, cli.key_file, cli.relay, cli.port);
+            if phrase_check(node).await? {
+                println!("{}", status::MATCHES);
+                Ok(())
+            } else {
+                println!("{}", status::NO_MATCH);
+                std::process::exit(1);
+            }
+        }
         Cmd::Root {
             cmd: RootCmd::Export { next, .. },
         } => root_export(cli.root_dir, export_slot(next)).await,
@@ -300,7 +332,52 @@ fn init(store: &RootStore, dir: &Path) -> Result<PersonId> {
         Some(phrase) => phrase,
         None => made_phrase(phrase::notice)?,
     };
-    store.init_with_phrase(&passphrase, &phrase).map_err(refuse)
+    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    store
+        .init_with_phrase(&passphrase, &phrase, now)
+        .map_err(refuse)
+}
+
+fn refuse_check(error: Error) -> anyhow::Error {
+    match error {
+        Error::InvalidCheckFile { path } => {
+            anyhow!("{}: {}", path.display(), status::BAD_CHECK_FILE)
+        }
+        other => refuse_quorum(other),
+    }
+}
+
+async fn phrase_check(args: NodeArgs) -> Result<bool> {
+    let dir = std::path::absolute(&args.root_dir)?;
+    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    let root = dir.clone();
+    let asked = tokio::task::spawn_blocking(move || {
+        let store = root_store(&root);
+        match store.mode().map_err(refuse)? {
+            RootMode::Stored => bail!(status::NO_PHRASE),
+            RootMode::Phrase => {
+                let phrase = typed_phrase()?;
+                let matches = store.check_phrase(&phrase, now).map_err(refuse_check)?;
+                Ok(Err(matches))
+            }
+            RootMode::Quorum => {
+                let passphrase = unlock().map_err(ask_failed)?;
+                store.load_current(Some(&passphrase)).map_err(refuse)?;
+                Ok(Ok((Arc::new(passphrase), typed_phrase()?)))
+            }
+        }
+    });
+    let (passphrase, phrase) = match asked.await?? {
+        Err(matches) => return Ok(matches),
+        Ok(asked) => asked,
+    };
+    let (_, collected) = collect(args, &dir, passphrase).await?;
+    tokio::task::spawn_blocking(move || {
+        root_store(&dir)
+            .quorum_check_phrase(&phrase, collected, now)
+            .map_err(refuse_check)
+    })
+    .await?
 }
 
 fn made_phrase(notice: fn(&RecoveryPhrase) -> Zeroizing<String>) -> Result<RecoveryPhrase> {
@@ -617,9 +694,10 @@ async fn quorum_renew(args: NodeArgs) -> Result<()> {
     let (own, collected) = collect(args.clone(), &dir, passphrase.clone()).await?;
 
     let root = dir.clone();
+    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
     let state = tokio::task::spawn_blocking(move || {
         root_store(&root)
-            .quorum_renew(own, Some(&passphrase), &phrase, collected)
+            .quorum_renew(own, now, Some(&passphrase), &phrase, collected)
             .map_err(refuse_quorum)
     })
     .await??;
