@@ -548,12 +548,13 @@ pub(super) type SealedSet<'a> = (Vec<Share>, &'a QuorumState, &'a KeyLog, &'a Ro
 pub(super) fn members(
     devices: &[IssuedDevice],
     revoked: Option<&RevocationList>,
-    own: NodeId,
+    own: impl Into<Option<NodeId>>,
 ) -> Vec<NodeId> {
+    let own = own.into();
     let mut members: Vec<NodeId> = Vec::new();
     for device in devices {
         let node = device.node();
-        let out = node == own || revoked.is_some_and(|list| list.contains(&node));
+        let out = Some(node) == own || revoked.is_some_and(|list| list.contains(&node));
         if !out && !members.contains(&node) {
             members.push(node);
         }

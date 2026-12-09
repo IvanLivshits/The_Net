@@ -168,5 +168,6 @@ The machine that holds the root keys is lost. The person has the phrase and at l
 - A recovery without the phrase is task 1.4.11. A recovery with no device needs a backup file: `net root import --from`, and then a rotation.
 - The key log holds at most 16 rotations (`MAX_ROTATIONS` in `rotation.rs`). The move to phrase mode and each revocation in quorum mode spend them.
 - The backup string `tnk_` holds one key and not the key log. `RootStore::export` gives it only for an identity with a stored next key and no rotations. Every other identity gets the backup file, which holds the log. A hybrid log with 16 rotations is about 90 KB, so the backup with the log is a file and not a string.
-- A backup file is as old as its last rotation. A file from before a rotation restores a root key that is no longer the current one, and that key controls nothing.
+- A backup file is as old as its last rotation. A file from before a rotation restores a machine that is behind, and a rotation on it makes a second branch of the key log: a conflict (ADR 0007). The import shows the number of the root key and asks the person to confirm.
+- The root keys in a backup file are encrypted with a passphrase of the backup. The key log and the mode in it are public.
 - The seal of a share is classical. A hybrid seal with ML-KEM next to X25519 needs a new dependency.

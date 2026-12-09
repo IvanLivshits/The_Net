@@ -1,14 +1,14 @@
 use std::{io, path::Path, time::Duration};
 
 use net_core::{
-    Access, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId, OpenDirectory,
-    PersonId, RevocationList, RootMode, RootSlot, RootStatus, Route,
+    Access, BackupInfo, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId,
+    OpenDirectory, PersonId, RevocationList, RootMode, RootSlot, RootStatus, Route,
 };
 
 use crate::status::next_key_text;
 use crate::{
     input::{InputError, LIMIT},
-    passphrase::{ENV, PassphraseError},
+    passphrase::{BACKUP_ENV, ENV, PassphraseError},
 };
 
 const NOT_A_BACKUP: &str = "a line is not a backup string. Nothing was changed.";
@@ -53,6 +53,9 @@ pub fn root_refusal(error: &Error) -> Option<String> {
              `net root recover` restores the identity on a new machine with them. Nothing was written."
                 .to_string(),
         ),
+        Error::WrongBackupPassphrase => {
+            Some("the passphrase of the backup is wrong. Nothing was changed.".to_string())
+        }
         Error::InvalidBackupFile(reason) => Some(format!(
             "this is not a valid backup file: {reason}. Nothing was changed."
         )),
@@ -82,6 +85,33 @@ pub fn passphrase_refusal(error: &PassphraseError) -> String {
             format!("no terminal to ask for the passphrase. Set `{ENV}` or run in a terminal.")
         }
     }
+}
+
+pub fn backup_passphrase_refusal(error: &PassphraseError) -> String {
+    match error {
+        PassphraseError::Mismatch => {
+            "the two passphrases of the backup differ. Nothing was written.".to_string()
+        }
+        PassphraseError::NotText => format!("`{BACKUP_ENV}` is not valid text."),
+        PassphraseError::NoTerminal => format!(
+            "no terminal to ask for the passphrase of the backup. Set `{BACKUP_ENV}` or run in a terminal."
+        ),
+    }
+}
+
+pub const IMPORT_NEEDS_TERMINAL: &str = "an import of a backup file needs your answer, and standard input is not a terminal. \
+     Nothing was changed. Run it in a terminal, or give --yes if no rotation was made after the backup.";
+
+pub fn stale_question(info: &BackupInfo) -> String {
+    format!(
+        "This backup holds root key number {} of {}.\n\
+         If you rotated after this backup was made, do not import it: the machine would be behind, \
+         and its next rotation would make a second branch of your key log. Your devices report \
+         that as a conflict.\n\
+         Type \"yes\" if no rotation was made after this backup: ",
+        info.root_seq(),
+        info.person_id()
+    )
 }
 
 pub fn identity_exists(dir: &Path) -> String {
@@ -124,10 +154,13 @@ pub fn backup_notice(path: &Path, mode: RootMode) -> String {
     };
     format!(
         "Backup written to {}\n{holds}\n\
-         The file is a secret in plain text: anyone who has it controls your identity.\n\
-         Keep it off this device and do not send it in a chat or by email.\n\
+         The root keys in it are encrypted with the passphrase of the backup. \
+         Without that passphrase the backup restores nothing, so keep the passphrase too.\n\
+         The key log in it is not encrypted: it is public.\n\
          It does not hold the list of your devices or the revocation list.\n\
-         Make a new backup after each rotation: an older file restores an older root key.",
+         Make a new backup after each rotation. A backup from before a rotation restores a machine \
+         that is behind: its next rotation makes a second branch of your key log, \
+         and your devices report that as a conflict.",
         path.display()
     )
 }

@@ -375,6 +375,10 @@ pub enum Error {
     #[error("this is not a valid backup file: {0}")]
     InvalidBackupFile(&'static str),
 
+    /// The passphrase of a backup file is wrong.
+    #[error("the passphrase of the backup is wrong")]
+    WrongBackupPassphrase,
+
     /// The identity has rotations or a recovery phrase, so its backup is a file with the
     /// key log and not a short string.
     #[error("the backup of {} is a file with the key log, not a string", .dir.display())]

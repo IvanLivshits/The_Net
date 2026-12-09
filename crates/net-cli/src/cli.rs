@@ -236,11 +236,13 @@ pub enum RootCmd {
         about = "Make a backup of the identity, to keep a copy off this device",
         long_about = "Make a backup of the identity, to keep a copy off this device.\n\n\
                       `--out <FILE>` writes the backup file: the key log, the mode, the current root key, \
-                      and the next root key if this machine stores it. Use it for every identity that \
+                      and the next root key if this machine stores it. The root keys in the file are \
+                      encrypted with a passphrase of the backup, which the command asks for. \
+                      Use it for every identity that \
                       rotated or has a recovery phrase. `--current` and `--next` print the short backup \
                       string of one key, only for an identity without rotations and without a phrase. \
                       An identity in quorum mode has no backup file: its recovery phrase and its devices \
-                      are the backup. A backup is a secret in plain text.",
+                      are the backup. A backup string is a secret in plain text.",
         group(ArgGroup::new("slot").required(true).multiple(false))
     )]
     Export {
@@ -271,6 +273,12 @@ pub enum RootCmd {
                     Without it, the two backup strings are read from standard input"
         )]
         from: Option<PathBuf>,
+        #[arg(
+            long,
+            requires = "from",
+            help = "Do not ask to confirm that no rotation was made after the backup"
+        )]
+        yes: bool,
         #[arg(
             long,
             value_name = "PERSON_ID",

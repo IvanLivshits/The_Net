@@ -88,7 +88,11 @@ Make a backup of the identity, to keep a copy off this device.
 net root export --out identity.backup
 ```
 
-The command asks for the passphrase and writes a new file. It never replaces a file. The file holds the key log, the mode of the identity, the current root key, and the next root key if this machine stores it. In phrase mode it holds no next key: the recovery phrase gives it. The file is a secret in plain text, without the passphrase: anyone who has it controls your identity. It does not hold the list of your devices or the revocation list. Make a new backup after each rotation: an older file restores an older root key.
+The command asks for the passphrase of the root keys. Then it asks two times for a passphrase of the backup, with at least 10 characters. It can be the same passphrase. It writes a new file and never replaces a file. The file holds the key log, the mode of the identity, the current root key, and the next root key if this machine stores it. In phrase mode it holds no next key: the recovery phrase gives it. The root keys in the file are encrypted with the passphrase of the backup. Without that passphrase the file restores nothing, so keep the passphrase too. The key log in the file is public and is not encrypted. The file does not hold the list of your devices or the revocation list.
+
+Make a new backup after each rotation. A backup from before a rotation restores a machine that is behind. Its next rotation makes a second branch of your key log, and your devices report that as a conflict.
+
+A script can give the passphrase of the backup in the environment variable `NET_BACKUP_PASSPHRASE`. `NET_ROOT_PASSPHRASE` is never used for the backup.
 
 An identity in quorum mode has no backup file. Its recovery phrase and its devices are the backup, and `net root recover` restores it.
 
@@ -99,7 +103,7 @@ net root import --from identity.backup
 net root import --from identity.backup --expect <PERSON_ID>
 ```
 
-The identity comes back with its rotations and its mode. In phrase mode the next `net root rotate` asks for the phrase.
+The command prints the number of the root key of the backup and asks you to confirm that you made no rotation after it. `--yes` skips this question. Then it asks for the passphrase of the backup, and two times for a new passphrase of the root keys. The identity comes back with its rotations and its mode. In phrase mode the next `net root rotate` asks for the phrase. A wrong passphrase or a damaged file changes nothing.
 
 An identity without rotations and without a recovery phrase also has a short backup string for each key. An identity that rotated or has a phrase refuses these two commands and names `--out`.
 
@@ -121,7 +125,7 @@ With `--expect`, the command fails if the keys belong to another person. The roo
 
 A script can give the passphrase in the environment variable `NET_ROOT_PASSPHRASE`. The command then does not ask. Other processes of the same user can read the environment, so use the variable only for tests and scripts.
 
-A root directory that an older version made holds plain keys, and `net root show` prints `encrypted: no` for it. To encrypt the keys, import them into a new directory and then replace the old one. `net root export` prints plain secrets, so send them through a pipe and not into a file. If the identity already rotated, use `net root export --out <FILE>` and `net root import --from <FILE>`, and remove the file after the import.
+A root directory that an older version made holds plain keys, and `net root show` prints `encrypted: no` for it. To encrypt the keys, import them into a new directory and then replace the old one. `net root export` prints plain secrets, so send them through a pipe and not into a file. If the identity already rotated, use `net root export --out <FILE>` and `net root import --from <FILE>`.
 
 ```
 { net root export --current; net root export --next; } | net --root-dir ~/.thenet/root-new root import
@@ -250,7 +254,7 @@ The command prints one line: `Rotated to root key number 1. 2 devices got a new 
 
 After a rotation:
 
-- With a stored next key or in phrase mode: make a new backup with `net root export --out <FILE>` and keep it off this device. An older backup restores an older root key. In quorum mode there is no backup file: the phrase and the devices are the backup.
+- With a stored next key or in phrase mode: make a new backup with `net root export --out <FILE>` and keep it off this device. Do not import an older backup: it restores a machine that is behind, and its next rotation makes a conflict. In quorum mode there is no backup file: the phrase and the devices are the backup.
 - The machine stores its own new proof. A `net listen` that runs on it takes the new proof by itself in a few seconds.
 - Your other devices take their new proofs by themselves. A device catches up the next time it connects to this machine, or to a device that already caught up. So a phone that was off can catch up from the laptop while this machine is off. `net listen` prints `[^] <key> caught up` on the device that gave the proof, and `[^] this device caught up from <key>` on the device that took it. `net dial` and `net devices` do the same and then go on.
 - If two of your devices know different rotations with the same number, they stop and `net listen` prints `[!!] KEY LOG CONFLICT`. Somebody else then holds one of your root keys. Rotate again on the machine that holds the root keys, and reset and pair again each device that reports the conflict with it.

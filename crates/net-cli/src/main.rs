@@ -47,12 +47,12 @@ use crate::{
     },
     input::read_backups,
     output::{
-        NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, backup_notice,
-        current_route_text, dial_event_line, dial_refusal, ends_the_node, event_line,
-        export_warning, file_exists, identity_exists, import_notice, import_prompt, input_refusal,
-        install_notice, issue_notice, not_replaced, open_directory_warning, passphrase_refusal,
-        peer_line, person_line, ping_line, revoked_line, root_refusal, save_refusal, show_text,
-        status_text,
+        IMPORT_NEEDS_TERMINAL, NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED,
+        access_line, backup_notice, backup_passphrase_refusal, current_route_text, dial_event_line,
+        dial_refusal, ends_the_node, event_line, export_warning, file_exists, identity_exists,
+        import_notice, import_prompt, input_refusal, install_notice, issue_notice, not_replaced,
+        open_directory_warning, passphrase_refusal, peer_line, person_line, ping_line,
+        revoked_line, root_refusal, save_refusal, show_text, stale_question, status_text,
     },
     pair::{
         Console, NEW_FALLBACK, Own, ROOT_FALLBACK, confirmed, deadline, host, host_name, issuer,
@@ -62,7 +62,7 @@ use crate::{
         CLOCK, HAS_PROOF_HERE, INVITE_HINT, WAITING, code_notice, pair_refusal, paired_notice,
         self_notice,
     },
-    passphrase::{PassphraseError, choose, unlock},
+    passphrase::{PassphraseError, choose, choose_backup, unlock, unlock_backup},
     phrase::{init_notice, new_phrase, no_next_file, phrase_refusal, root_store},
     proof::{
         catch_up, drop_bundle, drop_outdated_list, drop_share, installed, node_config, own_copy,
@@ -133,7 +133,10 @@ async fn main() -> Result<()> {
             let text = tokio::task::spawn_blocking(move || {
                 let store = root_store(&dir);
                 store.status().map_err(refuse)?;
-                let own = load_identity(&key_file)?.id();
+                let own = match key_file.try_exists()? {
+                    true => Some(load_identity(&key_file)?.id()),
+                    false => None,
+                };
                 let status = store.recovery_status(own, now).map_err(refuse_check)?;
                 anyhow::Ok(status::status_text(&status, now))
             })
@@ -167,8 +170,8 @@ async fn main() -> Result<()> {
             cmd: RootCmd::Export { next, .. },
         } => root_export(cli.root_dir, export_slot(next)).await,
         Cmd::Root {
-            cmd: RootCmd::Import { expect, from },
-        } => root_import(cli.root_dir, expect, from).await,
+            cmd: RootCmd::Import { expect, from, yes },
+        } => root_import(cli.root_dir, expect, from, yes).await,
         Cmd::Root {
             cmd: RootCmd::Rotate { yes, lost_phrase },
         } => {
@@ -504,38 +507,70 @@ fn export(store: &RootStore, slot: RootSlot) -> Result<Zeroizing<String>> {
 
 fn export_file(dir: &Path, out: &Path) -> Result<String> {
     let store = root_store(dir);
-    let mode = store.mode().map_err(refuse)?;
+    let status = store.status().map_err(refuse)?;
+    if status.mode() == RootMode::Quorum {
+        return Err(refuse(Error::NoBackupInQuorumMode {
+            dir: dir.to_path_buf(),
+        }));
+    }
     if out.try_exists()? {
         bail!(file_exists(out));
     }
-    let written = match store.export_backup(out, None) {
-        Err(Error::PassphraseRequired) => {
-            let passphrase = unlock().map_err(ask_failed)?;
-            store.export_backup(out, Some(&passphrase))
-        }
-        other => other,
+    let passphrase = match status.encrypted() {
+        true => Some(unlock().map_err(ask_failed)?),
+        false => None,
     };
-    written.map_err(refuse)?;
-    Ok(backup_notice(out, mode))
+    store.load_current(passphrase.as_ref()).map_err(refuse)?;
+    let backup_passphrase = choose_backup().map_err(backup_ask_failed)?;
+    store
+        .export_backup(out, passphrase.as_ref(), &backup_passphrase)
+        .map_err(refuse)?;
+    Ok(backup_notice(out, status.mode()))
+}
+
+fn backup_ask_failed(error: PassphraseError) -> anyhow::Error {
+    anyhow!(backup_passphrase_refusal(&error))
+}
+
+fn import_file(
+    store: &RootStore,
+    dir: &Path,
+    file: &Path,
+    expect: Option<&PersonId>,
+    yes: bool,
+) -> Result<PersonId> {
+    vacant(store, dir)?;
+    let info = store.backup_info(file).map_err(refuse)?;
+    reset::typed(
+        "yes",
+        IMPORT_NEEDS_TERMINAL,
+        yes,
+        stdin().is_terminal(),
+        || {
+            eprint!("{}", stale_question(&info));
+            read_line(stdin().lock())
+        },
+    )
+    .map_err(|refusal| anyhow!(refusal))?;
+    let backup_passphrase = unlock_backup().map_err(backup_ask_failed)?;
+    let passphrase = choose().map_err(ask_failed)?;
+    store
+        .import_backup(file, &backup_passphrase, expect, &passphrase)
+        .map_err(refuse)
 }
 
 async fn root_import(
     root_dir: Option<PathBuf>,
     expect: Option<PersonId>,
     from: Option<PathBuf>,
+    yes: bool,
 ) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
     let store = root_store(&dir);
     let target = dir.clone();
 
     let id = tokio::task::spawn_blocking(move || match from {
-        Some(file) => {
-            vacant(&store, &target)?;
-            let passphrase = choose().map_err(ask_failed)?;
-            store
-                .import_backup(&file, expect.as_ref(), &passphrase)
-                .map_err(refuse)
-        }
+        Some(file) => import_file(&store, &target, &file, expect.as_ref(), yes),
         None => import(&store, &target, expect.as_ref()),
     })
     .await??;

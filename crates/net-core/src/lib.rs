@@ -72,8 +72,8 @@ pub use recover::RecoveryKit;
 pub use revocation::RevocationList;
 pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};
 pub use root_store::{
-    NamedDevice, RecoveryPlan, RecoveryStatus, RecoveryWarning, Restores, RootMode, RootStatus,
-    RootStore, RotationReport, Severity, ShareHolder,
+    BackupInfo, NamedDevice, RecoveryPlan, RecoveryStatus, RecoveryWarning, Restores, RootMode,
+    RootStatus, RootStore, RotationReport, Severity, ShareHolder,
 };
 pub use rotation::{KeyLog, RotationRecord};
 pub use sync::lend::{ShareRequest, ShareRequests};

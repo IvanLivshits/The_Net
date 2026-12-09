@@ -49,6 +49,7 @@ fn net(key_file: &Path) -> Command {
         .env_remove("NET_KEY_FILE")
         .env_remove("NET_ROOT_DIR")
         .env_remove("NET_ROOT_PASSPHRASE")
+        .env_remove("NET_BACKUP_PASSPHRASE")
         .env_remove("NET_RELAY")
         .arg("--key-file")
         .arg(key_file);
@@ -3631,6 +3632,29 @@ fn root_status_of_a_stored_identity_warns_about_the_next_key_and_asks_nothing() 
 }
 
 #[test]
+fn root_status_creates_no_node_key_and_changes_no_file() {
+    for phrase_mode in [false, true] {
+        let dir = TempDir::new(&format!("status-no-key-{phrase_mode}"));
+        match phrase_mode {
+            true => drop(person(&dir)),
+            false => drop(stored(&dir)),
+        }
+        let (key_file, root) = (dir.file("node.key"), dir.file("root"));
+        let _ = std::fs::remove_file(&key_file);
+        let before = (plain_files(&dir.0), files(&root));
+        assert!(!key_file.exists());
+
+        let output = status(&key_file, &root);
+
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stdout(&output).starts_with("mode           : "));
+        assert!(!key_file.exists());
+        assert!(!stderr(&output).contains("New node key created"));
+        assert_eq!((plain_files(&dir.0), files(&root)), before);
+    }
+}
+
+#[test]
 fn root_status_without_an_identity_points_to_root_init() {
     let dir = TempDir::new("status-no-root");
 
@@ -3799,8 +3823,11 @@ fn help_describes_the_status_and_the_phrase_check() {
     assert!(!key_file.exists());
 }
 
+const BACKUP_PASSPHRASE: &str = "backup horse staple";
+
 fn export_to(dir: &TempDir, root_dir: &str, file: &Path) -> Output {
     net_env(&dir.file("node.key"), &dir.file(root_dir))
+        .env("NET_BACKUP_PASSPHRASE", BACKUP_PASSPHRASE)
         .args(["root", "export", "--out"])
         .arg(file)
         .stdin(Stdio::null())
@@ -3809,10 +3836,23 @@ fn export_to(dir: &TempDir, root_dir: &str, file: &Path) -> Output {
 }
 
 fn import_from(dir: &TempDir, root_dir: &str, file: &Path, extra: &[&str]) -> Output {
+    import_with(dir, root_dir, file, extra, BACKUP_PASSPHRASE, true)
+}
+
+fn import_with(
+    dir: &TempDir,
+    root_dir: &str,
+    file: &Path,
+    extra: &[&str],
+    backup_passphrase: &str,
+    yes: bool,
+) -> Output {
     net_env(&dir.file("node.key"), &dir.file(root_dir))
+        .env("NET_BACKUP_PASSPHRASE", backup_passphrase)
         .args(["root", "import", "--from"])
         .arg(file)
         .args(extra)
+        .args(yes.then_some("--yes"))
         .stdin(Stdio::null())
         .output()
         .unwrap()
@@ -3834,7 +3874,8 @@ fn a_backup_file_restores_a_phrase_identity_that_rotated_and_it_rotates_with_the
     for text in [
         "Backup written to ",
         "It holds no next key: your recovery phrase gives it",
-        "The file is a secret in plain text",
+        "The root keys in it are encrypted with the passphrase of the backup.",
+        "its next rotation makes a second branch of your key log",
         "It does not hold the list of your devices or the revocation list.",
     ] {
         assert!(err.contains(text), "missing `{text}` in:\n{err}");
@@ -3970,6 +4011,40 @@ fn an_import_of_a_bad_backup_file_writes_nothing() {
     let other = import_from(&dir, "copy", &file, &["--expect", OLD_PERSON]);
     assert_eq!(other.status.code(), Some(1));
     assert!(!copy.exists());
+
+    let wrong = import_with(&dir, "copy", &file, &[], PASSPHRASE, true);
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(stdout(&wrong).is_empty());
+    assert_eq!(
+        stderr(&wrong),
+        "Error: the passphrase of the backup is wrong. Nothing was changed.\n"
+    );
+    assert!(!copy.exists());
+
+    let unasked = import_with(&dir, "copy", &file, &[], BACKUP_PASSPHRASE, false);
+    assert_eq!(unasked.status.code(), Some(1));
+    assert!(stdout(&unasked).is_empty());
+    assert_eq!(
+        stderr(&unasked),
+        "Error: an import of a backup file needs your answer, and standard input is not a terminal. \
+         Nothing was changed. Run it in a terminal, or give --yes if no rotation was made after the backup.\n"
+    );
+    assert!(!copy.exists());
+
+    let weak = net_env(&dir.file("node.key"), &dir.file("root"))
+        .env("NET_BACKUP_PASSPHRASE", "short")
+        .args(["root", "export", "--out"])
+        .arg(dir.file("weak.backup"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(weak.status.code(), Some(1));
+    assert!(
+        stderr(&weak).contains("at least 10 characters"),
+        "{}",
+        stderr(&weak)
+    );
+    assert!(!dir.file("weak.backup").exists());
 
     let before = files(&dir.file("root"));
     let taken = import_from(&dir, "root", &file, &[]);
