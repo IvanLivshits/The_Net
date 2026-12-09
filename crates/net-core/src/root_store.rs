@@ -37,9 +37,11 @@ const PHRASE: &str = "phrase.state";
 
 mod phrase;
 mod quorum;
+mod recover;
 mod rotate;
 
 pub use phrase::RootMode;
+pub use recover::RecoveryPlan;
 pub use rotate::RotationReport;
 
 /// The directory that holds the identity of a person: the current root key, the next root key
@@ -84,6 +86,14 @@ impl RootStore {
             policy: Policy::cheap(),
             recipe: recovery::testing::SMALL,
             stop_after: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stopping_after(&self, steps: usize) -> Self {
+        Self {
+            stop_after: Some(steps),
+            ..self.clone()
         }
     }
 
@@ -155,7 +165,8 @@ impl RootStore {
     /// process, this is [`Error::RotationInProgress`]. Every method that checks the store
     /// first does the same.
     pub fn status(&self) -> Result<RootStatus> {
-        self.recover()?;
+        self.drop_unfinished_recovery()?;
+        self.resume()?;
         self.check()
     }
 

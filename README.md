@@ -251,7 +251,28 @@ net root quorum renew
 
 The command asks for the phrase and for the approval on a device, as a rotation does. The next root key does not change. After you revoke a device, run `net root rotate`: the share of the revoked device is then useless.
 
-`NET_RECOVERY_PHRASE` gives the phrase to a script. A lost phrase cannot be replaced yet, and a lost root machine cannot be replaced yet: both are planned.
+`NET_RECOVERY_PHRASE` gives the phrase to a script. A lost phrase cannot be replaced yet: this is planned.
+
+If you lose the machine that holds the root keys, recover the identity on a new machine. You need your recovery phrase and one of your devices. On the device:
+
+```
+net device help-recover
+```
+
+The command prints an invite and the number of the root key that the device knows. Use the device that you used most recently. On the new machine:
+
+```
+net root recover <INVITE>
+net root recover <INVITE> <INVITE>
+```
+
+Both machines show 6 digits. Answer `y` on the device only if the digits are the same. The new machine then asks for the recovery phrase and shows the devices that it found. Type the names of the devices to drop: the machine that you lost, and each device that you do not hold any more. A dropped device is revoked. Then you choose a new passphrase. The command rotates the root key, and the new machine becomes a device of yours.
+
+Run `net listen` on the new machine. Each device takes its new certificate when it meets the new machine or a device that already has it. A device that joined after the last rotation can be missing from the list: pair it again.
+
+In quorum mode with `--threshold 3` or more, run `net device help-recover` on as many devices as the threshold less one, and give all the invites to one `net root recover`. If the phrase does not match, either the phrase is wrong, or the identity is in quorum mode and the device holds no share: then use another device.
+
+Someone who has your recovery phrase and one of your devices, unlocked, can recover your identity in the same way. Keep the phrase away from your devices. Without a terminal, `net root recover` needs `--keep-all`, which keeps every device that it found.
 
 Print the new proof of a device after a rotation. Give the name of the device, or its full key.
 

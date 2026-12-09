@@ -24,12 +24,13 @@ use crate::{
     invite::Invite,
     own::{Files, Own},
     pair::{
-        self, Admit, Hosting, Issuer, LIFETIME, PairCode, PairFailure, Pairing, join,
-        serve as serve_pairing,
+        self, Admit, Hosting, Issuer, LIFETIME, PairCode, PairFailure, Pairing, RecoveryHosting,
+        fetch_kit, join, serve as serve_pairing,
     },
     paths::watch_paths,
     probe::{AT_ONCE, Probe, probe_all, probe_one},
     quorum::{CollectedShares, ShareCall},
+    recover::{self, RecoveryKit},
     registry::{Entry, Registry},
     revocation::RevocationList,
     service::serve,
@@ -382,6 +383,56 @@ impl Node {
             return Err(Error::PairFailed(PairFailure::HasProof));
         }
         join(&self.endpoint, invite, name, on_code).await
+    }
+
+    /// Makes an invite for one machine that recovers the identity of the person, after the
+    /// machine that held the root keys was lost.
+    ///
+    /// The node must have its own device proof. The machine that proves the secret of the
+    /// invite waits for the person to approve on this node. After the approval the node
+    /// gives its key log, its revocation list, its rotation bundle and its share of the
+    /// quorum, if it holds one of the current root key. The share is encrypted to the node
+    /// key of that machine and bound to the invite. The invite ends after one request with
+    /// a proof of its secret, after 10 minutes, or when the returned value is dropped.
+    pub fn host_recovery(&self) -> Result<RecoveryHosting> {
+        self.host_recovery_for(LIFETIME)
+    }
+
+    pub(crate) fn host_recovery_for(&self, lifetime: Duration) -> Result<RecoveryHosting> {
+        let proof = self
+            .own
+            .proof()
+            .ok_or(Error::PairFailed(PairFailure::NoOwnProof))?;
+        let (own, registry) = (self.own.clone(), self.registry.clone());
+        let secret = self.endpoint.secret_key().clone();
+        let kit = move |peer: NodeId, session: [u8; 32]| {
+            recover::make(&own, &registry, secret.as_signing_key(), peer, &session)
+        };
+        self.pairing
+            .host_recovery(lifetime, proof.log().root_seq(), Arc::new(kit))
+    }
+
+    /// Asks the device that made `invite` for what a recovery needs, and returns it.
+    ///
+    /// The node must have no device proof. It gives the 6 digits to `on_code`, for the
+    /// person to compare, and waits for the person to approve on the device. The kit is
+    /// checked before it is returned: the proof of the device, its revocation list and its
+    /// bundle are valid, and its share opens only for this node and this invite.
+    pub async fn recover(
+        &self,
+        invite: &Invite,
+        on_code: impl FnOnce(PairCode),
+    ) -> Result<RecoveryKit> {
+        if self.own.person().is_some() {
+            return Err(Error::PairFailed(PairFailure::HasProof));
+        }
+        let (bytes, session) = fetch_kit(&self.endpoint, invite, on_code).await?;
+        let (helper, secret) = (invite.root(), self.endpoint.secret_key().clone());
+        tokio::task::spawn_blocking(move || {
+            recover::open(&bytes, helper, secret.as_signing_key(), &session)
+        })
+        .await
+        .unwrap_or(Err(Error::PairFailed(PairFailure::NotChecked)))
     }
 
     /// The events of this node. The first caller also gets everything that happened since `bind`.

@@ -10,6 +10,7 @@ mod phrase;
 mod proof;
 mod qr;
 mod quorum;
+mod recover;
 mod reset;
 mod rotate;
 #[cfg(test)]
@@ -26,8 +27,8 @@ use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
     CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Invite,
-    NetEvent, Node, NodeId, Passphrase, PersonId, RecoveryPhrase, RelayAddr, RootMode, RootSlot,
-    RootStore, RotationReport, ShareRequests,
+    NetEvent, Node, NodeId, PairFailure, Passphrase, PersonId, RecoveryKit, RecoveryPhrase,
+    RelayAddr, RootMode, RootSlot, RootStore, RotationReport, ShareRequests,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
@@ -72,6 +73,11 @@ use crate::{
         ask_phrase, collect_event_line, collect_notice, delivery, others, phrase_env,
         phrase_notice, quorum_refusal, renewed_notice, start_permitted, start_question,
         started_notice, too_few,
+    },
+    recover::{
+        DROP_QUESTION, HELPED, KEEP_NEEDS_TERMINAL, NOT_CONFIRMED, candidates, candidates_table,
+        confirm_question, help_hint, help_refusal, kept, kit_line, recover_refusal,
+        recovered_notice,
     },
     reset::{
         Asking, Files, Moved, OldKey, REVOKE_QUESTION, ROOT_KEYS_STAY, forgot, join_failed, no_key,
@@ -172,6 +178,31 @@ async fn main() -> Result<()> {
         Cmd::Device {
             cmd: DeviceCmd::Revoke { device },
         } => device_revoke(cli.root_dir, key_file(cli.key_file), device).await,
+        Cmd::Device {
+            cmd: DeviceCmd::HelpRecover,
+        } => {
+            let args = node_args(cli.root_dir, cli.key_file, cli.relay, cli.port);
+            if !args.key_file.exists() || installed(&proof_path(&args.key_file), None)?.is_none() {
+                bail!(help_refusal(PairFailure::NoOwnProof));
+            }
+            let node = bind(args).await?;
+            let result = help_recover(&node).await;
+            node.close().await;
+            eprintln!("{}", result?);
+            Ok(())
+        }
+        Cmd::Root {
+            cmd:
+                RootCmd::Recover {
+                    invites,
+                    name,
+                    keep_all,
+                },
+        } => {
+            let node = node_args(cli.root_dir, cli.key_file, cli.relay, cli.port);
+            let invites = invites.into_iter().map(Zeroizing::new).collect();
+            root_recover(node, invites, name, keep_all).await
+        }
         Cmd::Device {
             cmd: DeviceCmd::Reset { yes },
         } => device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
@@ -1073,6 +1104,176 @@ async fn invite(
         say: |text: &str| eprint!("{text}"),
     };
     host(hosting, events, until, console).await
+}
+
+async fn help_recover(node: &Node) -> Result<&'static str> {
+    let mut events = node.events();
+    let until = deadline(tokio::time::Instant::now());
+    let mut hosting = node.host_recovery().map_err(|error| match error {
+        Error::PairFailed(reason) => anyhow!(help_refusal(reason)),
+        other => other.into(),
+    })?;
+    println!("{}", *hosting.invite().to_text());
+    eprintln!(
+        "{}
+{}",
+        help_hint(hosting.root_seq()),
+        recover::WAITING
+    );
+
+    let mut lines = stdin_lines();
+    let request = hosting
+        .request()
+        .await
+        .map_err(|reason| anyhow!(help_refusal(reason)))?;
+    let peer = request.peer();
+    if stdin().is_terminal() {
+        while lines.try_recv().is_ok() {}
+    }
+    eprintln!("{}", recover::request_text(peer, request.code()));
+    eprint!("{}", recover::QUESTION);
+    match tokio::time::timeout_at(until, lines.recv()).await {
+        Ok(Some(line)) if confirmed(&line) => request.approve(),
+        Ok(_) => request.reject(),
+        Err(_) => {
+            eprintln!("{}", recover::TOO_LATE);
+            request.reject();
+        }
+    }
+    loop {
+        let waiting = tokio::time::timeout(pair::OUTCOME_TIMEOUT, events.next());
+        match waiting.await {
+            Ok(Some(NetEvent::RecoveryHelped { peer: helped })) if helped == peer => {
+                return Ok(HELPED);
+            }
+            Ok(Some(NetEvent::PairFailed {
+                peer: failed,
+                reason,
+            })) if failed == peer => bail!(help_refusal(reason)),
+            Ok(Some(_)) => {}
+            _ => bail!(recover::NO_OUTCOME),
+        }
+    }
+}
+
+fn refuse_recover(error: Error) -> anyhow::Error {
+    match recover_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => refuse_pair(error),
+    }
+}
+
+async fn root_recover(
+    args: NodeArgs,
+    texts: Vec<Zeroizing<String>>,
+    name: Option<DeviceName>,
+    keep_all: bool,
+) -> Result<()> {
+    let dir = std::path::absolute(&args.root_dir)?;
+    let path = std::path::absolute(proof_path(&args.key_file))?;
+    let key = args.key_file.clone();
+    let (root, target) = (dir.clone(), path.clone());
+    let (invites, name) = tokio::task::spawn_blocking(move || {
+        if !keep_all && !stdin().is_terminal() {
+            bail!(KEEP_NEEDS_TERMINAL);
+        }
+        vacant(&root_store(&root), &root)?;
+        let identity = load_identity(&key)?;
+        if installed(&target, Some(identity.id()))?.is_some() {
+            bail!(recover::HAS_PROOF);
+        }
+        let invites = texts
+            .iter()
+            .map(|text| Invite::parse(text).map_err(refuse_recover))
+            .collect::<Result<Vec<Invite>>>()?;
+        let name = match name {
+            Some(name) => name,
+            None => host_name(ROOT_FALLBACK)?,
+        };
+        Ok((invites, name))
+    })
+    .await??;
+
+    let node = bind(args.clone()).await?;
+    let own = node.id();
+    let mut kits = Vec::with_capacity(invites.len());
+    for invite in &invites {
+        let helper = invite.root();
+        let asked = node
+            .recover(invite, |code| {
+                eprintln!("{}", recover::code_notice(helper, code));
+            })
+            .await;
+        match asked {
+            Ok(kit) => {
+                eprintln!("{}", kit_line(&kit));
+                kits.push(kit);
+            }
+            Err(error) => {
+                node.close().await;
+                return Err(refuse_recover(error));
+            }
+        }
+    }
+    node.close().await;
+    drop(invites);
+
+    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    let key = args.key_file;
+    tokio::task::spawn_blocking(move || {
+        recover_here(&dir, &key, &path, own, kits, name, keep_all, issued_at)
+    })
+    .await?
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recover_here(
+    dir: &Path,
+    key_file: &Path,
+    path: &Path,
+    own: NodeId,
+    kits: Vec<RecoveryKit>,
+    name: DeviceName,
+    keep_all: bool,
+    issued_at: u64,
+) -> Result<()> {
+    let store = root_store(dir);
+    let phrase = typed_phrase()?;
+    let plan = store
+        .recovery_plan(kits, own, &phrase)
+        .map_err(refuse_recover)?;
+    drop(phrase);
+
+    eprintln!("{}", candidates_table(plan.candidates()));
+    let found = candidates(plan.candidates());
+    let keep = if keep_all {
+        found.iter().map(|candidate| candidate.node).collect()
+    } else {
+        eprint!("{DROP_QUESTION}");
+        let line = read_line(stdin().lock()).unwrap_or_default();
+        let keep = kept(&found, &line).map_err(|refusal| anyhow!(refusal))?;
+        eprint!("{}", confirm_question(keep.len(), found.len() - keep.len()));
+        if !read_line(stdin().lock()).is_some_and(|line| confirmed(&line)) {
+            bail!(NOT_CONFIRMED);
+        }
+        keep
+    };
+
+    let passphrase = choose().map_err(ask_failed)?;
+    let before = plan.mode();
+    let report = store
+        .recover(plan, &keep, name, issued_at, &passphrase)
+        .map_err(refuse_recover)?;
+
+    let bundle = store.rotation_bundle().map_err(refuse)?;
+    let proof = bundle
+        .and_then(|bundle| bundle.proof_for(own))
+        .ok_or_else(|| anyhow!(NO_BUNDLE))?;
+    proof.install(path, &own).map_err(refuse_proof)?;
+    own_files(dir, key_file, own);
+    let after = store.mode().map_err(refuse)?;
+    eprintln!("{}", recovered_notice(&report, before, after, dir));
+    Ok(())
 }
 
 async fn pair_join(

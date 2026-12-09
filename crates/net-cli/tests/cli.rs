@@ -3240,3 +3240,156 @@ fn root_rotate_encrypts_a_plain_store_of_an_older_version() {
     assert!(shown.contains("\nencrypted: yes\n"), "{shown}");
     assert!(dir.file("root").join("key.log").exists());
 }
+
+fn recover(key_file: &Path, root_dir: &Path, args: &[&str]) -> Output {
+    net_env(key_file, root_dir)
+        .args(["root", "recover"])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn help_describes_the_two_commands_of_a_recovery() {
+    let dir = TempDir::new("recover-help");
+    let key_file = dir.file("node.key");
+    let help = |args: &[&str]| stdout(&net(&key_file).args(args).output().unwrap());
+
+    assert!(help(&["root", "--help"]).contains("recover"));
+    assert!(help(&["device", "--help"]).contains("help-recover"));
+    let recover = help(&["root", "recover", "--help"]);
+    for text in [
+        "after the machine with the root keys was lost",
+        "one from each device that helps",
+        "--keep-all",
+        "--name",
+        "A device that was revoked after the helper was last online stays yours",
+    ] {
+        assert!(recover.contains(text), "missing `{text}` in:\n{recover}");
+    }
+    let helper = help(&["device", "help-recover", "--help"]);
+    for text in [
+        "Prints an invite for one use and 10 minutes. It is a secret.",
+        "Someone with your recovery phrase and this device, unlocked, can take your identity",
+    ] {
+        assert!(helper.contains(text), "missing `{text}` in:\n{helper}");
+    }
+    assert!(!key_file.exists());
+}
+
+#[test]
+fn root_recover_without_a_terminal_needs_keep_all_and_writes_nothing() {
+    let dir = TempDir::new("recover-no-terminal");
+
+    let output = recover(&dir.file("node.key"), &dir.file("root"), &[INVITE]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert_eq!(
+        stderr(&output),
+        "Error: the recovery asks which devices stay yours, and standard input is not a terminal. \
+         Run it in a terminal, or pass --keep-all to keep every device of the list. \
+         Nothing was written.\n"
+    );
+    assert!(!dir.file("node.key").exists());
+    assert!(!dir.file("root").exists());
+}
+
+#[test]
+fn root_recover_needs_at_least_one_invite() {
+    let dir = TempDir::new("recover-no-invite");
+
+    let output = recover(&dir.file("node.key"), &dir.file("root"), &["--keep-all"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("<INVITE>"));
+    assert!(!dir.file("root").exists());
+}
+
+#[test]
+fn root_recover_refuses_a_machine_that_has_an_identity_or_a_proof() {
+    let machine = root_machine("recover-has-root");
+    let root = machine.dir.file("root");
+    let before = (files(&root), plain_files(&machine.dir.0));
+    let started = Instant::now();
+
+    let output = machine.run(&["root", "recover", INVITE, "--keep-all"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output).contains("an identity already exists in"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!((files(&root), plain_files(&machine.dir.0)), before);
+
+    let issued = issued("recover-has-proof");
+    let key_file = issued.dir.file("device.key");
+    let installed = device(&key_file, &["install", &issued.proof]);
+    assert!(installed.status.success(), "{}", stderr(&installed));
+    let empty = issued.dir.file("new-root");
+    let before = plain_files(&issued.dir.0);
+
+    let output = recover(&key_file, &empty, &[INVITE, "--keep-all"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert!(
+        stderr(&output).contains("This machine already has a device proof"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!empty.exists());
+    assert_eq!(plain_files(&issued.dir.0), before);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn root_recover_with_a_bad_invite_says_so_and_does_not_show_it() {
+    let dir = TempDir::new("recover-bad-invite");
+    let (key_file, root) = (dir.file("node.key"), dir.file("root"));
+    let mistyped = INVITE.replacen("ahfj", "bhfj", 1);
+
+    let output = recover(&key_file, &root, &[INVITE, &mistyped, "--keep-all"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    let err = stderr(&output);
+    assert!(err.contains("an invite has a mistyped character."), "{err}");
+    assert!(err.contains("Nothing was written."), "{err}");
+    assert!(!err.contains("hfj"), "{err}");
+
+    let output = recover(&key_file, &root, &["hello", "--keep-all"]);
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.contains("this is not an invite."), "{err}");
+    assert!(err.contains("net device help-recover"), "{err}");
+    assert!(!root.exists());
+    assert!(!dir.file("node.proof").exists());
+}
+
+#[test]
+fn device_help_recover_on_a_device_without_a_proof_prints_no_invite() {
+    let dir = TempDir::new("help-recover-no-proof");
+    let key_file = dir.file("node.key");
+
+    for _ in 0..2 {
+        let output = net_env(&key_file, &dir.file("root"))
+            .args(["device", "help-recover"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        assert!(
+            stderr(&output)
+                .contains("This device has no device proof, so it cannot help with a recovery."),
+            "{}",
+            stderr(&output)
+        );
+        node_id(&key_file);
+    }
+    assert!(!dir.file("root").exists());
+}
