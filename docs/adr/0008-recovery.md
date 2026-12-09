@@ -55,10 +55,18 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 
 - An identity that exists has a random next key, and the key log already commits to it. No phrase can give that key.
 - So the phrase takes over at the next rotation. That rotation reveals the random key from `next.key`, as today, and commits to the key that the new phrase gives. After it, `next.key` is removed and not written again.
-- The person runs one command on the machine that holds the root keys, writes the 7 words down and types some of them again to confirm.
+- The person runs one command on the machine that holds the root keys, `net root phrase start`, writes the 7 words down and types the whole phrase again to confirm. Seven words are short, and each command that shows a new phrase asks in the same way.
 - Until that rotation, the person recovers with the backup of the next key, as today.
 - The move costs one of the 16 rotations of the key log.
 - A new identity starts in phrase mode: `net root init` shows the phrase and writes no `next.key`.
+- The mode is written down and never guessed. The file `phrase.state` in the root directory says that the identity is in phrase mode, and `quorum.state` says that it is in quorum mode. A directory with neither file has a stored next key. A missing `next.key` alone says nothing: the file can be lost.
+- An identity in phrase mode moves to quorum mode with the same phrase. The rotation reveals the key that the phrase gives, and the phrase then gives one share. So a person has one phrase. The share of the phrase and the keys of phrase mode use other tags, so one does not reveal the other.
+
+### Small parameters for tests
+
+- One Argon2id run with 512 MiB is too slow and too large for the tests of the command line, which run many commands at the same time.
+- A debug build has a second set of parameters, with 64 KiB and 2 passes. The command line uses it only if `NET_TEST_SMALL_RECOVERY` is `1`. A release build does not contain that code, so no variable turns it on there.
+- An identity that the small parameters made is marked: `phrase.state` and `quorum.state` record it. A store with the real parameters refuses such a directory with the error "this identity was made by a test build and cannot be used". That is each release build, and a debug build without the variable.
 
 ### Where recovery gets the key log
 
@@ -124,7 +132,7 @@ The derivation has the version `recovery v1`. Its inputs are the phrase, the cur
 
 ## Future work in the code
 
-- `RootStore::rotate` needs `next.key` on the machine and returns `NextNotOnDevice` without it. Quorum mode has `RootStore::quorum_rotate`, which gets the next key from the phrase and the collected shares. Phrase mode has no rotation yet.
+- `RootStore::rotate` needs `next.key` on the machine and returns `NextNotOnDevice` without it. Quorum mode has `RootStore::quorum_rotate`, which gets the next key from the phrase and the collected shares. Phrase mode has `RootStore::phrase_rotate`, which derives it from the phrase.
 - A rotation in quorum mode without the phrase, with a new phrase, is task 1.4.11.
 - A recovery on a new machine, after the root machine is lost, has no command yet.
 - The key log holds at most 16 rotations (`MAX_ROTATIONS` in `rotation.rs`). The move to phrase mode and each revocation in quorum mode spend them.

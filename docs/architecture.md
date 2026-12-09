@@ -91,7 +91,7 @@ The root key of a person (signatures are not used by the CLI yet):
 - Quorum mode is in the module `recovery`, internal to the core. `create(phrase, current, seq, threshold, xs, set)` makes the next key of a quorum and the shares of the devices. It checks the parameters first, with `check_split`. Then it takes a seed of 32 random bytes from the operating system. The next key comes from that seed with the tags for Ed25519 and ML-DSA-65, as in phrase mode. The share of the phrase is the share that the Argon2id output of the phrase gives for `set`, at the position 255. `split_with` takes it as a given share, so it is not among the shares that `create` returns, and it is stored nowhere.
 - `recover(phrase, shares, log)` gives the next key back. With a phrase it computes the share of the phrase from `log.current()`, `log.root_seq()` plus 1 and the set and the threshold of the first device share, puts it before the device shares and combines them. Without a phrase it combines the device shares alone. It tries each version of the derivation that the code knows.
 - `recover` always derives the key from the seed and compares it with the commitment of the log, with `KeyLog::commits_to`. A key that the log does not commit to is `Error::RecoveryMismatch` and never a key. This catches a wrong phrase, shares with a changed threshold, shares of another set and shares of another rotation. An error names no share and holds no secret.
-- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. Not there yet: the check of the phrase and the status do not know quorum mode (task 1.4.8), a rotation without the phrase (task 1.4.11), and a recovery on a new machine.
+- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. The section on phrase mode says how an identity starts and rotates with the phrase alone. Not there yet: the check of the phrase and the status do not know the modes (task 1.4.8), a rotation without the phrase (task 1.4.11), and a recovery on a new machine (task 1.4.13).
 - A plain key file of an older version has the format `0x01` and still loads. It stays plain: nothing replaces a stored file.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. The string of a hybrid key has 148 characters, and the string of an Ed25519 key has 83. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
@@ -400,6 +400,27 @@ The device:
 - The device stores the message as it came in `NodeConfig::share_file`, and emits `ShareStored`. A node without that file refuses each share. The check and the write run off the async runtime.
 - To use the share, a later task reads the file, verifies the message with the key log again and opens it with the node key.
 
+## Phrase mode
+
+[ADR 0008](adr/0008-recovery.md) decides the rules. The module is `root_store::phrase`.
+
+- `RootStore::mode()` returns a `RootMode`: `Stored`, `Phrase` or `Quorum`. It reads `phrase.state` and `quorum.state`. A store with neither file is `Stored`, also if `next.key` is missing.
+- `phrase.state` has 6 bytes: the version `0x01`, the derivation (`0x01` real, `0xF1` test), and the number of the root key as a u32 in big-endian. The number must be the number of the key log.
+- `RootStore::init_with_phrase(passphrase, phrase)` makes a random current key and derives the next key from the phrase, the current public key and the number 1. It writes `phrase.state`, `current.key`, `key.log` and the inception record, in this order. It writes no `next.key`. `RootStore::init` still makes an identity with a stored next key.
+- `RootStore::phrase_rotate(own, issued_at, passphrase, phrase)` derives the key for the number of the log plus 1 and checks it with `KeyLog::commits_to`. A phrase that does not give that key is `RecoveryMismatch`, and nothing changes. The passphrase must open the current key. Then the rotation runs as `rotate` does, and the key after it comes from the same phrase, the new current key and the next number.
+- `RootStore::phrase_start(own, issued_at, passphrase, phrase)` is one rotation of an identity with a stored next key. It reveals that key and commits to the key of the phrase. The staged files of the rotation hold `phrase.state` and no `next.key`, and the step that commits the rotation removes the old `next.key`.
+- `RootStore::rotate` in phrase mode returns `NextNotOnDevice`, and so does `export` of the next key.
+- The derivation is a `Recipe` inside the core. The real one has 512 MiB and 8 passes. A debug build has a second one with 64 KiB and 2 passes, behind `RootStore::with_small_recovery`, which is hidden from the documentation and does not exist in a release build. Each state file records the recipe that made it. `RootStore::status` returns `TestIdentity` if a store with the real recipe finds the mark of the small one, so each method that checks the store refuses the directory.
+
+The CLI:
+
+- `net root init` asks for the passphrase, makes a phrase, prints it one time on standard output and asks the person to type the whole phrase again. Then it calls `init_with_phrase`. With `NET_RECOVERY_PHRASE` it uses that phrase, prints none and asks nothing. Without that variable and without a terminal it stops before it writes a file.
+- `net root rotate` reads the mode. In phrase mode it asks for the passphrase and the phrase. A wrong phrase gives `this phrase does not match. Nothing was changed.`
+- `net root phrase start` asks for the word `phrase` and the passphrase, makes and confirms a phrase as `init` does, and calls `phrase_start`. `--yes` skips the word and not the second typing.
+- `net root quorum start` on an identity in phrase mode asks for the phrase of the identity and shows no new one.
+- `net root export --next` in phrase mode or quorum mode says that no file holds the next key and names the backup.
+- In a debug build the CLI opens the store with the small recipe if `NET_TEST_SMALL_RECOVERY` is `1`. The tests of the CLI set it.
+
 ## Quorum operations
 
 [ADR 0008](adr/0008-recovery.md) decides the rules. The modules are `quorum` (the state, the request and the answer), `sync::lend` (the exchange and the approval) and `root_store::quorum` (the operations).
@@ -438,6 +459,7 @@ The operations of `RootStore`:
 - `RootStore::rotate` in quorum mode returns `NextNotOnDevice`, as before.
 - `RootStore::revoke` removes the sealed share that waits for the revoked device.
 - The derivation of the share of the phrase is slow: one Argon2id run for each operation. A caller in async code uses `spawn_blocking`.
+- `quorum_start` on an identity in phrase mode takes the phrase of the identity. It reveals the key that the phrase gives, and the phrase stays the phrase of the quorum. The step that commits the rotation removes `phrase.state`.
 
 The CLI:
 

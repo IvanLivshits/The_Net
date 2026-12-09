@@ -42,15 +42,17 @@ net dial <KEY> [--count N]
 
 `--count` is the number of pings. The default is 30.
 
-Create the identity of a person: two root keys and the id of the person.
+Create the identity of a person: a root key, a recovery phrase and the id of the person.
 
 ```
 net root init
 ```
 
-The command asks for a new passphrase two times and does not show it. The passphrase must have at least 10 characters. It encrypts the two root keys on disk.
+The command asks for a new passphrase two times and does not show it. The passphrase must have at least 10 characters. It encrypts the root key on disk.
 
-The command prints the id of the person. It starts with `tnp_`. The keys are stored in the root directory. The next key is the recovery key, so keep a copy of it off this device. A second run changes nothing and fails.
+Then the command shows a recovery phrase of 7 words, one time. Write it down and keep it off this device. The command asks you to type the phrase again. The next root key comes from this phrase and is stored nowhere: this is phrase mode. Whoever has the phrase controls your identity, and without it you cannot rotate the root key.
+
+The command prints the id of the person as the last line. It starts with `tnp_`. The key is stored in the root directory. A second run changes nothing and fails. If `NET_RECOVERY_PHRASE` holds a phrase, the command uses that phrase and shows none. Without that variable and without a terminal, the command writes nothing.
 
 Show the stored identity and check that the keys on disk belong to it.
 
@@ -211,14 +213,24 @@ The command prints one line: `Rotated to root key number 1. 2 devices got a new 
 
 After a rotation:
 
-- Keep a copy of the new next key off this device: `net root export --next`.
+- With a stored next key only: keep a copy of the new next key off this device with `net root export --next`. In phrase mode and in quorum mode no file holds the next key, and the command says so.
 - The machine stores its own new proof. A `net listen` that runs on it takes the new proof by itself in a few seconds.
 - Your other devices take their new proofs by themselves. A device catches up the next time it connects to this machine, or to a device that already caught up. So a phone that was off can catch up from the laptop while this machine is off. `net listen` prints `[^] <key> caught up` on the device that gave the proof, and `[^] this device caught up from <key>` on the device that took it. `net dial` and `net devices` do the same and then go on.
 - If two of your devices know different rotations with the same number, they stop and `net listen` prints `[!!] KEY LOG CONFLICT`. Somebody else then holds one of your root keys. Rotate again on the machine that holds the root keys, and reset and pair again each device that reports the conflict with it.
 - A device that is not in the list of `net devices` has no new certificate. It gets the answer `not re-issued`. Pair it again.
 - A root directory with plain keys gets encrypted keys. The command then asks for a new passphrase two times.
 
-A rotation needs the next key on this machine. If a crash or a power loss stops a rotation, the next command finishes it or goes back to the state before it. You repair nothing by hand.
+In phrase mode the command also asks for the recovery phrase. A phrase that does not match changes nothing. The same phrase serves each rotation. An identity from `net root import` or from an older version has its next key in `next.key`: there a rotation needs that file on this machine and asks for no phrase.
+
+If a crash or a power loss stops a rotation, the next command finishes it or goes back to the state before it. You repair nothing by hand.
+
+Move an identity with a stored next key to phrase mode:
+
+```
+net root phrase start
+```
+
+The command asks you to type `phrase`, rotates the root key one time, and shows a new recovery phrase that you type again. After it, `next.key` is gone and `net root rotate` asks for the phrase.
 
 Keep the next root key off the machine, as shares. This is quorum mode. You need at least two other devices.
 
@@ -227,7 +239,7 @@ net root quorum start
 net root quorum start --threshold 3
 ```
 
-The command rotates the root key one time. It shows a recovery phrase of 7 words, one time: write it down. Then it asks you to type the phrase again, also with `--yes`. If `NET_RECOVERY_PHRASE` holds a phrase, the command uses that phrase and shows none. The next root key is then stored nowhere as a whole. Each of your other devices holds one share, and the phrase gives one share. Any 2 of them restore the key, or as many as `--threshold` says. The machine that holds the root keys holds no share. The command sends the shares to your devices and tells you how many have theirs. A device that was off gets its share when it connects to a `net listen` on this machine.
+The command rotates the root key one time. In phrase mode it asks for your recovery phrase, and that phrase stays your phrase in quorum mode. With a stored next key it shows a new recovery phrase of 7 words, one time: write it down. Then it asks you to type the phrase again, also with `--yes`. If `NET_RECOVERY_PHRASE` holds a phrase, the command uses that phrase and shows none. The next root key is then stored nowhere as a whole. Each of your other devices holds one share, and the phrase gives one share. Any 2 of them restore the key, or as many as `--threshold` says. The machine that holds the root keys holds no share. The command sends the shares to your devices and tells you how many have theirs. A device that was off gets its share when it connects to a `net listen` on this machine.
 
 In quorum mode `net root rotate` asks for the phrase and shows a code of 6 digits. Run `net listen` on one of your devices. It shows a question with the same code: answer `y` there. Answer `y` only if you started the command yourself and the codes are the same. A device shows one question at a time. After you answer no, it shows no question from that machine for 60 seconds. A request that you did not start can come from a thief of your root machine.
 

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use net_core::{DeviceCert, DeviceProof, Error, NodeId, RotationBundle, RotationReport};
+use net_core::{DeviceCert, DeviceProof, Error, NodeId, RootMode, RotationBundle, RotationReport};
 
 use crate::{output::proof_text, reset::typed};
 
@@ -104,7 +104,10 @@ pub const KEEP_NEXT: &str =
 pub const NEXT_IN_QUORUM: &str =
     "The next root key is not on this machine: your recovery phrase and your devices restore it.";
 
-pub fn next_steps(bundle: &RotationBundle, own: NodeId, quorum: bool) -> String {
+pub const NEXT_IN_PHRASE: &str =
+    "The next root key is not on this machine: your recovery phrase gives it.";
+
+pub fn next_steps(bundle: &RotationBundle, own: NodeId, mode: RootMode) -> String {
     let others: Vec<&DeviceCert> = bundle
         .certs()
         .iter()
@@ -112,7 +115,11 @@ pub fn next_steps(bundle: &RotationBundle, own: NodeId, quorum: bool) -> String 
         .collect();
     let mut text = format!(
         "A device that got its proof before the registry existed has no new certificate. Pair it again.\n{}",
-        if quorum { NEXT_IN_QUORUM } else { KEEP_NEXT }
+        match mode {
+            RootMode::Stored => KEEP_NEXT,
+            RootMode::Phrase => NEXT_IN_PHRASE,
+            RootMode::Quorum => NEXT_IN_QUORUM,
+        }
     );
     if others.is_empty() {
         return text;
@@ -222,7 +229,9 @@ pub fn not_caught_up(error: &anyhow::Error) -> String {
 mod tests {
     use std::path::Path;
 
-    use net_core::{DeviceActions, DeviceRole, Error, Identity, NodeId, RootStore, RotationBundle};
+    use net_core::{
+        DeviceActions, DeviceRole, Error, Identity, NodeId, RootMode, RootStore, RotationBundle,
+    };
 
     use super::{
         EXPLANATION, LIST_REMOVED, NEEDS_TERMINAL, NoDevice, OwnProof, PICKED_UP, bundle_notice,
@@ -370,7 +379,7 @@ mod tests {
         let machine = rotated_store(true);
         rotated(&machine.store, machine.own);
 
-        let text = next_steps(&bundle(&machine), machine.own, false);
+        let text = next_steps(&bundle(&machine), machine.own, RootMode::Stored);
 
         assert_eq!(
             text,
@@ -399,18 +408,18 @@ mod tests {
         rotated(&machine.store, machine.own);
 
         assert_eq!(
-            next_steps(&bundle(&machine), machine.own, false),
+            next_steps(&bundle(&machine), machine.own, RootMode::Stored),
             "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
              Keep a copy of the new next key off this device: `net root export --next`."
         );
         assert_eq!(
-            next_steps(&bundle(&machine), machine.own, true),
+            next_steps(&bundle(&machine), machine.own, RootMode::Quorum),
             "A device that got its proof before the registry existed has no new certificate. Pair it again.\n\
              The next root key is not on this machine: your recovery phrase and your devices restore it."
         );
         let other = Identity::generate().id();
         assert!(
-            next_steps(&bundle(&machine), other, false).ends_with(&format!(
+            next_steps(&bundle(&machine), other, RootMode::Phrase).ends_with(&format!(
                 "Devices with a new proof:\n  {}  desk",
                 machine.own.short()
             ))

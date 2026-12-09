@@ -6,7 +6,8 @@ use std::{
 };
 
 use super::{
-    BUNDLE, CURRENT, DEVICES, KEY_LOG, NEXT, PENDING, QUORUM, REVOKED, RootStore, exists, replaces,
+    BUNDLE, CURRENT, DEVICES, KEY_LOG, NEXT, PENDING, PHRASE, QUORUM, REVOKED, RootMode,
+    RootStatus, RootStore, exists, replaces,
 };
 use crate::{
     backup::RootSlot,
@@ -37,7 +38,10 @@ const READY: &str = "rotation.ready";
 const MARK: &[u8] = b"rotation";
 const GUARDED: [&str; 2] = [REVOKED, DEVICES];
 const NEXT_GONE: &str = "next.gone";
-const MOVED: [&str; 7] = [DEVICES, REVOKED, BUNDLE, QUORUM, NEXT, CURRENT, KEY_LOG];
+const PHRASE_GONE: &str = "phrase.gone";
+const MOVED: [&str; 8] = [
+    DEVICES, REVOKED, BUNDLE, QUORUM, PHRASE, NEXT, CURRENT, KEY_LOG,
+];
 
 pub(super) enum Plan<'a> {
     Stored,
@@ -49,6 +53,18 @@ pub(super) enum Plan<'a> {
         phrase: &'a RecoveryPhrase,
         collected: CollectedShares,
     },
+    PhraseStart {
+        phrase: &'a RecoveryPhrase,
+    },
+    Phrase {
+        phrase: &'a RecoveryPhrase,
+    },
+}
+
+enum After<'a> {
+    Stored,
+    Phrase(&'a RecoveryPhrase),
+    Quorum(&'a RecoveryPhrase, u8),
 }
 
 /// What a rotation of the root key did.
@@ -166,26 +182,7 @@ impl RootStore {
         passphrase: &Passphrase,
         plan: Plan<'_>,
     ) -> Result<RotationReport> {
-        let status = self.status()?;
-        let state = self.read_quorum()?;
-        match (&plan, &state) {
-            (Plan::Quorum { .. }, None) => {
-                return Err(Error::NotQuorumMode {
-                    dir: self.dir.clone(),
-                });
-            }
-            (Plan::Start { .. }, Some(_)) => {
-                return Err(Error::AlreadyQuorumMode {
-                    dir: self.dir.clone(),
-                });
-            }
-            (Plan::Stored | Plan::Start { .. }, _) if !status.next_on_device() => {
-                return Err(Error::NextNotOnDevice {
-                    dir: self.dir.clone(),
-                });
-            }
-            _ => {}
-        }
+        self.permitted(&plan, &self.status()?)?;
         for name in GUARDED {
             let tmp = Replacing::tmp(&self.dir.join(name));
             if exists(&tmp)? {
@@ -206,6 +203,8 @@ impl RootStore {
         work.step()?;
 
         let status = self.check()?;
+        self.permitted(&plan, &status)?;
+        let before = status.mode;
         if !status.encrypted() {
             passphrase.check_strength()?;
         }
@@ -229,15 +228,21 @@ impl RootStore {
         let mut devices = self.read_devices()?;
         let members = members(&devices, stored.as_ref(), own);
         let old = log;
-        let (revealed, quorum) = match plan {
-            Plan::Stored => {
-                let revealed = self.load_checked(RootSlot::Next, Some(passphrase), &old)?;
-                (revealed, None)
-            }
+        if before != RootMode::Stored {
+            self.load_checked(RootSlot::Current, Some(passphrase), &old)?;
+        }
+        let kept = || self.load_checked(RootSlot::Next, Some(passphrase), &old);
+        let (revealed, after) = match plan {
+            Plan::Stored => (kept()?, After::Stored),
+            Plan::PhraseStart { phrase } => (kept()?, After::Phrase(phrase)),
+            Plan::Phrase { phrase } => (self.committed(phrase, &old)?, After::Phrase(phrase)),
             Plan::Start { phrase, threshold } => {
                 enough(threshold, &members)?;
-                let revealed = self.load_checked(RootSlot::Next, Some(passphrase), &old)?;
-                (revealed, Some((phrase, threshold)))
+                let revealed = match before {
+                    RootMode::Phrase => self.committed(phrase, &old)?,
+                    _ => kept()?,
+                };
+                (revealed, After::Quorum(phrase, threshold))
             }
             Plan::Quorum { phrase, collected } => {
                 let state = self.read_quorum()?.ok_or_else(|| Error::NotQuorumMode {
@@ -246,16 +251,23 @@ impl RootStore {
                 collected.fits(&state, &old)?;
                 enough(state.threshold(), &members)?;
                 let revealed = self.recipe.recover(Some(phrase), &collected.shares, &old)?;
-                (revealed, Some((phrase, state.threshold())))
+                (revealed, After::Quorum(phrase, state.threshold()))
             }
         };
-        let (log, next, sets) = match quorum {
-            None => {
+        let seq = old.root_seq().saturating_add(1);
+        let in_phrase_mode = matches!(after, After::Phrase(_));
+        let (log, next, sets) = match after {
+            After::Stored => {
                 let (log, next) = old.rotate(&revealed)?;
                 (log, Some(next), None)
             }
-            Some((phrase, threshold)) => {
-                let seq = old.root_seq().saturating_add(1);
+            After::Phrase(phrase) => {
+                let next =
+                    self.recipe
+                        .next_key(phrase, &revealed.public(), seq.saturating_add(1))?;
+                (old.rotate_to(&revealed, &next.public())?, None, None)
+            }
+            After::Quorum(phrase, threshold) => {
                 let state = QuorumState::new(seq, 1, threshold, &members)?;
                 let (next, shares) = self.recipe.create(
                     phrase,
@@ -327,8 +339,17 @@ impl RootStore {
         }
         files.push((KEY_LOG, log.to_canonical_bytes()));
         if let Some((state, _)) = &sets {
-            files.push((QUORUM, state.encode()));
+            files.push((QUORUM, state.encode_for(self.recipe.test())));
             files.push((NEXT_GONE, Vec::new()));
+            if before == RootMode::Phrase {
+                files.push((PHRASE_GONE, Vec::new()));
+            }
+        }
+        if in_phrase_mode {
+            files.push((PHRASE, self.phrase_state(log.root_seq())));
+            if before == RootMode::Stored {
+                files.push((NEXT_GONE, Vec::new()));
+            }
         }
         if let Some(list) = &list {
             files.push((REVOKED, list.to_canonical_bytes()));
@@ -360,6 +381,24 @@ impl RootStore {
 
         self.apply(&mut || work.step())?;
         Ok(report)
+    }
+
+    fn permitted(&self, plan: &Plan<'_>, status: &RootStatus) -> Result<()> {
+        let dir = self.dir.clone();
+        let stored = status.mode == RootMode::Stored && status.next_on_device();
+        Err(match (plan, status.mode) {
+            (Plan::Quorum { .. }, RootMode::Quorum) => return Ok(()),
+            (Plan::Quorum { .. }, _) => Error::NotQuorumMode { dir },
+            (Plan::Phrase { .. }, RootMode::Phrase) => return Ok(()),
+            (Plan::Phrase { .. }, _) => Error::NotPhraseMode { dir },
+            (Plan::Start { .. }, RootMode::Phrase) => return Ok(()),
+            (Plan::Start { .. } | Plan::PhraseStart { .. }, RootMode::Quorum) => {
+                Error::AlreadyQuorumMode { dir }
+            }
+            (Plan::PhraseStart { .. }, RootMode::Phrase) => Error::AlreadyPhraseMode { dir },
+            _ if stored => return Ok(()),
+            _ => Error::NextNotOnDevice { dir },
+        })
     }
 
     pub(super) fn recover(&self) -> Result<()> {
@@ -428,6 +467,11 @@ impl RootStore {
         if exists(&ready.join(NEXT_GONE))? {
             let next = self.dir.join(NEXT);
             remove_if_present(&next).map_err(|source| not_written(&next, source))?;
+            step()?;
+        }
+        if exists(&ready.join(PHRASE_GONE))? {
+            let phrase = self.dir.join(PHRASE);
+            remove_if_present(&phrase).map_err(|source| not_written(&phrase, source))?;
             step()?;
         }
         let pending = ready.join(PENDING);

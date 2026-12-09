@@ -65,6 +65,6 @@ pub use probe::{Probe, ProbeStatus};
 pub use quorum::{CollectedShares, QuorumState, ShareCall};
 pub use revocation::RevocationList;
 pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};
-pub use root_store::{RootStatus, RootStore, RotationReport};
+pub use root_store::{RootMode, RootStatus, RootStore, RotationReport};
 pub use rotation::{KeyLog, RotationRecord};
 pub use sync::lend::{ShareRequest, ShareRequests};

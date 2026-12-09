@@ -18,6 +18,7 @@ pub(crate) struct Recipe {
     memory_kib: u32,
     passes: u32,
     lanes: u32,
+    test: bool,
     salt: Tag,
     ed25519: Tag,
     ml_dsa: Tag,
@@ -28,10 +29,20 @@ pub(crate) const V1: Recipe = Recipe {
     memory_kib: 512 * 1024,
     passes: 8,
     lanes: 1,
+    test: false,
     salt: RECOVERY_SALT,
     ed25519: RECOVERY_ED25519,
     ml_dsa: RECOVERY_ML_DSA,
     share: RECOVERY_SHARE,
+};
+
+#[cfg(any(test, debug_assertions))]
+pub(crate) const SMALL: Recipe = Recipe {
+    memory_kib: 64,
+    passes: 2,
+    lanes: 1,
+    test: true,
+    ..V1
 };
 
 const VERSIONS: [Recipe; 1] = [V1];
@@ -72,7 +83,11 @@ impl Recipe {
         Zeroizing::new(hash(self.share, bytes.as_slice()))
     }
 
-    fn next_key(
+    pub(crate) fn test(&self) -> bool {
+        self.test
+    }
+
+    pub(crate) fn next_key(
         &self,
         phrase: &RecoveryPhrase,
         current: &RootPublicKey,
@@ -255,7 +270,6 @@ impl RecoveryPhrase {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use super::{Recipe, V1};
     use crate::{
         error::Result,
         phrase::RecoveryPhrase,
@@ -264,12 +278,7 @@ pub(crate) mod testing {
         shamir::{Share, os_random},
     };
 
-    pub(crate) const SMALL: Recipe = Recipe {
-        memory_kib: 64,
-        passes: 2,
-        lanes: 1,
-        ..V1
-    };
+    pub(crate) use super::SMALL;
 
     pub(crate) fn create(
         phrase: &RecoveryPhrase,

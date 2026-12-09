@@ -275,6 +275,34 @@ pub enum Error {
     #[error("the file of the quorum is not valid: {0}")]
     InvalidQuorumFile(&'static str),
 
+    /// The file of phrase mode in the root directory holds something else.
+    #[error("the file of phrase mode is not valid: {0}")]
+    InvalidPhraseFile(&'static str),
+
+    /// The identity is not in phrase mode.
+    #[error("{} is not in phrase mode", .dir.display())]
+    NotPhraseMode {
+        /// The root directory.
+        dir: PathBuf,
+    },
+
+    /// The identity is already in phrase mode.
+    #[error("{} is already in phrase mode", .dir.display())]
+    AlreadyPhraseMode {
+        /// The root directory.
+        dir: PathBuf,
+    },
+
+    /// A test build made the identity with a weak derivation of the next root key.
+    #[error(
+        "this identity was made by a test build and cannot be used: {}",
+        .dir.display()
+    )]
+    TestIdentity {
+        /// The root directory.
+        dir: PathBuf,
+    },
+
     /// The identity is not in quorum mode.
     #[error("{} is not in quorum mode", .dir.display())]
     NotQuorumMode {
