@@ -292,7 +292,7 @@ impl RootStore {
         issued_at: u64,
         passphrase: &Passphrase,
     ) -> Result<RotationReport> {
-        passphrase.check_strength()?;
+        passphrase.check_new()?;
         self.drop_unfinished_recovery()?;
         self.vacant()?;
         let known = |node: &NodeId| plan.candidates.iter().any(|device| device.node() == *node);

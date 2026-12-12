@@ -59,7 +59,7 @@ impl RootStore {
         phrase: &RecoveryPhrase,
         now: u64,
     ) -> Result<PersonId> {
-        passphrase.check_strength()?;
+        passphrase.check_new()?;
         self.vacant()?;
 
         let current = RootKey::generate()?;

@@ -1,18 +1,17 @@
-import { SHOWN_HEIGHT, SHOWN_WIDTH, drawingFor } from "./roots/drawings";
+import { DOT, GAP, SHOWN_HEIGHT, SHOWN_WIDTH, drawingFor } from "./roots/drawings";
 
-const DOT = 4;
-
-export function Roots({ person }: { person?: string }) {
+export function Roots({ person, growing }: { person?: string; growing?: boolean }) {
   const drawing = drawingFor(person);
   const scale = drawing.width / SHOWN_WIDTH;
   const device = drawing.tips[0];
+  const height = SHOWN_HEIGHT + GAP;
 
   return (
     <svg
-      className="roots"
-      viewBox={`${drawing.trunk - drawing.width / 2} 0 ${drawing.width} ${SHOWN_HEIGHT * scale}`}
+      className={growing === true ? "roots growing" : "roots"}
+      viewBox={`${drawing.trunk - drawing.width / 2} 0 ${drawing.width} ${height * scale}`}
       width={SHOWN_WIDTH}
-      height={SHOWN_HEIGHT}
+      height={height}
       role="img"
       aria-label="Roots under the ground line. The dot is this device."
     >

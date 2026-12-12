@@ -22,7 +22,12 @@ impl Passphrase {
         self.0.as_bytes()
     }
 
-    pub(crate) fn check_strength(&self) -> Result<()> {
+    /// Checks a passphrase that a person chooses now. A passphrase with fewer than 10
+    /// characters is [`Error::WeakPassphrase`].
+    ///
+    /// Every method that takes a new passphrase makes this check itself. A program calls
+    /// it to refuse a passphrase before it asks for more.
+    pub fn check_new(&self) -> Result<()> {
         if self.0.chars().count() < MIN_CHARACTERS {
             return Err(Error::WeakPassphrase {
                 min: MIN_CHARACTERS,
@@ -56,13 +61,13 @@ mod tests {
 
     #[test]
     fn ten_characters_are_strong_enough() {
-        assert!(passphrase("0123456789").check_strength().is_ok());
-        assert!(passphrase("0123456789 and more").check_strength().is_ok());
+        assert!(passphrase("0123456789").check_new().is_ok());
+        assert!(passphrase("0123456789 and more").check_new().is_ok());
     }
 
     #[test]
     fn nine_characters_are_weak() {
-        let error = passphrase("012345678").check_strength().unwrap_err();
+        let error = passphrase("012345678").check_new().unwrap_err();
 
         assert!(
             matches!(error, Error::WeakPassphrase { min: 10 }),
@@ -78,8 +83,8 @@ mod tests {
     fn the_length_is_counted_in_characters_and_not_in_bytes() {
         assert!("пароль".len() >= 10);
 
-        assert!(passphrase("пароль").check_strength().is_err());
-        assert!(passphrase("парольпаро").check_strength().is_ok());
+        assert!(passphrase("пароль").check_new().is_err());
+        assert!(passphrase("парольпаро").check_new().is_ok());
     }
 
     #[test]

@@ -109,7 +109,7 @@ impl RootStore {
     /// already holds a record or a key, nothing is written. After a crash in the middle the
     /// directory is unfinished: `init` refuses it, and the person removes it by hand.
     pub fn init(&self, passphrase: &Passphrase) -> Result<PersonId> {
-        passphrase.check_strength()?;
+        passphrase.check_new()?;
 
         let current = RootKey::generate()?;
         let next = RootKey::generate()?;
@@ -140,7 +140,7 @@ impl RootStore {
         expect: Option<&PersonId>,
         passphrase: &Passphrase,
     ) -> Result<PersonId> {
-        passphrase.check_strength()?;
+        passphrase.check_new()?;
 
         let current = RootKey::from_backup(current, RootSlot::Current)?;
         let next = RootKey::from_backup(next, RootSlot::Next)?;
@@ -261,7 +261,7 @@ impl RootStore {
         passphrase: Option<&Passphrase>,
         backup_passphrase: &Passphrase,
     ) -> Result<()> {
-        backup_passphrase.check_strength()?;
+        backup_passphrase.check_new()?;
         let sealing = Sealing::fresh(&self.policy)?;
         let bytes = self.backup_bytes(passphrase, backup_passphrase, sealing)?;
         write_new(path, &bytes).map_err(|source| Error::WriteFile {
@@ -343,7 +343,7 @@ impl RootStore {
         expect: Option<&PersonId>,
         passphrase: &Passphrase,
     ) -> Result<PersonId> {
-        passphrase.check_strength()?;
+        passphrase.check_new()?;
         let bytes = read_backup(path)?;
         self.restore_backup(&bytes, backup_passphrase, expect, passphrase)
     }
@@ -355,7 +355,7 @@ impl RootStore {
         expect: Option<&PersonId>,
         passphrase: &Passphrase,
     ) -> Result<PersonId> {
-        passphrase.check_strength()?;
+        passphrase.check_new()?;
         let head = Head::read(bytes, &self.policy)?;
         let found = head.log.person_id();
         if let Some(expected) = expect
@@ -443,6 +443,49 @@ impl RootStore {
             .and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
         Ok(proof)
+    }
+
+    /// Makes the machine with the root keys a device of the stored person.
+    ///
+    /// `node` is the node of this machine and `proof_file` is the file of its device proof.
+    /// If that file holds a proof of `node` for the stored person, nothing changes and the
+    /// result is `None`. A proof for another person is [`Error::ProofOfAnotherPerson`], and a
+    /// proof for another node is [`Error::ProofForAnotherDevice`]. Nothing is written then.
+    ///
+    /// Without a proof, the store issues a certificate with the full role and the name
+    /// `name`, as [`RootStore::issue_device`] does, and stores the proof in `proof_file`.
+    /// The result is the new proof. `passphrase` is needed only for that step.
+    pub fn own_device(
+        &self,
+        node: NodeId,
+        proof_file: &Path,
+        name: DeviceName,
+        issued_at: u64,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<Option<DeviceProof>> {
+        let expected = *self.status()?.person_id();
+        match DeviceProof::load(proof_file) {
+            Ok(held) => {
+                let found = held.cert().node();
+                if found != node {
+                    return Err(Error::ProofForAnotherDevice {
+                        expected: node,
+                        found,
+                    });
+                }
+                let found = held.cert().person_id();
+                if found != expected {
+                    return Err(Error::ProofOfAnotherPerson { expected, found });
+                }
+                return Ok(None);
+            }
+            Err(Error::ProofMissing { .. }) => {}
+            Err(error) => return Err(error),
+        }
+
+        let proof = self.issue_device(node, DeviceRole::Full, name, issued_at, passphrase)?;
+        proof.install(proof_file, &node)?;
+        Ok(Some(proof))
     }
 
     /// The devices that this store issued a certificate for, in the order of issue.
@@ -2484,6 +2527,126 @@ mod tests {
         let mut after = contents(&store);
         after.retain(|(name, _)| name != "devices.list");
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn own_device_issues_a_full_proof_for_this_machine_and_stores_it() {
+        let dir = TempDir::new("own-device");
+        let store = store(&dir);
+        let id = store.init(&pass()).unwrap();
+        let file = dir.file("node.proof");
+
+        let proof = store
+            .own_device(
+                node(),
+                &file,
+                "desk".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(DeviceProof::load(&file).unwrap(), proof);
+        assert_eq!(proof.cert().person_id(), id);
+        assert_eq!(proof.cert().node(), node());
+        assert_eq!(*proof.cert().role(), DeviceRole::Full);
+        assert_eq!(proof.cert().name().as_str(), "desk");
+        assert_eq!(store.devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn own_device_keeps_a_proof_that_this_machine_already_has() {
+        let dir = TempDir::new("own-device-twice");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+        let file = dir.file("node.proof");
+        let own = |name: &str| {
+            store.own_device(node(), &file, name.parse().unwrap(), 1_765_000_000, None)
+        };
+        store
+            .own_device(
+                node(),
+                &file,
+                "desk".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+            .unwrap();
+        let before = (read(&file).unwrap(), contents(&store));
+
+        assert!(own("other name").unwrap().is_none());
+
+        assert_eq!((read(&file).unwrap(), contents(&store)), before);
+    }
+
+    #[test]
+    fn own_device_refuses_the_proof_of_another_person_and_of_another_node() {
+        let dir = TempDir::new("own-device-foreign");
+        let store = store(&dir);
+        let id = store.init(&pass()).unwrap();
+        let other_dir = TempDir::new("own-device-foreign-other");
+        let other = RootStore::cheap(&other_dir.file("root"));
+        let other_id = other.init(&pass()).unwrap();
+        let foreign = dir.file("foreign.proof");
+        issue(&other, DeviceRole::Full, Some(&pass()))
+            .unwrap()
+            .save(&foreign)
+            .unwrap();
+        let elsewhere = dir.file("elsewhere.proof");
+        issue_as(&store, 9, "phone", DeviceRole::Full, 1_765_000_000)
+            .save(&elsewhere)
+            .unwrap();
+        let before = contents(&store);
+        let own = |file| {
+            store.own_device(
+                node(),
+                file,
+                "desk".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+        };
+
+        assert!(matches!(
+            own(&foreign),
+            Err(Error::ProofOfAnotherPerson { expected, found }) if expected == id && found == other_id
+        ));
+        assert!(matches!(
+            own(&elsewhere),
+            Err(Error::ProofForAnotherDevice { expected, found })
+                if expected == node() && found == device(9)
+        ));
+        assert_eq!(contents(&store), before);
+    }
+
+    #[test]
+    fn own_device_without_the_passphrase_or_with_a_damaged_proof_writes_nothing() {
+        let dir = TempDir::new("own-device-refused");
+        let store = store(&dir);
+        store.init(&pass()).unwrap();
+        let file = dir.file("node.proof");
+        let before = contents(&store);
+        let own = |passphrase| {
+            store.own_device(
+                node(),
+                &file,
+                "desk".parse().unwrap(),
+                1_765_000_000,
+                passphrase,
+            )
+        };
+
+        assert!(matches!(own(None), Err(Error::PassphraseRequired)));
+        assert!(!file.exists());
+        write(&file, b"broken").unwrap();
+        assert!(matches!(
+            own(Some(&pass())),
+            Err(Error::InvalidDeviceProof(_))
+        ));
+
+        assert_eq!(read(&file).unwrap(), b"broken");
+        assert_eq!(contents(&store), before);
     }
 
     fn issue_as(store: &RootStore, seed: u8, name: &str, role: DeviceRole, at: u64) -> DeviceProof {

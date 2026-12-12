@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::{fmt, io, path::PathBuf};
 
 use super::{PENDING, RootMode, RootStore, exists, rotate::members};
 use crate::{
@@ -40,6 +40,18 @@ impl NamedDevice {
     /// does not know the device.
     pub fn name(&self) -> Option<&DeviceName> {
         self.name.as_ref()
+    }
+}
+
+impl fmt::Display for NamedDevice {
+    /// The name of the device and the short form of its key, or the short key alone for a
+    /// device without a name.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let short = self.node.short();
+        match self.name.as_ref().map(DeviceName::as_str) {
+            Some(name) if !name.is_empty() => write!(f, "{name} ({short})"),
+            _ => f.write_str(&short),
+        }
     }
 }
 
@@ -170,6 +182,54 @@ impl RecoveryWarning {
             | Self::NextKeyStored
             | Self::PhraseNeverChecked => Severity::Warning,
             Self::PhraseNotChecked { .. } | Self::DevicesAloneRestore { .. } => Severity::Info,
+        }
+    }
+}
+
+impl fmt::Display for RecoveryWarning {
+    /// One sentence or two for the person: what is wrong, with the devices and the numbers.
+    /// The text names no command and no button. A program adds what the person does next.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotRestorable { have, need } => write!(
+                f,
+                "The next root key cannot be restored now, also with the phrase: your devices \
+                 hold {have} of the {need} shares that a recovery needs."
+            ),
+            Self::NoRotationsLeft => {
+                f.write_str("The key log is full: the root key cannot rotate any more.")
+            }
+            Self::ShareNotDelivered { device } => write!(f, "{device} has not taken its share."),
+            Self::NoShare { device } => write!(
+                f,
+                "{device} joined after the last set of shares and has none."
+            ),
+            Self::TooFewDevices { have, need } => write!(
+                f,
+                "{have} devices can hold a share, and a set needs {need}. \
+                 A rotation and a new set are refused until you pair more devices."
+            ),
+            Self::RevokedHoldsShare { device } => {
+                write!(f, "{device} is revoked and holds a share that still works.")
+            }
+            Self::FewRotationsLeft { left } => {
+                write!(f, "Only {left} of {MAX_ROTATIONS} rotations are left.")
+            }
+            Self::NextKeyStored => f.write_str(
+                "The next root key lies next to the current key. \
+                 A thief of this machine with the passphrase has both.",
+            ),
+            Self::PhraseNeverChecked => {
+                f.write_str("You never typed the recovery phrase on this machine after you got it.")
+            }
+            Self::PhraseNotChecked { days } => {
+                write!(f, "You last typed the recovery phrase {days} days ago.")
+            }
+            Self::DevicesAloneRestore { threshold } => write!(
+                f,
+                "Any {threshold} of your devices together restore the next root key without \
+                 the phrase. Do not keep {threshold} of them in one place."
+            ),
         }
     }
 }
@@ -492,6 +552,99 @@ mod tests {
     const OWN: u8 = 7;
     const TIME: u64 = 1_770_000_000;
     const OTHER: &str = "abacus drop-down zoom yo-yo felt-tip t-shirt zoom";
+
+    #[test]
+    fn a_device_is_named_with_its_short_key_and_alone_by_it_without_a_name() {
+        let named = super::NamedDevice {
+            node: node(3),
+            name: Some("phone".parse().unwrap()),
+        };
+        let empty = super::NamedDevice {
+            node: node(3),
+            name: Some("".parse().unwrap()),
+        };
+        let bare = super::NamedDevice {
+            node: node(3),
+            name: None,
+        };
+        let short = node(3).short();
+
+        assert_eq!(named.to_string(), format!("phone ({short})"));
+        assert_eq!(empty.to_string(), short);
+        assert_eq!(bare.to_string(), short);
+    }
+
+    #[test]
+    fn each_warning_says_what_is_wrong_with_its_numbers_and_devices() {
+        let device = super::NamedDevice {
+            node: node(3),
+            name: Some("phone".parse().unwrap()),
+        };
+        let phone = format!("phone ({})", node(3).short());
+        let texts = [
+            (
+                RecoveryWarning::NotRestorable { have: 1, need: 2 },
+                "The next root key cannot be restored now, also with the phrase: your devices \
+                 hold 1 of the 2 shares that a recovery needs."
+                    .to_string(),
+            ),
+            (
+                RecoveryWarning::NoRotationsLeft,
+                "The key log is full: the root key cannot rotate any more.".to_string(),
+            ),
+            (
+                RecoveryWarning::ShareNotDelivered {
+                    device: device.clone(),
+                },
+                format!("{phone} has not taken its share."),
+            ),
+            (
+                RecoveryWarning::NoShare {
+                    device: device.clone(),
+                },
+                format!("{phone} joined after the last set of shares and has none."),
+            ),
+            (
+                RecoveryWarning::TooFewDevices { have: 1, need: 2 },
+                "1 devices can hold a share, and a set needs 2. A rotation and a new set are \
+                 refused until you pair more devices."
+                    .to_string(),
+            ),
+            (
+                RecoveryWarning::RevokedHoldsShare { device },
+                format!("{phone} is revoked and holds a share that still works."),
+            ),
+            (
+                RecoveryWarning::FewRotationsLeft { left: 2 },
+                "Only 2 of 16 rotations are left.".to_string(),
+            ),
+            (
+                RecoveryWarning::NextKeyStored,
+                "The next root key lies next to the current key. A thief of this machine with \
+                 the passphrase has both."
+                    .to_string(),
+            ),
+            (
+                RecoveryWarning::PhraseNeverChecked,
+                "You never typed the recovery phrase on this machine after you got it.".to_string(),
+            ),
+            (
+                RecoveryWarning::PhraseNotChecked { days: 120 },
+                "You last typed the recovery phrase 120 days ago.".to_string(),
+            ),
+            (
+                RecoveryWarning::DevicesAloneRestore { threshold: 3 },
+                "Any 3 of your devices together restore the next root key without the phrase. \
+                 Do not keep 3 of them in one place."
+                    .to_string(),
+            ),
+        ];
+
+        for (warning, text) in texts {
+            assert_eq!(warning.to_string(), text);
+            assert!(!text.contains('`') && !text.contains("net "), "{text}");
+        }
+    }
 
     fn pass() -> Passphrase {
         Passphrase::new("correct horse battery".to_string())

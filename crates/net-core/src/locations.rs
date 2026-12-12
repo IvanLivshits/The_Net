@@ -3,6 +3,8 @@ use std::{ffi::OsString, path::PathBuf};
 const KEY_FILE: &str = "NET_KEY_FILE";
 const ROOT_DIR: &str = "NET_ROOT_DIR";
 const DIR: &str = ".thenet";
+const PROOF: &str = "proof";
+const BESIDE: [&str; 4] = [PROOF, "revoked", "bundle", "share"];
 
 /// Where The Net keeps the files of this machine when nobody names another place.
 ///
@@ -29,6 +31,27 @@ impl Locations {
             std::env::var_os(KEY_FILE),
             std::env::var_os(ROOT_DIR),
         )
+    }
+
+    /// The file of the device proof of this node. It lies next to the key file and has
+    /// its name with the extension `proof`: `node.key` gives `node.proof`.
+    ///
+    /// The files that a node keeps next to its key have the extensions `proof`, `revoked`,
+    /// `bundle` and `share`. A key file that has one of them keeps its whole name, so
+    /// `node.proof` gives `node.proof.proof` and no file takes the place of another.
+    pub fn proof_file(&self) -> PathBuf {
+        let taken = self
+            .key_file
+            .extension()
+            .is_some_and(|extension| BESIDE.iter().any(|used| extension == *used));
+        if taken {
+            let mut name = self.key_file.as_os_str().to_owned();
+            name.push(".");
+            name.push(PROOF);
+            PathBuf::from(name)
+        } else {
+            self.key_file.with_extension(PROOF)
+        }
     }
 
     fn from(
@@ -96,6 +119,37 @@ mod tests {
         assert_eq!(moved_key.root_dir, Path::new("/home/u/.thenet/root"));
         assert_eq!(moved_root.key_file, Path::new("/home/u/.thenet/node.key"));
         assert_eq!(moved_root.root_dir, Path::new("/roots/a"));
+    }
+
+    #[test]
+    fn the_proof_file_lies_next_to_the_key_file() {
+        let at = |key: &str| {
+            Locations::from(None, None, Some(key.into()), None)
+                .proof_file()
+                .to_string_lossy()
+                .into_owned()
+        };
+
+        assert_eq!(at("/k/node.key"), "/k/node.proof");
+        assert_eq!(at("/k/node"), "/k/node.proof");
+        assert_eq!(at("/k/laptop.v2.key"), "/k/laptop.v2.proof");
+    }
+
+    #[test]
+    fn a_key_file_with_an_extension_of_its_own_files_keeps_its_name() {
+        let at = |key: &str| {
+            Locations::from(None, None, Some(key.into()), None)
+                .proof_file()
+                .to_string_lossy()
+                .into_owned()
+        };
+
+        for taken in ["proof", "revoked", "bundle", "share"] {
+            assert_eq!(
+                at(&format!("/k/node.{taken}")),
+                format!("/k/node.{taken}.proof")
+            );
+        }
     }
 
     #[test]

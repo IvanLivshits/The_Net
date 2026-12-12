@@ -81,6 +81,21 @@ impl RecoveryPhrase {
         self
     }
 
+    /// The position of the first word that differs from `other`, from 1. `None` if the
+    /// two phrases are the same.
+    ///
+    /// A program uses it when a person types a new phrase again, to say which word to
+    /// look at. The result holds no word.
+    pub fn first_difference(&self, other: &Self) -> Option<usize> {
+        let mut first = None;
+        for (place, (own, theirs)) in self.words.iter().zip(other.words.iter()).enumerate() {
+            if own != theirs && first.is_none() {
+                first = Some(place + 1);
+            }
+        }
+        first
+    }
+
     pub(crate) fn typed(&self) -> bool {
         self.typed
     }
@@ -277,6 +292,30 @@ mod tests {
         let error = RecoveryPhrase::generate_with(fake(&[1, 2, 3])).unwrap_err();
 
         assert!(matches!(error, Error::EchoMismatch), "{error}");
+    }
+
+    #[test]
+    fn the_first_difference_is_the_position_of_the_first_other_word() {
+        let phrase = RecoveryPhrase::parse(PHRASE).unwrap();
+        let other = |text: &str| RecoveryPhrase::parse(text).unwrap();
+
+        assert_eq!(phrase.first_difference(&other(PHRASE)), None);
+        assert_eq!(
+            phrase.first_difference(&other(&PHRASE.to_uppercase())),
+            None
+        );
+        assert_eq!(
+            phrase.first_difference(&other("zoom drop-down zoom yo-yo felt-tip t-shirt abdomen")),
+            Some(1)
+        );
+        assert_eq!(
+            phrase.first_difference(&other("abacus drop-down zoom abacus felt-tip t-shirt zoom")),
+            Some(4)
+        );
+        assert_eq!(
+            phrase.first_difference(&other("abacus drop-down zoom yo-yo felt-tip t-shirt zoom")),
+            Some(7)
+        );
     }
 
     #[test]

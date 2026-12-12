@@ -53,6 +53,7 @@
   :root {
     --canvas: #0f2220;
     --ink: #d8e1d9;
+    --roots: #6b9094;
     --muted: #7fa0a0;
     --accent-edge: #d8e1d9;
   }
@@ -134,11 +135,47 @@ body {
   vector-effect: non-scaling-stroke;
 }
 
+.roots.growing {
+  animation: grow 2.4s ease-out backwards;
+}
+
+.roots.growing .device {
+  animation: appear 0.4s ease-out 2.2s backwards;
+}
+
+@keyframes grow {
+  from {
+    clip-path: inset(0 -200px 100% -200px);
+  }
+  to {
+    clip-path: inset(0 -200px -40px -200px);
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .roots.growing,
+  .roots.growing .device {
+    animation: none;
+  }
+}
+
 .below {
-  margin-top: 28px;
   width: 100%;
   display: flex;
   justify-content: center;
+}
+
+.below.steps {
+  margin-top: 40px;
 }
 
 .actions {
@@ -174,18 +211,182 @@ body {
   background: color-mix(in srgb, var(--accent) 88%, #0f2220);
 }
 
-.button:focus-visible {
+.button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.button:focus-visible,
+.link:focus-visible,
+.key.short:focus-visible,
+.field input:focus-visible,
+.phrase input:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 
-.identity {
+.quiet {
   margin: 0;
+  color: var(--muted);
+}
+
+.later {
+  font-size: 13px;
+  text-align: center;
+}
+
+.step {
+  width: 460px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  align-items: center;
+  gap: 14px;
+}
+
+.step.wide {
+  width: 600px;
+}
+
+.step.wide .step-buttons {
+  width: 460px;
+}
+
+.step.wide .link {
+  align-self: flex-start;
+}
+
+.step-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.step-why {
+  margin: 0;
+  color: var(--muted);
+}
+
+.step.waiting {
   text-align: center;
+  align-items: center;
+  gap: 6px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.field input,
+.phrase input {
+  height: 40px;
+  padding: 0 12px;
+  border: var(--line) solid var(--ink);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  user-select: text;
+  cursor: text;
+}
+
+.refusal {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+  user-select: text;
+}
+
+.step-buttons {
+  display: flex;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.step-buttons .button {
+  flex: 1;
+}
+
+.link {
+  align-self: center;
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.phrase {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px 12px;
+}
+
+.phrase li,
+.phrase label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.place {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.phrase .word {
+  font-family: var(--mono);
+  font-size: 22px;
+  line-height: 1.3;
+}
+
+.phrase.typed .word {
+  font-size: 16px;
+  width: 100%;
+}
+
+.phrase-facts {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.identity {
+  width: 600px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.facts {
+  margin: 0;
+  display: flex;
+  gap: 32px;
+}
+
+.fact {
+  flex: none;
+  max-width: 100%;
+}
+
+.fact:last-child {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .fact dt {
@@ -195,17 +396,72 @@ body {
 
 .fact dd {
   margin: 2px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
 }
 
+.number,
 .key {
   font-family: var(--mono);
   font-size: 13px;
+}
+
+.key.short {
+  white-space: nowrap;
+  padding: 0;
+  border: 0;
+  border-bottom: var(--line) dotted var(--muted);
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.key.whole {
   user-select: text;
   cursor: text;
   overflow-wrap: anywhere;
 }
 
-.absent {
+.protection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: var(--line) solid var(--ink);
+}
+
+.warnings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.warning {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  user-select: text;
+}
+
+.severity {
+  flex: none;
+  width: 64px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.warning.critical .severity {
+  color: var(--ink);
+  border-bottom: 2px solid var(--accent);
+}
+
+.action {
   color: var(--muted);
 }
 

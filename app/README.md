@@ -40,6 +40,21 @@ Installers are not built yet.
 
 To try the app on another identity, set `NET_KEY_FILE` and `NET_ROOT_DIR`, as for the `net` command.
 
+## What the app does
+
+- With no identity on the machine, "Plant a new identity" makes one. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase and the planting. Nothing is written before the last step. Cancel writes nothing.
+- The new identity is in phrase mode, and this machine is its first device. The `net` command works on it at once.
+- With an identity, the window shows the person, this device, the protection status and its warnings.
+- "Grow from seed" has no action yet. Restoring an identity comes with pairing.
+
+The recovery phrase shows one time, and the app cannot copy it. Write it down.
+
+## Where the code is
+
+- `src-tauri/src/bridge.rs` reads the identity and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
+- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Identity.tsx` is the screen of an identity.
+- `ui/src/wording.ts` has every text of the app. A warning shows the sentence of the core, and this file adds the action.
+
 ## Checks
 
 One command runs every check of the app. It runs the type check, the build and the tests of the front end. Then it runs `cargo fmt`, clippy and the tests of the Rust side.
@@ -49,6 +64,8 @@ npm run check
 ```
 
 From the root of the repository the same command is `npm --prefix app/ui run check`.
+
+The tests of the Rust side derive keys with small Argon2id parameters, so they are fast. They build the store with `RootStore::with_small_recovery`, which only a debug build has. One test uses the real cost: about 2 seconds and 512 MiB.
 
 ## Fonts
 

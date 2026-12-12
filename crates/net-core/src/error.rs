@@ -672,6 +672,16 @@ pub enum Error {
         found: NodeId,
     },
 
+    /// This machine holds the proof of a device of another person than the person of the
+    /// root keys.
+    #[error("this machine is a device of {found}, and the root keys belong to {expected}")]
+    ProofOfAnotherPerson {
+        /// The person of the root keys.
+        expected: PersonId,
+        /// The person that the stored proof names.
+        found: PersonId,
+    },
+
     /// The signature does not belong to this key, context and payload.
     #[error("the signature is not valid")]
     BadSignature,
