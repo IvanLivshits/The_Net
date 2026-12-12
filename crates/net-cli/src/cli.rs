@@ -1,7 +1,9 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::{ArgGroup, Parser, Subcommand};
-use net_core::{DeviceActions, DeviceName, DeviceRole, NodeId, PersonId, RelayAddr, RootSlot};
+use net_core::{
+    DeviceActions, DeviceName, DeviceRole, Locations, NodeId, PersonId, RelayAddr, RootSlot,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -443,21 +445,11 @@ pub fn device_role(limited: bool) -> DeviceRole {
 }
 
 pub fn default_key_file() -> PathBuf {
-    home().join(".thenet").join("node.key")
+    Locations::from_env().key_file
 }
 
 pub fn default_root_dir() -> PathBuf {
-    home().join(".thenet").join("root")
-}
-
-fn home() -> PathBuf {
-    home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"))
-}
-
-fn home_from(home: Option<OsString>, profile: Option<OsString>) -> PathBuf {
-    home.or(profile)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| ".".into())
+    Locations::from_env().root_dir
 }
 
 #[cfg(test)]
@@ -469,7 +461,7 @@ mod tests {
 
     use super::{
         Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, default_key_file,
-        default_root_dir, device_role, export_slot, home, home_from,
+        default_root_dir, device_role, export_slot,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -800,30 +792,6 @@ mod tests {
 
         assert!(path.ends_with(Path::new(".thenet").join("root")));
         assert_eq!(path.parent(), default_key_file().parent());
-    }
-
-    #[test]
-    fn the_home_directory_is_home_then_the_user_profile_then_the_current_directory() {
-        let (unix, windows) = (Some("/home/u".into()), Some("C:/Users/u".into()));
-
-        assert_eq!(
-            home_from(unix.clone(), windows.clone()),
-            Path::new("/home/u")
-        );
-        assert_eq!(home_from(None, windows), Path::new("C:/Users/u"));
-        assert_eq!(home_from(None, None), Path::new("."));
-    }
-
-    #[test]
-    fn the_default_paths_are_inside_the_home_directory() {
-        let expected = home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE"));
-
-        assert_eq!(home(), expected);
-        assert_eq!(default_root_dir(), expected.join(".thenet").join("root"));
-        assert_eq!(
-            default_key_file(),
-            expected.join(".thenet").join("node.key")
-        );
     }
 
     #[test]
