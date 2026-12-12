@@ -374,3 +374,4 @@ The Net includes the EFF Large Wordlist for passphrases, © 2016 Electronic Fron
 - [docs/threat-model.md](docs/threat-model.md): what The Net protects today and what it does not.
 - [docs/phase0-findings.md](docs/phase0-findings.md): results of the first network tests.
 - [docs/adr](docs/adr): records of the main design decisions.
+- [app/README.md](app/README.md): how to build and run the desktop app.

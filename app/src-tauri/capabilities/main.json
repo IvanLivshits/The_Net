@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "What the one window of the app may ask the bridge.",
+  "windows": ["main"],
+  "permissions": ["allow-identity"]
+}

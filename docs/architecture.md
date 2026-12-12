@@ -15,6 +15,13 @@ The project is a Cargo workspace with two crates:
 `net-cli` has no dependency on iroh. It uses only the types that `net-core`
 exports.
 
+The desktop app is a second Cargo workspace, in `app/`. It uses `net-core` in its own
+process and adds nothing to the two crates. [ADR 0009](adr/0009-desktop-app.md) decides
+its stack, and `app/README.md` tells how to build it.
+
+`Locations::from_env` in `net-core` gives the default key file and root directory. The
+command line and the app both call it, so they work on one identity.
+
 ```mermaid
 flowchart LR
     cli["net-cli<br/>(net binary)"]
