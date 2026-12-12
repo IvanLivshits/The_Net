@@ -1,22 +1,25 @@
-import { generate } from "./roots/generate";
-import { outline } from "./roots/outline";
+import { SHOWN_HEIGHT, SHOWN_WIDTH, drawingFor } from "./roots/drawings";
 
-export function Roots({ seed }: { seed?: string }) {
-  const drawing = generate(seed);
+const DOT = 4;
+
+export function Roots({ person }: { person?: string }) {
+  const drawing = drawingFor(person);
+  const scale = drawing.width / SHOWN_WIDTH;
+  const device = drawing.tips[0];
 
   return (
     <svg
       className="roots"
-      viewBox={`0 0 ${drawing.width} ${drawing.height}`}
-      width={drawing.width}
-      height={drawing.height}
+      viewBox={`${drawing.trunk - drawing.width / 2} 0 ${drawing.width} ${SHOWN_HEIGHT * scale}`}
+      width={SHOWN_WIDTH}
+      height={SHOWN_HEIGHT}
       role="img"
       aria-label="Roots under the ground line. The dot is this device."
     >
-      {drawing.roots.map((root, i) => (
-        <path key={i} className="root" d={outline(root)} />
-      ))}
-      <circle className="device" cx={drawing.device.x} cy={drawing.device.y} r="4" />
+      <path className="root" fillRule="evenodd" d={drawing.path} />
+      {device === undefined ? null : (
+        <circle className="device" cx={device.x} cy={device.y} r={DOT * scale} />
+      )}
     </svg>
   );
 }

@@ -15,9 +15,9 @@
         "label": "main",
         "title": "The Net",
         "width": 880,
-        "height": 660,
+        "height": 700,
         "minWidth": 720,
-        "minHeight": 620
+        "minHeight": 680
       }
     ],
     "security": {

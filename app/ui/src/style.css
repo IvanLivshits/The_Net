@@ -119,21 +119,19 @@ body {
 .roots {
   display: block;
   flex: none;
-  max-width: 84%;
-  height: auto;
+  overflow: visible;
+  color: var(--roots);
 }
 
 .root {
-  fill: var(--roots);
-  stroke: var(--roots);
-  stroke-width: 0.4;
-  stroke-linejoin: round;
+  fill: currentColor;
 }
 
 .device {
   fill: var(--accent);
   stroke: var(--accent-edge);
-  stroke-width: 1;
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
 }
 
 .below {

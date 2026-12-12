@@ -46,7 +46,7 @@ function Below({ identity }: { identity: IdentityState | null }) {
 }
 
 export function Screen({ identity }: { identity: IdentityState | null }) {
-  const seed = identity?.state === "present" ? identity.person : undefined;
+  const person = identity?.state === "present" ? identity.person : undefined;
 
   return (
     <main className="frame">
@@ -55,7 +55,7 @@ export function Screen({ identity }: { identity: IdentityState | null }) {
         <p className="tagline">Private device-to-device network</p>
       </header>
       <div className="ground" role="presentation" />
-      <Roots seed={seed} />
+      <Roots person={person} />
       <section className="below">
         <Below identity={identity} />
       </section>

@@ -34,7 +34,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 - The screens use only plain CSS and SVG that the three engines have had for years. A new CSS feature may only improve a screen. It must not carry one.
 - The developer opens the window at the end of each task of the app, and the report names the system. Before a release, a person opens the app on the three systems.
-- The roots are drawn by our own code as SVG paths, so their shape does not depend on the engine.
+- The roots are SVG paths in the bundle, so their shape does not depend on the engine.
 - If WebKitGTK blocks a task, the bridge stays as it is and only the window changes. A native GUI for Linux alone is the way out.
 
 ### How the app talks to the core
@@ -52,7 +52,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 - The dependencies are few and their versions are exact. Both lock files are in the repository, and a build installs with `npm ci`.
 - The web view has no network access. A strict content security policy lets it load only files of the app. It talks only to the bridge. A test reads the built front end and fails on an address of another machine.
 - All assets and fonts are in the bundle. The fonts are Marcellus for the mark, IBM Plex Sans for text and IBM Plex Mono for keys and numbers. Each font file comes with its licence, the SIL Open Font License 1.1.
-- The roots are drawn by a small generator in TypeScript. The seed is the `PersonId`, so one person sees one drawing on every start.
+- The roots are four drawings, each one SVG path in the colour of the page. They are files of the project and go into the bundle. A hash of the `PersonId` chooses the drawing, so one person sees the same roots on every device. Each drawing has a list of tip points where the dots of devices sit. The first is this device.
 
 ### Secrets
 
@@ -97,5 +97,5 @@ The app uses no plugin of Tauri: no shell, no updater, no opener.
 - A build on Linux needs the development files of WebKitGTK 4.1. `app/README.md` lists the packages.
 - The app has its own checks. The checks and the CI of the main workspace do not build it. A CI job for the app comes with the installers (6.1.5).
 - The lock file of the app starts as a copy of the main lock file, so the core builds with the same versions of its dependencies in both. One crate differs today: `serde` is 1.0.230 in the app and 1.0.229 in the main workspace, because its authors withdrew 1.0.229. A person who updates one lock file checks the other.
-- The generator of the roots uses `Math.sin` and `Math.cos`. Two engines can differ in the last bit of a result. Such a difference moves a point by less than a pixel, and only at an exact limit can it change a branch. We accept this.
+- There are four drawings, so many people share one. The drawing is not a way to check an identity.
 - The default paths are public API of the core: `Locations`.

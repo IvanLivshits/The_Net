@@ -59,3 +59,28 @@ The fonts are files in `ui/src/fonts`, and the app loads them only from its own 
 | Marcellus | The mark "THE NET" | SIL Open Font License 1.1 |
 | IBM Plex Sans | All other text | SIL Open Font License 1.1 |
 | IBM Plex Mono | Keys and numbers | SIL Open Font License 1.1 |
+
+## Root drawings
+
+The root drawings are part of the project and are covered by its licence. They are the four files `roots-01.svg` to `roots-04.svg` in `ui/assets-src/roots`. Each file is one path in the colour of the page, and the app shows the files from its own bundle.
+
+The script `trace.py` in the same directory produces the SVGs from source images. The maintainer keeps the source images outside the repository. Git ignores `*.jpg` and `*.png` in that directory.
+
+The script needs Python 3 with OpenCV and NumPy:
+
+```
+pip install opencv-python-headless numpy
+```
+
+With the four source images in `ui/assets-src/roots`, run these commands there. The last number of the first command cuts 930 pixels from the top of the image.
+
+```
+python3 trace.py roots-01.jpg roots-01.svg 930
+python3 trace.py roots-02.jpg roots-02.svg
+python3 trace.py roots-03.jpg roots-03.svg
+python3 trace.py roots-04.jpg roots-04.svg
+```
+
+The SVGs in the repository are the canonical drawings. With OpenCV 5.1.0 these commands give the same bytes as the four files in the repository.
+
+`ui/src/roots/drawings.ts` stores two things for each drawing: the place of the trunk and the tip points for the dots of devices. A new drawing needs new values there, and the tests check that each tip point lies on its drawing.
