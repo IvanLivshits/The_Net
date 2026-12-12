@@ -19,6 +19,11 @@ The desktop app is a second Cargo workspace, in `app/`. It uses `net-core` in it
 process and adds nothing to the two crates. [ADR 0009](adr/0009-desktop-app.md) decides
 its stack, and `app/README.md` tells how to build it.
 
+The app plants a new identity with the functions that the command line uses:
+`Passphrase::check_new`, `RecoveryPhrase::first_difference`, `RootStore::init_with_phrase`
+and `RootStore::own_device`. `Locations::proof_file` gives both programs the path of the
+proof of the machine.
+
 `Locations::from_env` in `net-core` gives the default key file and root directory. The
 command line and the app both call it, so they work on one identity.
 
@@ -466,7 +471,9 @@ The CLI:
 
 ## Protection status
 
-[ADR 0008](adr/0008-recovery.md) decides the rules. The module is `root_store::status`. Everything that a person must know is typed data in the core. The CLI only prints it, and a later desktop program uses the same types.
+[ADR 0008](adr/0008-recovery.md) decides the rules. The module is `root_store::status`. Everything that a person must know is typed data in the core. The CLI only prints it, and the desktop app shows the same data.
+
+Each `RecoveryWarning` has one neutral sentence, its `Display`. The sentence says what is wrong and names the devices and the numbers. It names no command. The CLI adds a hint with a command, and the app adds its own action text. A `NamedDevice` prints as its name with the short key, or as the short key alone.
 
 - `RootStore::recovery_status(own, now)` returns a `RecoveryStatus`. It reads no secret and writes nothing. `own` is the node of the machine, which holds no share. `now` is the time in seconds: the core reads no clock.
 - `mode()` is the `RootMode`. `restores()` is a `Restores`: `Phrase`, `Quorum { threshold }` or `StoredNextKey`. `set()` is the number of the set of shares. `rotations_left()` counts down from 16. `phrase_checked_at()` is the time of the last check.

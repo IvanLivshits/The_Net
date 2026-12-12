@@ -5,8 +5,8 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
-    DeviceProof, Discovery, Error, Identity, NodeConfig, NodeId, RelayAddr, RevocationList,
-    RootStore, RotationBundle,
+    DeviceProof, Discovery, Error, Identity, Locations, NodeConfig, NodeId, RelayAddr,
+    RevocationList, RootStore, RotationBundle,
 };
 
 use crate::output::{
@@ -42,24 +42,11 @@ pub fn pending_shares_path(root_dir: &Path) -> PathBuf {
 }
 
 fn beside(key_file: &Path, wanted: &str) -> PathBuf {
-    let taken = key_file.extension().is_some_and(|extension| {
-        [
-            EXTENSION,
-            REVOKED_EXTENSION,
-            BUNDLE_EXTENSION,
-            SHARE_EXTENSION,
-        ]
-        .iter()
-        .any(|used| extension == *used)
-    });
-    if taken {
-        let mut name = key_file.as_os_str().to_owned();
-        name.push(".");
-        name.push(wanted);
-        PathBuf::from(name)
-    } else {
-        key_file.with_extension(wanted)
-    }
+    let locations = Locations {
+        key_file: key_file.to_path_buf(),
+        root_dir: PathBuf::new(),
+    };
+    locations.proof_file().with_extension(wanted)
 }
 
 pub fn read_text(input: impl Read) -> Result<String> {
@@ -269,7 +256,7 @@ pub fn refuse_proof(error: Error) -> anyhow::Error {
     }
 }
 
-fn refuse_file(path: &Path, error: Error) -> anyhow::Error {
+pub fn refuse_file(path: &Path, error: Error) -> anyhow::Error {
     match proof_refusal(&error) {
         Some(text) => anyhow!("{}: {text}", path.display()),
         None => error.into(),

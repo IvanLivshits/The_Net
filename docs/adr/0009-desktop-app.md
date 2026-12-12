@@ -41,7 +41,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 - The core runs in the process of the app. There is no local daemon in version 1.
 - The app has one node. It binds the node when a task first needs the network. The first window needs no network: it reads the files of the identity.
-- The bridge is thin. It is a list of commands and one stream of events. A command calls the core and returns typed data. The stream carries `NetEvent` values to the screens. The bridge decides no fact and no severity.
+- The bridge is thin. It is a list of commands and one stream of events. A command calls the core and returns typed data. The stream carries `NetEvent` values to the screens. The bridge decides no fact and no severity. It copies no logic of the core: a rule that the app and the command line both need is a function of the core.
 - The build names each command, and a capability file gives the window its commands. The window can call nothing else.
 - A slow call of the core runs off the main thread, with `spawn_blocking`. The derivation of a key from the recovery phrase (Argon2id) takes about 2 seconds and 512 MiB.
 - When the window closes, the app quits and the node closes with it. Version 1 has no tray icon. A tray icon does not show on GNOME without an extension, and it needs one more system library. A hidden process that holds keys is a surprise for the person.
@@ -52,14 +52,33 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 - The dependencies are few and their versions are exact. Both lock files are in the repository, and a build installs with `npm ci`.
 - The web view has no network access. A strict content security policy lets it load only files of the app. It talks only to the bridge. A test reads the built front end and fails on an address of another machine.
 - All assets and fonts are in the bundle. The fonts are Marcellus for the mark, IBM Plex Sans for text and IBM Plex Mono for keys and numbers. Each font file comes with its licence, the SIL Open Font License 1.1.
-- The roots are four drawings, each one SVG path in the colour of the page. They are files of the project and go into the bundle. A hash of the `PersonId` chooses the drawing, so one person sees the same roots on every device. Each drawing has a list of tip points where the dots of devices sit. The first is this device.
+- The roots are four drawings, each one SVG path in the colour of the page. They are files of the project and go into the bundle. A hash of the `PersonId` chooses the drawing, so one person sees the same roots on every device. Each drawing has a list of tip points where the dots of devices sit. A tip point is the very end of a root. The first is this device. The roots are lighter in the dark theme (`#6B9094`), for a contrast of 3:1 or more.
+
+### Planting an identity
+
+- The flow has one step for each screen, in the frame of the first window. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase, the planting and the identity.
+- The bridge holds a draft in memory: the passphrase, the name and the phrase. The bridge writes nothing before the last step. Cancel drops the draft. A crash before the last step leaves no file.
+- The commands are `plant_start`, `plant_name_hint`, `plant_name`, `plant_phrase`, `plant_check`, `plant_finish` and `plant_cancel`. `plant_finish` refuses a draft whose phrase the person did not repeat.
+- The core checks the passphrase (`Passphrase::check_new`) and the name (`DeviceName`). The core finds the first wrong word of the repeat (`RecoveryPhrase::first_difference`). The screen shows the position and never a word.
+- The field of the name starts with `HOSTNAME` or `COMPUTERNAME`, if one is set. The bridge reads the variable and starts no process. The person can change the name or leave it empty.
+- The last step calls `RootStore::init_with_phrase`, makes the node key and calls `RootStore::own_device`. So this machine is a device of the person at once, with its certificate and its proof. The command line calls the same function of the core.
+- The last step runs off the main thread. The roots grow in while it runs and when the identity shows. The animation is off when the system asks for reduced motion.
+- The app has no way to copy the phrase, and the words are not selectable. Other programs read the clipboard. Clipboard managers keep a history, and some send it to other machines. The cost is real: a person who keeps the phrase in a password manager types 7 words by hand. The repeat step accepts a paste, because the person brings those words from their own store.
+- "Grow from seed" has no action. Restoring an identity comes with pairing, in a later task.
+
+### Texts
+
+- A refusal of the core shows with the error text of the core.
+- A warning of the protection status has one neutral sentence in the core: the `Display` of `RecoveryWarning`. The sentence says what is wrong and names the devices and the numbers. It names no command and no button.
+- The command line prints that sentence and adds its own hint with a command. The app shows the same sentence and adds its own action text. All texts of the app are in one file, `app/ui/src/wording.ts`.
 
 ### Secrets
 
-- A passphrase and a recovery phrase cross the bridge one time, from the field where the person types to the Rust command that uses them.
-- The front end does not keep them in its state after the call. It never writes them to storage and never logs them.
-- Rust holds them in the types of the core (`Passphrase`, `RecoveryPhrase`), which clear their memory on drop.
-- The app follows the rule of the project: a secret key never reaches logs or error messages.
+- The recovery phrase is made in Rust and held there. It crosses the bridge to the window one time for each showing, and one time back for the check. The passphrase crosses one time, from the fields to the command that starts the draft.
+- The front end keeps a secret only in the state of the component of its step. It does not put a secret in a store, a log, a URL, local storage or an error message. It drops the secret when the step ends. After a wrong repeat the window asks Rust for the same phrase again.
+- Rust holds the secrets in the types of the core (`Passphrase`, `RecoveryPhrase`), which clear their memory on drop. The bridge wraps each secret string that arrives in `Zeroizing`. Rust clears its copies when the flow ends or is cancelled.
+- The clearing has a limit, and the app does not hide it. A JavaScript string cannot be cleared: the engine frees its memory at a time of its own. The message that carries a secret across the bridge is a copy in the web view and a copy in the IPC layer of Tauri. The app can clear neither. The window only drops its references. So a secret can stay in the memory of the process for some time after its step. It reaches no file, and it leaves the process only if the process memory is read or written to disk.
+- The app follows the rule of the project: a secret key never reaches logs or error messages. A test of the bridge reads every error and every debug text of the flow for the passphrase and the words.
 
 ### Files
 
@@ -68,13 +87,14 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 ### Dependencies
 
-The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-cli` gets nothing. `net-core` gets no dependency, only `Locations`.
+The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-cli` gets nothing. `net-core` gets no dependency. It gets the functions that the app and the command line share: `Locations`, `Passphrase::check_new`, `RecoveryPhrase::first_difference`, `RootStore::own_device` and the sentences of the warnings.
 
 | Dependency | Version | Licence | Why |
 |---|---|---|---|
 | `tauri` | 2.13.0 | Apache-2.0 or MIT | The window and the bridge. |
 | `tauri-build` | 2.8.0 | Apache-2.0 or MIT | The build step of Tauri. It also limits the commands of the window. |
 | `serde` | 1.0.230 | MIT or Apache-2.0 | The types that cross the bridge. |
+| `zeroize` | 1.9.2 | Apache-2.0 or MIT | The bridge clears each secret string that it receives. The core uses the same version. |
 | `serde_json` | 1.0.157 | MIT or Apache-2.0 | Tests only: the form of the types that cross the bridge. |
 | `react`, `react-dom` | 19.3.1 | MIT | The screens. |
 | `@tauri-apps/api` | 2.13.0 | Apache-2.0 or MIT | The call of a command from a screen. |
@@ -96,6 +116,8 @@ The app uses no plugin of Tauri: no shell, no updater, no opener.
 - A tray icon or a local daemon needs its own record.
 - A build on Linux needs the development files of WebKitGTK 4.1. `app/README.md` lists the packages.
 - The app has its own checks. The checks and the CI of the main workspace do not build it. A CI job for the app comes with the installers (6.1.5).
-- The lock file of the app starts as a copy of the main lock file, so the core builds with the same versions of its dependencies in both. One crate differs today: `serde` is 1.0.230 in the app and 1.0.229 in the main workspace, because its authors withdrew 1.0.229. A person who updates one lock file checks the other.
+- The lock file of the app starts as a copy of the main lock file, so the core builds with the same versions of its dependencies in both. A person who updates one lock file checks the other.
 - There are four drawings, so many people share one. The drawing is not a way to check an identity.
 - The default paths are public API of the core: `Locations`.
+- The tests of the bridge derive keys with small Argon2id parameters, as the tests of the command line do. The functions of the bridge take a `RootStore`, and only the tests build it with `RootStore::with_small_recovery`, which a release build does not have. The app reads no test variable. One test plants an identity with the real cost.
+- The window is 880 by 760 px, and not smaller than 720 by 720 px: the identity screen needs the height.

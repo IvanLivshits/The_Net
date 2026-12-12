@@ -1,6 +1,4 @@
-use net_core::{
-    NamedDevice, RecoveryStatus, RecoveryWarning, Restores, RootMode, Severity, ShareHolder,
-};
+use net_core::{RecoveryStatus, RecoveryWarning, Restores, RootMode, Severity, ShareHolder};
 
 pub const MATCHES: &str = "matches";
 pub const NO_MATCH: &str = "does not match";
@@ -14,13 +12,6 @@ pub const NOT_KNOWN: &str = "The status knows only the files of this machine. It
 
 const DAY: u64 = 24 * 60 * 60;
 const ROTATIONS: u8 = 16;
-
-fn shown(device: &NamedDevice) -> String {
-    match device.name().map(|name| name.as_str()) {
-        Some(name) if !name.is_empty() => format!("{name} ({})", device.node().short()),
-        _ => device.node().short(),
-    }
-}
 
 fn mode_text(mode: RootMode) -> &'static str {
     match mode {
@@ -40,7 +31,7 @@ fn restores_text(status: &RecoveryStatus) -> String {
                     .holders()
                     .iter()
                     .filter(|holder| !holder.revoked())
-                    .map(|holder| shown(holder.device())),
+                    .map(|holder| holder.device().to_string()),
             );
             format!("any {threshold} of: {}", parts.join(", "))
         }
@@ -56,7 +47,7 @@ fn holder_text(holder: &ShareHolder) -> String {
         (true, true) => "revoked, has a share",
         (false, true) => "revoked, no share",
     };
-    format!("{}: {state}", shown(holder.device()))
+    format!("{}: {state}", holder.device())
 }
 
 fn checked_text(status: &RecoveryStatus, now: u64) -> String {
@@ -78,52 +69,28 @@ fn severity_text(severity: Severity) -> &'static str {
     }
 }
 
-pub fn warning_text(warning: &RecoveryWarning) -> String {
+fn hint(warning: &RecoveryWarning) -> Option<&'static str> {
     match warning {
-        RecoveryWarning::NotRestorable { have, need } => format!(
-            "The next root key cannot be restored now, also with the phrase: your devices hold {have} \
-             of the {need} shares that a recovery needs. Run `net listen` here and on your devices."
-        ),
-        RecoveryWarning::NoRotationsLeft => {
-            "The key log is full: the root key cannot rotate any more.".to_string()
+        RecoveryWarning::NotRestorable { .. } => Some("Run `net listen` here and on your devices."),
+        RecoveryWarning::ShareNotDelivered { .. } => {
+            Some("Run `net listen` here and on that device.")
         }
-        RecoveryWarning::ShareNotDelivered { device } => format!(
-            "{} has not taken its share. Run `net listen` here and on that device.",
-            shown(device)
-        ),
-        RecoveryWarning::NoShare { device } => format!(
-            "{} joined after the last set of shares and has none. Run `net root quorum renew`.",
-            shown(device)
-        ),
-        RecoveryWarning::TooFewDevices { have, need } => format!(
-            "{have} devices can hold a share, and a set needs {need}. \
-             A rotation and a new set are refused until you pair more devices."
-        ),
-        RecoveryWarning::RevokedHoldsShare { device } => format!(
-            "{} is revoked and holds a share that still works. Run `net root rotate`.",
-            shown(device)
-        ),
-        RecoveryWarning::FewRotationsLeft { left } => {
-            format!("Only {left} of {ROTATIONS} rotations are left.")
-        }
+        RecoveryWarning::NoShare { .. } => Some("Run `net root quorum renew`."),
+        RecoveryWarning::RevokedHoldsShare { .. } => Some("Run `net root rotate`."),
         RecoveryWarning::NextKeyStored => {
-            "The next root key lies next to the current key. A thief of this machine with the passphrase \
-             has both. `net root phrase start` or `net root quorum start` takes it off the machine."
-                .to_string()
+            Some("`net root phrase start` or `net root quorum start` takes it off the machine.")
         }
-        RecoveryWarning::PhraseNeverChecked => {
-            "You never typed the recovery phrase on this machine after you got it. \
-             Run `net root phrase check`."
-                .to_string()
+        RecoveryWarning::PhraseNeverChecked | RecoveryWarning::PhraseNotChecked { .. } => {
+            Some("Run `net root phrase check`.")
         }
-        RecoveryWarning::PhraseNotChecked { days } => format!(
-            "You last typed the recovery phrase {days} days ago. Run `net root phrase check`."
-        ),
-        RecoveryWarning::DevicesAloneRestore { threshold } => format!(
-            "Any {threshold} of your devices together restore the next root key without the phrase. \
-             Do not keep {threshold} of them in one place."
-        ),
-        _ => "A warning that this version of net does not know.".to_string(),
+        _ => None,
+    }
+}
+
+pub fn warning_text(warning: &RecoveryWarning) -> String {
+    match hint(warning) {
+        Some(hint) => format!("{warning} {hint}"),
+        None => warning.to_string(),
     }
 }
 

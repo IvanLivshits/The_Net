@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plant-finish"
+description = "Enables the plant_finish command without any pre-configured scope."
+commands.allow = ["plant_finish"]
+
+[[permission]]
+identifier = "deny-plant-finish"
+description = "Denies the plant_finish command without any pre-configured scope."
+commands.deny = ["plant_finish"]

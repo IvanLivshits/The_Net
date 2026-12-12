@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { DRAWINGS, SHOWN_HEIGHT, SHOWN_WIDTH, drawingFor, hash, parse } from "./drawings";
+import { DOT, DRAWINGS, GAP, SHOWN_HEIGHT, SHOWN_WIDTH, drawingFor, hash, parse } from "./drawings";
 
 const DIR = join(import.meta.dirname, "..", "..", "assets-src", "roots");
 const FILES = readdirSync(DIR)
@@ -163,17 +163,39 @@ describe("a drawing of the roots", () => {
     }
   });
 
-  it("stores 6 to 8 tip points, each on the drawing", () => {
+  it("stores 6 to 8 tip points, each the very end of a root", () => {
     for (const drawing of DRAWINGS) {
+      const points = rings(drawing.path).flat();
+
       expect(drawing.tips.length).toBeGreaterThanOrEqual(6);
       expect(drawing.tips.length).toBeLessThanOrEqual(8);
       for (const tip of drawing.tips) {
-        expect({ name: drawing.name, tip, on: filled(drawing.path, tip.x, tip.y) }).toEqual({
+        const on = points.some(([x, y]) => x === tip.x && y === tip.y);
+        const beyond = points.filter(
+          ([x, y]) =>
+            Math.hypot(x - tip.x, y - tip.y) < 12 &&
+            Math.hypot(x - drawing.trunk, y) > Math.hypot(tip.x - drawing.trunk, tip.y) + 0.5,
+        );
+
+        expect({ name: drawing.name, tip, on, beyond }).toEqual({
           name: drawing.name,
           tip,
           on: true,
+          beyond: [],
         });
       }
+    }
+  });
+
+  it("leaves 24 px or more under the lowest point of each drawing and its dot", () => {
+    for (const drawing of DRAWINGS) {
+      const scale = SHOWN_WIDTH / drawing.width;
+      const lowest = Math.max(
+        drawing.height * scale,
+        ...drawing.tips.map((tip) => tip.y * scale + DOT),
+      );
+
+      expect(SHOWN_HEIGHT + GAP - lowest).toBeGreaterThanOrEqual(24);
     }
   });
 

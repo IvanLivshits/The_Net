@@ -460,8 +460,7 @@ mod tests {
     use net_core::{DeviceActions, DeviceRole, RootSlot};
 
     use super::{
-        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, default_key_file,
-        default_root_dir, device_role, export_slot,
+        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, device_role, export_slot,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -784,21 +783,6 @@ mod tests {
 
         assert_eq!(before.root_dir.as_deref(), Some(Path::new("/tmp/r")));
         assert_eq!(after.root_dir.as_deref(), Some(Path::new("/tmp/r")));
-    }
-
-    #[test]
-    fn default_root_dir_is_root_inside_the_thenet_directory() {
-        let path = default_root_dir();
-
-        assert!(path.ends_with(Path::new(".thenet").join("root")));
-        assert_eq!(path.parent(), default_key_file().parent());
-    }
-
-    #[test]
-    fn default_key_file_is_node_key_inside_the_thenet_directory() {
-        let path = default_key_file();
-
-        assert!(path.ends_with(Path::new(".thenet").join("node.key")));
     }
 
     #[test]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plant-check"
+description = "Enables the plant_check command without any pre-configured scope."
+commands.allow = ["plant_check"]
+
+[[permission]]
+identifier = "deny-plant-check"
+description = "Denies the plant_check command without any pre-configured scope."
+commands.deny = ["plant_check"]

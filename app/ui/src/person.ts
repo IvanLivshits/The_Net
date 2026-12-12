@@ -1,11 +1,11 @@
 const PREFIX = "tnp_";
 const KEPT = 4;
 
-export function shortPerson(person: string): string {
-  const body = person.startsWith(PREFIX) ? person.slice(PREFIX.length) : person;
+export function shortKey(key: string): string {
+  const body = key.startsWith(PREFIX) ? key.slice(PREFIX.length) : key;
   if (body.length <= KEPT * 2) {
-    return person;
+    return key;
   }
-  const prefix = person.slice(0, person.length - body.length);
+  const prefix = key.slice(0, key.length - body.length);
   return `${prefix}${body.slice(0, KEPT)}…${body.slice(-KEPT)}`;
 }

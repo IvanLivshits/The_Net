@@ -1289,7 +1289,7 @@ async fn pair_invite(
 
 fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Passphrase>> {
     let store = root_store(dir);
-    let person = *store.status().map_err(refuse)?.person_id();
+    store.status().map_err(refuse)?;
     let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
     let identity = load_identity(key_file)?;
     own_files(dir, key_file, identity.id());
@@ -1298,7 +1298,6 @@ fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Pa
     let own = Own {
         store: &store,
         dir,
-        person,
         node: identity.id(),
         path: &path,
         issued_at,

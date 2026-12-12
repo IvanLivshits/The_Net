@@ -232,7 +232,7 @@ impl RootStore {
         self.permitted(&plan, &status)?;
         let before = status.mode;
         if !status.encrypted() {
-            passphrase.check_strength()?;
+            passphrase.check_new()?;
         }
         let log = self.load_log()?;
         if log.rotations().len() >= MAX_ROTATIONS {

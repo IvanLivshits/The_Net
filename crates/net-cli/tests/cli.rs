@@ -180,6 +180,40 @@ fn id_prints_a_64_character_hex_key() {
 }
 
 #[test]
+fn without_flags_and_variables_the_files_are_in_the_thenet_directory_of_home() {
+    let dir = TempDir::new("default-paths");
+    let home = dir.0.join("home");
+    std::fs::create_dir_all(home.join(".thenet")).unwrap();
+    let at_home = || {
+        let mut command = binary();
+        command
+            .env_remove("NET_KEY_FILE")
+            .env_remove("NET_ROOT_DIR")
+            .env_remove("NET_ROOT_PASSPHRASE")
+            .env_remove("USERPROFILE")
+            .env("HOME", &home);
+        command
+    };
+
+    let id = at_home().arg("id").output().unwrap();
+    let show = at_home().args(["root", "show"]).output().unwrap();
+
+    assert!(
+        id.status.success(),
+        "{}",
+        String::from_utf8_lossy(&id.stderr)
+    );
+    assert!(home.join(".thenet").join("node.key").is_file());
+    assert!(!show.status.success());
+    let root = home.join(".thenet").join("root");
+    assert!(
+        String::from_utf8_lossy(&show.stderr).contains(&root.display().to_string()),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+}
+
+#[test]
 fn id_is_stable_for_the_same_key_file() {
     let dir = TempDir::new("stable");
     let key_file = dir.file("node.key");

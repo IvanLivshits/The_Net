@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plant-start"
+description = "Enables the plant_start command without any pre-configured scope."
+commands.allow = ["plant_start"]
+
+[[permission]]
+identifier = "deny-plant-start"
+description = "Denies the plant_start command without any pre-configured scope."
+commands.deny = ["plant_start"]

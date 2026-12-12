@@ -128,7 +128,7 @@ pub fn repeated(
 ) -> Result<(), &'static str> {
     let typed = Zeroizing::new(ask(REPEAT).map_err(|_| RETYPE_NEEDS_TERMINAL)?);
     match RecoveryPhrase::parse(&typed) {
-        Ok(again) if *again.canonical() == *phrase.canonical() => Ok(()),
+        Ok(again) if phrase.first_difference(&again).is_none() => Ok(()),
         _ => Err(NOT_REPEATED),
     }
 }

@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use net_core::{
     DeviceName, DeviceProof, DeviceRole, Error, Events, Hosting, NetEvent, NodeId, PairFailure,
-    Passphrase, PersonId, RootStore,
+    Passphrase, RootStore,
 };
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
@@ -21,7 +21,7 @@ use crate::{
         BAD_NAME, NO_OUTCOME, TOO_LATE, host_refusal, match_question, other_person,
         rename_question, request_text,
     },
-    proof::{installed, refuse_proof},
+    proof::{refuse_file, refuse_proof},
     refuse,
 };
 
@@ -178,7 +178,6 @@ pub fn unlocked(
 pub struct Own<'a> {
     pub store: &'a RootStore,
     pub dir: &'a Path,
-    pub person: PersonId,
     pub node: NodeId,
     pub path: &'a Path,
     pub issued_at: u64,
@@ -189,26 +188,25 @@ pub fn own_proof(
     own: &Own<'_>,
     name: impl FnOnce() -> Result<DeviceName>,
 ) -> Result<Option<DeviceProof>> {
-    if let Some(proof) = installed(own.path, Some(own.node))? {
-        let found = proof.cert().person_id();
-        if found != own.person {
-            bail!(other_person(found, own.person, own.dir));
-        }
-        return Ok(None);
-    }
-
-    let proof = own
-        .store
-        .issue_device(
-            own.node,
-            DeviceRole::Full,
-            name()?,
-            own.issued_at,
-            own.passphrase,
-        )
-        .map_err(refuse)?;
-    proof.install(own.path, &own.node).map_err(refuse_proof)?;
-    Ok(Some(proof))
+    let name = if own.path.try_exists()? {
+        DeviceName::try_from(String::new())?
+    } else {
+        name()?
+    };
+    own.store
+        .own_device(own.node, own.path, name, own.issued_at, own.passphrase)
+        .map_err(|error| match error {
+            Error::ProofOfAnotherPerson { expected, found } => {
+                anyhow!(other_person(found, expected, own.dir))
+            }
+            Error::ProofForAnotherDevice { .. }
+            | Error::InvalidDeviceProof(_)
+            | Error::BadSignature
+            | Error::CertPersonMismatch { .. }
+            | Error::UnknownRootSeq(_) => refuse_file(own.path, error),
+            Error::WriteFile { .. } => refuse_proof(error),
+            error => refuse(error),
+        })
 }
 
 pub struct Console<'a, S> {
@@ -629,7 +627,6 @@ mod tests {
                 &Own {
                     store: &self.store,
                     dir: &root,
-                    person: self.person,
                     node: self.identity.id(),
                     path: &path,
                     issued_at: 1_765_000_000,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-plant-cancel"
+description = "Enables the plant_cancel command without any pre-configured scope."
+commands.allow = ["plant_cancel"]
+
+[[permission]]
+identifier = "deny-plant-cancel"
+description = "Denies the plant_cancel command without any pre-configured scope."
+commands.deny = ["plant_cancel"]
