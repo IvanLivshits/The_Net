@@ -154,6 +154,7 @@ impl World {
             bundle_file: None,
             share_file: share,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()
@@ -370,6 +371,7 @@ async fn an_invite_that_is_rejected_used_or_burned_gives_nothing() {
             DeviceRole::Full,
             |_| Ok(()),
             |_, _, _| Err(Error::PairFailed(PairFailure::NotIssued)),
+            |_| Ok(()),
         )
         .unwrap();
     let invite = Invite::parse(&pairing.invite().to_text()).unwrap();

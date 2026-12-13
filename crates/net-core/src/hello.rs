@@ -1,8 +1,10 @@
-use std::{future::Future, sync::Arc};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use iroh::endpoint::{
     Connection, ConnectionError, ReadExactError, ReadToEndError, RecvStream, SendStream,
 };
+
+use tokio::sync::mpsc;
 
 use crate::{
     access::{NO_PROOF, admit},
@@ -15,6 +17,7 @@ use crate::{
     person::PersonId,
     ping::PEER_TIMEOUT,
     registry::{Entry, REVOKED, Registry},
+    revocation,
     rotation::{KeyLog, MAX_ROTATIONS, RotationRecord},
 };
 
@@ -33,6 +36,11 @@ const REISSUED: u8 = 0x01;
 const READY: u8 = 0x01;
 const MAX_CERT: usize = 8 * 1024;
 const MAX_RECORD: usize = 8 * 1024;
+const REVOKED_MARK: [u8; 2] = [0xff, 0xff];
+const HANDOVER: Duration = Duration::from_secs(3);
+const HANDED_BUFFER: usize = 4;
+
+pub(crate) type Handed = mpsc::Receiver<(NodeId, Vec<u8>)>;
 
 pub(crate) const NO_HELLO: &str = "the peer sent no hello in time";
 pub(crate) const CLOSED: &str = "the peer closed the connection during the hello";
@@ -57,6 +65,7 @@ type Outcome<T> = Result<T, &'static str>;
 pub(crate) struct Hello {
     own: Arc<Own>,
     registry: Arc<Registry>,
+    handed: mpsc::Sender<(NodeId, Vec<u8>)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,14 +176,26 @@ struct Streams<'a> {
 }
 
 impl Hello {
-    pub(crate) fn new(own: Arc<Own>, registry: Arc<Registry>) -> Self {
-        Self { own, registry }
+    pub(crate) fn new(own: Arc<Own>, registry: Arc<Registry>) -> (Self, Handed) {
+        let (handed, lists) = mpsc::channel(HANDED_BUFFER);
+        let hello = Self {
+            own,
+            registry,
+            handed,
+        };
+        (hello, lists)
+    }
+
+    fn revokes(&self, remote: &NodeId, mine: Option<&Head>, theirs: Option<&Head>) -> Option<bool> {
+        self.registry
+            .revokes(remote)
+            .then(|| mine.is_some() && mine == theirs)
     }
 
     #[cfg(test)]
     pub(crate) fn of(node: NodeId, proof: Option<DeviceProof>) -> Self {
         let own = Own::new(node, proof, None, crate::own::Files::default());
-        Self::new(Arc::new(own), Arc::default())
+        Self::new(Arc::new(own), Arc::default()).0
     }
 
     fn admitted(&self, streams: &Streams<'_>, peer: &Peer) -> Result<Entry, Refusal> {
@@ -197,8 +218,14 @@ impl Hello {
             person: theirs.map(|head| head.person),
             reason,
         };
-        if self.registry.revokes(&streams.remote) {
-            return Err(rejected(REVOKED));
+        let mine = proof.as_deref().map(|proof| Head::of(proof.log()));
+        match (
+            self.revokes(&streams.remote, mine.as_ref(), theirs.as_ref()),
+            &proof,
+        ) {
+            (Some(true), Some(proof)) => return self.dismiss(streams, proof).await,
+            (Some(_), _) => return Err(rejected(REVOKED)),
+            (None, _) => {}
         }
         let (proof, theirs) = match (proof, theirs) {
             (None, None) => {
@@ -243,7 +270,9 @@ impl Hello {
             finish(&mut streams.send)?;
         }
 
-        let bytes = part(&mut streams.recv, MAX_CERT, TOO_LARGE).await?;
+        let Some(bytes) = shown(&mut streams.recv).await? else {
+            return self.dismissed(streams, &own).await;
+        };
         end(&mut streams.recv).await?;
         let (remote, log) = (streams.remote, proof.clone());
         let cert = tokio::task::spawn_blocking(move || check(&bytes, remote, log.log()))
@@ -257,6 +286,63 @@ impl Hello {
             finish(&mut streams.send)?;
         }
         Ok((peer, entry))
+    }
+
+    async fn dismiss(
+        &self,
+        mut streams: Streams<'_>,
+        proof: &Arc<DeviceProof>,
+    ) -> Result<Admitted, Refusal> {
+        let rejected = Refusal::Rejected {
+            person: Some(proof.cert().person_id()),
+            reason: REVOKED,
+        };
+        let Some(list) = self.registry.list() else {
+            return Err(rejected);
+        };
+        let handing = async {
+            if streams.direction == Direction::Outgoing {
+                write(&mut streams.send, &REVOKED_MARK).await?;
+            }
+            let bytes = part(&mut streams.recv, MAX_CERT, TOO_LARGE).await?;
+            end(&mut streams.recv).await?;
+            let (remote, log) = (streams.remote, proof.clone());
+            tokio::task::spawn_blocking(move || check(&bytes, remote, log.log()))
+                .await
+                .map_err(|_| NOT_CHECKED)??;
+
+            if streams.direction == Direction::Incoming {
+                write(&mut streams.send, &REVOKED_MARK).await?;
+            }
+            let list = list.to_canonical_bytes();
+            write(&mut streams.send, &(list.len() as u32).to_be_bytes()).await?;
+            write(&mut streams.send, &list).await?;
+            finish(&mut streams.send)?;
+            let _ = streams.send.stopped().await;
+            Ok::<(), &'static str>(())
+        };
+        let _ = tokio::time::timeout(HANDOVER, handing).await;
+        Err(rejected)
+    }
+
+    async fn dismissed(&self, mut streams: Streams<'_>, own: &[u8]) -> Result<Admitted, Refusal> {
+        if streams.direction == Direction::Incoming {
+            write(&mut streams.send, own).await?;
+            finish(&mut streams.send)?;
+        }
+        let length = u32::from_be_bytes(array(&mut streams.recv).await?) as usize;
+        if length > revocation::MAX_BYTES as usize {
+            return Err(MALFORMED.into());
+        }
+        let mut list = vec![0u8; length];
+        streams
+            .recv
+            .read_exact(&mut list)
+            .await
+            .map_err(cut_short)?;
+        end(&mut streams.recv).await?;
+        let _ = self.handed.try_send((streams.remote, list));
+        Err(Refusal::RejectedByPeer)
     }
 
     async fn lead(
@@ -371,12 +457,12 @@ pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Admitted, R
         let person = theirs.map(|head| head.person);
         let rejected = |reason| Refusal::Rejected { person, reason };
         admit(own.own.person(), person).map_err(rejected)?;
-        if own.registry.revokes(&NodeId::new(conn.remote_id())) {
-            return Err(rejected(REVOKED));
-        }
-
         let proof = own.own.proof();
         let mine = proof.as_deref().map(|proof| Head::of(proof.log()));
+        let remote = NodeId::new(conn.remote_id());
+        if own.revokes(&remote, mine.as_ref(), theirs.as_ref()) == Some(false) {
+            return Err(rejected(REVOKED));
+        }
         write(&mut send, &head_frame(mine.as_ref())).await?;
         let streams = Streams {
             conn,
@@ -472,6 +558,20 @@ async fn part(recv: &mut RecvStream, limit: usize, too_large: &'static str) -> O
     let mut bytes = vec![0u8; length];
     recv.read_exact(&mut bytes).await.map_err(cut_short)?;
     Ok(bytes)
+}
+
+async fn shown(recv: &mut RecvStream) -> Outcome<Option<Vec<u8>>> {
+    let length = array(recv).await?;
+    if length == REVOKED_MARK {
+        return Ok(None);
+    }
+    let length = usize::from(u16::from_be_bytes(length));
+    if length > MAX_CERT {
+        return Err(TOO_LARGE);
+    }
+    let mut bytes = vec![0u8; length];
+    recv.read_exact(&mut bytes).await.map_err(cut_short)?;
+    Ok(Some(bytes))
 }
 
 async fn records(recv: &mut RecvStream, missing: u32) -> Outcome<Vec<RotationRecord>> {
@@ -581,6 +681,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()
@@ -1558,6 +1659,7 @@ mod tests {
             bundle_file: setup.disk.map(Disk::bundle),
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()
@@ -2042,7 +2144,8 @@ mod tests {
                 crate::own::Files::default(),
             )),
             std::sync::Arc::default(),
-        );
+        )
+        .0;
         let laptop = old(&directory, identity).await;
 
         assert!(

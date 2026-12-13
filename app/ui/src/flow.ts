@@ -1,4 +1,14 @@
-import type { AppEvent, Check, InviteShown, Refusal } from "./bridge";
+import type {
+  AppEvent,
+  Check,
+  Device,
+  IdentityState,
+  InviteShown,
+  NodeState,
+  Probed,
+  Reach,
+  Refusal,
+} from "./bridge";
 import { differsText, refusalText } from "./wording";
 
 export type Flow =
@@ -155,6 +165,45 @@ export type JoiningEvent =
   | { type: "failed"; text: string }
   | { type: "again" }
   | { type: "stream"; event: AppEvent };
+
+export type Dot = { key: string; own: boolean; answered: boolean };
+
+export type Checking = { busy: boolean; probed: Probed | null };
+
+export const NOT_CHECKED: Checking = { busy: false, probed: null };
+
+export function reachOf(checking: Checking, node: string): Reach | undefined {
+  return checking.probed?.devices.find((reach) => reach.node === node);
+}
+
+export function dotsOf(devices: Device[], checking: Checking): Dot[] {
+  return devices.map((device) => ({
+    key: device.node,
+    own: device.own,
+    answered: device.own || reachOf(checking, device.node)?.online === true,
+  }));
+}
+
+export function probeKey(identity: IdentityState | null, node: NodeState): string | null {
+  if (identity?.state !== "present" || !identity.root || !identity.proved) {
+    return null;
+  }
+  if (node !== "online" && node !== "local") {
+    return null;
+  }
+  const others = identity.devices.filter((device) => !device.own);
+  return others.length === 0 ? null : others.map((device) => device.node).join(" ");
+}
+
+export function withLeaving(shown: Dot[], next: Dot[]): { dots: Dot[]; leaving: string[] } {
+  const kept = new Set(next.map((dot) => dot.key));
+  const leaving = shown.filter((dot) => !kept.has(dot.key)).map((dot) => dot.key);
+  if (leaving.length === 0) {
+    return { dots: next, leaving };
+  }
+  const fresh = new Map(next.map((dot) => [dot.key, dot]));
+  return { dots: shown.map((dot) => fresh.get(dot.key) ?? dot), leaving };
+}
 
 export const NO_JOINING: Joining = { step: "closed" };
 export const JOIN_STEPS = 3;

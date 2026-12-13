@@ -15,14 +15,32 @@ export type Protection = {
 
 export type Device = { node: string; name: string; role: string; own: boolean };
 
-export type NodeState = "stopped" | "starting" | "online" | "local" | "offline" | "failed";
+export type NodeState =
+  | "stopped"
+  | "starting"
+  | "online"
+  | "local"
+  | "offline"
+  | "failed"
+  | "removed";
+
+export type Reach = {
+  node: string;
+  online: boolean;
+  route: "direct" | "relay" | "other" | null;
+  ms: number | null;
+  text: string;
+};
+
+export type Probed = { at: number; devices: Reach[] };
 
 export type AppEvent =
   | { kind: "node"; state: NodeState; message: string | null }
   | { kind: "pair_request"; device: string; name: string; code: string }
   | { kind: "paired"; name: string }
   | { kind: "pair_ended"; text: string }
-  | { kind: "join_code"; code: string };
+  | { kind: "join_code"; code: string }
+  | { kind: "devices" };
 
 export type Qr = { size: number; path: string };
 
@@ -42,6 +60,7 @@ export type IdentityState =
       proved: boolean;
       devices: Device[];
       protection: Protection | null;
+      after_removal: string | null;
     }
   | { state: "unreadable"; message: string };
 
@@ -111,3 +130,7 @@ export const inviteAnswer = (approve: boolean, name: string) =>
 export const inviteCancel = () => tell<null>("invite_cancel");
 export const join = (name: string, invite: string) => tell<IdentityState>("join", { name, invite });
 export const joinCancel = () => tell<null>("join_cancel");
+export const devicesProbe = () => tell<Probed>("devices_probe");
+export const deviceRemove = (device: string, name: string, passphrase: string) =>
+  tell<IdentityState>("device_remove", { device, name, passphrase });
+export const deviceReset = () => tell<IdentityState>("device_reset");

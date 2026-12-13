@@ -2,11 +2,10 @@ use std::{io::BufRead, path::Path};
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
-    DeviceProof, DeviceReset, Error, Identity, NodeId, Passphrase, PersonId, RevocationList,
-    RootStore,
+    DeviceProof, DeviceReset, Error, NodeId, Passphrase, PersonId, RevocationList, RootStore,
 };
 
-use crate::proof::{drop_bundle, drop_share};
+use crate::proof::beside;
 
 pub const NEEDS_TERMINAL: &str = "a reset needs your answer, and standard input is not a terminal. \
      Nothing was changed. Use `--yes` to reset without the question.";
@@ -109,7 +108,6 @@ pub fn forgot(owner: Owner) -> String {
 pub struct Files<'a> {
     pub key: &'a Path,
     pub proof: &'a Path,
-    pub list: &'a Path,
     pub root: &'a Path,
 }
 
@@ -133,9 +131,7 @@ pub fn reset_for_join(
     }
     let owner = owner(files.proof);
     permitted(yes, terminal, || ask(owner)).map_err(|refusal| anyhow!(refusal))?;
-    let reset = Identity::reset(files.key, files.proof, files.list)?;
-    drop_bundle(files.key);
-    drop_share(files.key);
+    let reset = beside(files.key).reset_device()?;
     Ok(Some(Moved { owner, reset }))
 }
 
@@ -411,16 +407,10 @@ mod tests {
             terminal: bool,
             typed: Option<&str>,
         ) -> (anyhow::Result<Option<Moved>>, Option<Owner>) {
-            let (key, proof, list, root) = (
-                self.key(),
-                proof_path(&self.key()),
-                revoked_path(&self.key()),
-                self.dir.file("root"),
-            );
+            let (key, proof, root) = (self.key(), proof_path(&self.key()), self.dir.file("root"));
             let files = Files {
                 key: &key,
                 proof: &proof,
-                list: &list,
                 root: &root,
             };
             let mut asked = None;

@@ -640,3 +640,117 @@ body {
 .not-root {
   max-width: 460px;
 }
+
+.device.other {
+  fill: var(--ink);
+  stroke: var(--ink);
+}
+
+.device.other.silent {
+  fill: var(--canvas);
+  stroke: var(--ink);
+}
+
+.device {
+  transition: opacity 0.6s ease-out;
+}
+
+.device.leaving {
+  opacity: 0;
+}
+
+.list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.list-check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.device-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 0;
+  border-top: var(--line) solid color-mix(in srgb, var(--ink) 24%, transparent);
+}
+
+.device-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.reach {
+  color: var(--muted);
+  font-size: 13px;
+  flex: 1;
+}
+
+.reach.online {
+  color: var(--ink);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  align-self: flex-start;
+}
+
+.link:disabled {
+  color: var(--muted);
+  text-decoration: none;
+  cursor: default;
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.removed {
+  max-width: 600px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.advice {
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .device {
+    transition: none;
+  }
+}
+
+.identity-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 2px;
+}
+
+.identity-main {
+  gap: 12px;
+}

@@ -60,7 +60,7 @@ pub use id::NodeId;
 pub use identity::{DeviceReset, Identity};
 pub use invite::Invite;
 pub use issued::IssuedDevice;
-pub use locations::Locations;
+pub use locations::{CaughtUp, Locations};
 pub use node::Node;
 pub use open_dir::OpenDirectory;
 pub use pair::{
@@ -76,8 +76,8 @@ pub use recover::RecoveryKit;
 pub use revocation::RevocationList;
 pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};
 pub use root_store::{
-    BackupInfo, NamedDevice, RecoveryPlan, RecoveryStatus, RecoveryWarning, Restores, RootMode,
-    RootStatus, RootStore, RotationReport, Severity, ShareHolder,
+    AfterRevocation, BackupInfo, NamedDevice, RecoveryPlan, RecoveryStatus, RecoveryWarning,
+    Restores, RootMode, RootStatus, RootStore, RotationReport, Severity, ShareHolder,
 };
 pub use rotation::{KeyLog, RotationRecord};
 pub use sync::lend::{ShareRequest, ShareRequests};

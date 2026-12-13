@@ -17,6 +17,9 @@
     "allow-invite-answer",
     "allow-invite-cancel",
     "allow-join",
-    "allow-join-cancel"
+    "allow-join-cancel",
+    "allow-devices-probe",
+    "allow-device-remove",
+    "allow-device-reset"
   ]
 }

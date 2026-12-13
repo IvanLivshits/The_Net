@@ -68,6 +68,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         };
         Node::bind(config).await.unwrap()
     }

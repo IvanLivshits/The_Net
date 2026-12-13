@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -39,6 +40,7 @@ const ISSUED: u8 = 0x02;
 const REFUSED: u8 = 0x03;
 const RECOVER: u8 = 0x04;
 const KIT: u8 = 0x05;
+const STORED: u8 = 0x06;
 const PROOF_LENGTH: usize = 32;
 const MAX_NAME: usize = 64;
 const MAX_REQUEST: usize = 2 + PROOF_LENGTH + 1 + MAX_NAME;
@@ -109,6 +111,11 @@ pub enum PairFailure {
     TwoPersons,
     /// The device proofs could not be checked.
     NotChecked,
+    /// The new device did not confirm that it stored its proof.
+    NotConfirmed,
+    /// The new device stored its proof, and the root machine could not write it into the
+    /// list of the devices.
+    NotRecorded,
 }
 
 impl fmt::Display for PairFailure {
@@ -138,6 +145,8 @@ impl fmt::Display for PairFailure {
             Self::NewForeign => "the new proof is for another node",
             Self::TwoPersons => "the new proof and the proof of the root machine name two persons",
             Self::NotChecked => "the device proofs could not be checked",
+            Self::NotConfirmed => "the new device did not confirm that it stored its proof",
+            Self::NotRecorded => "the device could not be written into the list of the devices",
         })
     }
 }
@@ -178,6 +187,10 @@ impl PairFailure {
                 "This machine has no device proof of its own, so it cannot invite a device.".into()
             }
             Self::Closed | Self::NoRequest => "The new device went away before the pairing ended. The device was not added."
+                .into(),
+            Self::NotConfirmed => "The new device did not confirm that it stored its proof. The device was not added. If it did store the proof, it comes into the list of your devices when it next connects to this machine."
+                .into(),
+            Self::NotRecorded => "The new device stored its proof, but this machine could not write it into the list of your devices. The device comes into the list when it next connects to this machine."
                 .into(),
             other => format!("The device was not added: {other}."),
         }
@@ -296,6 +309,7 @@ fn parties(secret: &[u8; SECRET_LENGTH], device: NodeId, issuer: NodeId) -> Zero
 pub(crate) type Issuer =
     dyn Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync;
 pub(crate) type Admit = dyn Fn(NodeId) -> Result<()> + Send + Sync;
+pub(crate) type Record = dyn Fn(&DeviceProof) -> Result<()> + Send + Sync;
 pub(crate) type KitMaker = dyn Fn(NodeId, [u8; 32]) -> Result<Vec<u8>> + Send + Sync;
 
 type Asking<T> = mpsc::Sender<std::result::Result<T, PairFailure>>;
@@ -317,6 +331,7 @@ struct PairTask {
     role: DeviceRole,
     admit: Arc<Admit>,
     issuer: Arc<Issuer>,
+    record: Arc<Record>,
     own: Vec<u8>,
     person: PersonId,
     requests: Asking<PairRequest>,
@@ -368,12 +383,14 @@ impl Pairing {
         role: DeviceRole,
         admit: Arc<Admit>,
         issuer: Arc<Issuer>,
+        record: Arc<Record>,
     ) -> Result<Hosting> {
         let (requests, receiver) = mpsc::channel(1);
         let task = Task::Pair(PairTask {
             role,
             admit,
             issuer,
+            record,
             own: own.to_canonical_bytes(),
             person: own.cert().person_id(),
             requests,
@@ -660,7 +677,8 @@ fn encode_recover(proof: &[u8; PROOF_LENGTH]) -> Vec<u8> {
 struct Issued {
     name: DeviceName,
     root: Vec<u8>,
-    new: Vec<u8>,
+    proof: DeviceProof,
+    record: Arc<Record>,
 }
 
 fn encode_request(proof: &[u8; PROOF_LENGTH], name: &DeviceName) -> Vec<u8> {
@@ -765,19 +783,53 @@ async fn exchange(
         Some(request) => decide(peer, request, pairing, events).await,
         None => Err(BAD_REQUEST),
     };
-    let (reply, outcome) = match outcome {
-        Ok(Given::Issued(Issued { name, root, new })) => {
-            (Reply::Issued { root, new }, Ok(Done::Paired(name)))
+    let (reply, issued) = match outcome {
+        Ok(Given::Issued(issued)) => {
+            let reply = Reply::Issued {
+                root: issued.root,
+                new: issued.proof.to_canonical_bytes(),
+            };
+            (reply, Ok(Some((issued.name, issued.proof, issued.record))))
         }
-        Ok(Given::Kit(kit)) => (Reply::Kit(kit), Ok(Done::Helped)),
+        Ok(Given::Kit(kit)) => (Reply::Kit(kit), Ok(None)),
         Err(code) => (Reply::Refused(code), Err(refusal(code))),
     };
     write(&mut send, &encode_reply(&reply)).await?;
-    outcome
+    let Some((name, proof, record)) = issued? else {
+        return Ok(Done::Helped);
+    };
+    confirmed(conn).await?;
+    tokio::task::spawn_blocking(move || record(&proof))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(PairFailure::NotRecorded)?;
+    Ok(Done::Paired(name))
+}
+
+async fn confirmed(conn: &Connection) -> std::result::Result<(), PairFailure> {
+    let reading = async {
+        let mut recv = conn.accept_uni().await.ok()?;
+        recv.read_to_end(2).await.ok()
+    };
+    match tokio::time::timeout(PEER_TIMEOUT, reading).await {
+        Ok(Some(bytes)) if bytes == [VERSION, STORED] => Ok(()),
+        _ => Err(PairFailure::NotConfirmed),
+    }
+}
+
+async fn confirm(conn: &Connection) {
+    let sending = async {
+        let mut send = conn.open_uni().await.ok()?;
+        send.write_all(&[VERSION, STORED]).await.ok()?;
+        send.finish().ok()?;
+        send.stopped().await.ok()
+    };
+    let _ = tokio::time::timeout(PEER_TIMEOUT, sending).await;
 }
 
 enum Given {
-    Issued(Issued),
+    Issued(Box<Issued>),
     Kit(Vec<u8>),
 }
 
@@ -805,7 +857,7 @@ async fn decide(
         (Wanted::Pair(request), Task::Pair(task)) => {
             admitted(peer, own, request, &secret, expires, task, events)
                 .await
-                .map(Given::Issued)
+                .map(|issued| Given::Issued(Box::new(issued)))
         }
         (Wanted::Recover(_), Task::Recover(task)) => helped(peer, own, &secret, expires, task)
             .await
@@ -910,7 +962,8 @@ fn issue(hosted: PairTask, peer: NodeId, name: DeviceName) -> std::result::Resul
     Ok(Issued {
         name,
         root: hosted.own,
-        new: proof.to_canonical_bytes(),
+        proof,
+        record: hosted.record,
     })
 }
 
@@ -918,13 +971,14 @@ pub(crate) async fn join(
     endpoint: &Endpoint,
     invite: &Invite,
     name: DeviceName,
+    file: Option<PathBuf>,
     on_code: impl FnOnce(PairCode),
 ) -> Result<DeviceProof> {
     let own = NodeId::new(endpoint.id());
     let root = invite.root();
     let conn = connect(endpoint, root).await?;
 
-    let outcome = ask(&conn, invite, own, root, name, on_code).await;
+    let outcome = ask(&conn, invite, own, root, name, file, on_code).await;
     conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
     outcome
 }
@@ -1002,6 +1056,7 @@ async fn ask(
     own: NodeId,
     root: NodeId,
     name: DeviceName,
+    file: Option<PathBuf>,
     on_code: impl FnOnce(PairCode),
 ) -> Result<DeviceProof> {
     let proof = pair_proof(Role::Device, invite.secret(), own, root);
@@ -1011,10 +1066,17 @@ async fn ask(
         Reply::Refused(code) => Err(Error::PairRefused(refusal(code))),
         Reply::Kit(_) => Err(Error::PairFailed(PairFailure::BadAnswer)),
         Reply::Issued { root: shown, new } => {
-            tokio::task::spawn_blocking(move || accept(&shown, &new, own, root))
-                .await
-                .unwrap_or(Err(PairFailure::NotChecked))
-                .map_err(Error::PairFailed)
+            let stored = tokio::task::spawn_blocking(move || {
+                let proof = accept(&shown, &new, own, root).map_err(Error::PairFailed)?;
+                if let Some(path) = file {
+                    proof.install(&path, &own)?;
+                }
+                Ok(proof)
+            })
+            .await
+            .unwrap_or(Err(Error::PairFailed(PairFailure::NotChecked)))?;
+            confirm(conn).await;
+            Ok(stored)
         }
     }
 }
@@ -1064,9 +1126,9 @@ mod tests {
     use iroh::SecretKey;
 
     use super::{
-        ALPN, BAD_REQUEST, DEVICE_REVOKED, ENDED, MAX_DEVICE_PROOF, NO_INVITE, NOT_ISSUED,
-        PairCode, PairFailure, REJECTED, Reply, Role, WRONG_SECRET, encode_reply, encode_request,
-        pair_code, pair_proof, parse_reply, parse_request, refusal,
+        ALPN, BAD_REQUEST, DEVICE_REVOKED, ENDED, MAX_DEVICE_PROOF, MAX_REPLY, NO_INVITE,
+        NOT_ISSUED, PairCode, PairFailure, REJECTED, Reply, Role, WRONG_SECRET, encode_reply,
+        encode_request, pair_code, pair_proof, parse_reply, parse_request, refusal,
     };
     use crate::{
         config::{Discovery, LocalDirectory, NodeConfig},
@@ -1074,6 +1136,7 @@ mod tests {
         device_proof::{DeviceProof, testing::proof_of},
         error::{Error, Result},
         event::{ConnectionFailure, Events, NetEvent},
+        fs::testing::TempDir,
         id::NodeId,
         identity::Identity,
         invite::Invite,
@@ -1134,6 +1197,10 @@ mod tests {
         Ok(())
     }
 
+    fn no_record(_: &DeviceProof) -> Result<()> {
+        Ok(())
+    }
+
     fn copy(hosting: &super::Hosting) -> Invite {
         Invite::with_secret(hosting.invite().root(), *hosting.invite().secret())
     }
@@ -1153,6 +1220,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()
@@ -1210,7 +1278,7 @@ mod tests {
         );
     }
 
-    const REASONS: [PairFailure; 24] = [
+    const REASONS: [PairFailure; 26] = [
         PairFailure::NoInvite,
         PairFailure::WrongSecret,
         PairFailure::Rejected,
@@ -1235,6 +1303,8 @@ mod tests {
         PairFailure::NewForeign,
         PairFailure::TwoPersons,
         PairFailure::NotChecked,
+        PairFailure::NotConfirmed,
+        PairFailure::NotRecorded,
     ];
 
     #[test]
@@ -1562,6 +1632,8 @@ mod tests {
             PairFailure::NewForeign,
             PairFailure::TwoPersons,
             PairFailure::NotChecked,
+            PairFailure::NotConfirmed,
+            PairFailure::NotRecorded,
         ];
         let texts: Vec<String> = all.iter().map(ToString::to_string).collect();
 
@@ -1590,7 +1662,12 @@ mod tests {
         let token = Arc::new(());
         let limited = DeviceRole::Limited(DeviceActions::none());
         let mut hosting = root
-            .host_invite(limited.clone(), any_device, issuer(ALICE, &token))
+            .host_invite(
+                limited.clone(),
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
         assert_eq!(hosting.invite().root(), root.id());
@@ -1638,6 +1715,184 @@ mod tests {
         released(&token).await;
     }
 
+    type Recorded = Arc<Mutex<Vec<DeviceProof>>>;
+
+    fn recorder() -> (
+        Recorded,
+        impl Fn(&DeviceProof) -> Result<()> + Send + Sync + 'static,
+    ) {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let record = {
+            let recorded = recorded.clone();
+            move |proof: &DeviceProof| {
+                recorded.lock().unwrap().push(proof.clone());
+                Ok(())
+            }
+        };
+        (recorded, record)
+    }
+
+    async fn node_with_proof_file(directory: &LocalDirectory, file: std::path::PathBuf) -> Node {
+        Node::bind(NodeConfig {
+            identity: Identity::generate(),
+            discovery: Discovery::Local(directory.clone()),
+            port: None,
+            proof: None,
+            revocation: None,
+            revocation_file: None,
+            proof_file: Some(file),
+            bundle: None,
+            bundle_file: None,
+            share_file: None,
+            pending_shares: None,
+            registry_dir: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_device_stores_its_proof_and_confirms_before_the_root_machine_records_it() {
+        let directory = LocalDirectory::new();
+        let dir = TempDir::new("pair-stored");
+        let file = dir.file("node.proof");
+        let root = node(&directory, Some(ALICE)).await;
+        let joiner = node_with_proof_file(&directory, file.clone()).await;
+        let mut events = root.events();
+        let token = Arc::new(());
+        let stored_then = Arc::new(Mutex::new(Vec::new()));
+        let record = {
+            let (stored_then, file) = (stored_then.clone(), file.clone());
+            move |proof: &DeviceProof| {
+                let stored = DeviceProof::load(&file).ok();
+                stored_then
+                    .lock()
+                    .unwrap()
+                    .push(stored.as_ref() == Some(proof));
+                Ok(())
+            }
+        };
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token), record)
+            .unwrap();
+        let invite = copy(&hosting);
+
+        let joining = joiner.join(&invite, name("tablet"), |_| {});
+        let approving = async { hosting.request().await.unwrap().approve(name("tablet")) };
+        let (joined, ()) = tokio::join!(joining, approving);
+
+        let proof = joined.unwrap();
+        assert_eq!(DeviceProof::load(&file).unwrap(), proof);
+        assert_eq!(
+            pair_events(&mut events, 2).await[1],
+            NetEvent::Paired {
+                peer: joiner.id(),
+                name: name("tablet"),
+            }
+        );
+        assert_eq!(*stored_then.lock().unwrap(), [true]);
+    }
+
+    #[tokio::test]
+    async fn a_device_that_leaves_before_it_confirms_is_not_recorded() {
+        let (root, joiner) = pair().await;
+        let mut events = root.events();
+        let token = Arc::new(());
+        let (recorded, record) = recorder();
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token), record)
+            .unwrap();
+        let invite = copy(&hosting);
+        let proof = pair_proof(Role::Device, invite.secret(), joiner.id(), root.id());
+
+        let leaving = async {
+            let conn = joiner
+                .endpoint()
+                .connect(root.id().endpoint_id(), ALPN)
+                .await
+                .unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            send.write_all(&encode_request(&proof, &name("tablet")))
+                .await
+                .unwrap();
+            send.finish().unwrap();
+            let reply = recv.read_to_end(MAX_REPLY).await.unwrap();
+            conn.close(0u32.into(), b"gone");
+            reply
+        };
+        let approving = async { hosting.request().await.unwrap().approve(name("tablet")) };
+        let (reply, ()) = tokio::join!(leaving, approving);
+
+        assert!(matches!(parse_reply(&reply), Some(Reply::Issued { .. })));
+        assert_eq!(
+            pair_events(&mut events, 2).await[1],
+            NetEvent::PairFailed {
+                peer: joiner.id(),
+                reason: PairFailure::NotConfirmed,
+            }
+        );
+        assert!(recorded.lock().unwrap().is_empty());
+        released(&token).await;
+    }
+
+    #[tokio::test]
+    async fn a_device_that_cannot_store_its_proof_does_not_confirm_and_is_not_recorded() {
+        let directory = LocalDirectory::new();
+        let dir = TempDir::new("pair-not-stored");
+        let file = dir.file("missing").join("node.proof");
+        let root = node(&directory, Some(ALICE)).await;
+        let joiner = node_with_proof_file(&directory, file.clone()).await;
+        let mut events = root.events();
+        let token = Arc::new(());
+        let (recorded, record) = recorder();
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token), record)
+            .unwrap();
+        let invite = copy(&hosting);
+
+        let joining = joiner.join(&invite, name("tablet"), |_| {});
+        let approving = async { hosting.request().await.unwrap().approve(name("tablet")) };
+        let (joined, ()) = tokio::join!(joining, approving);
+
+        let error = joined.unwrap_err();
+        assert!(matches!(error, Error::WriteFile { .. }), "{error}");
+        assert!(!file.exists());
+        assert_eq!(
+            pair_events(&mut events, 2).await[1],
+            NetEvent::PairFailed {
+                peer: joiner.id(),
+                reason: PairFailure::NotConfirmed,
+            }
+        );
+        assert!(recorded.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_device_that_cannot_be_recorded_is_reported_as_not_recorded() {
+        let (root, joiner) = pair().await;
+        let mut events = root.events();
+        let token = Arc::new(());
+        let mut hosting = root
+            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token), |_| {
+                Err(Error::DevicesFull)
+            })
+            .unwrap();
+        let invite = copy(&hosting);
+
+        let joining = joiner.join(&invite, name("tablet"), |_| {});
+        let approving = async { hosting.request().await.unwrap().approve(name("tablet")) };
+        let (joined, ()) = tokio::join!(joining, approving);
+
+        joined.unwrap();
+        assert_eq!(
+            pair_events(&mut events, 2).await[1],
+            NetEvent::PairFailed {
+                peer: joiner.id(),
+                reason: PairFailure::NotRecorded,
+            }
+        );
+    }
+
     #[test]
     fn the_messages_have_fixed_limits() {
         assert_eq!(super::MAX_REQUEST, 99);
@@ -1649,7 +1904,12 @@ mod tests {
         let (root, _joiner) = pair().await;
         let token = Arc::new(());
         let hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let text = hosting.invite().to_text().replace('-', "");
 
@@ -1666,7 +1926,12 @@ mod tests {
         let (root, joiner) = pair().await;
         let token = Arc::new(());
         let old = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let mut guess = *old.invite().secret();
         guess[0] ^= 1;
@@ -1677,7 +1942,12 @@ mod tests {
             .unwrap_err();
 
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
         drop(old);
@@ -1694,7 +1964,12 @@ mod tests {
         let mut events = root.events();
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
 
@@ -1723,7 +1998,12 @@ mod tests {
         let (root, joiner) = pair().await;
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
 
@@ -1741,7 +2021,12 @@ mod tests {
         let mut events = root.events();
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
         let mut guess = *hosting.invite().secret();
@@ -1784,7 +2069,12 @@ mod tests {
         let (first, second) = (node(&directory, None).await, node(&directory, None).await);
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
 
@@ -1884,24 +2174,44 @@ mod tests {
         let token = Arc::new(());
 
         let error = plain
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap_err();
         failed(&error, PairFailure::NoOwnProof);
         assert_eq!(Arc::strong_count(&token), 1);
 
         let hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let error = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap_err();
         failed(&error, PairFailure::AlreadyHosting);
         assert_eq!(Arc::strong_count(&token), 2);
 
         drop(hosting);
         assert_eq!(Arc::strong_count(&token), 1);
-        root.host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
-            .unwrap();
+        root.host_invite(
+            DeviceRole::Full,
+            any_device,
+            issuer(ALICE, &token),
+            no_record,
+        )
+        .unwrap();
     }
 
     #[tokio::test]
@@ -1945,7 +2255,12 @@ mod tests {
         assert!(refused.1.contains("error 120"), "{}", refused.1);
 
         let hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         joiner
             .endpoint()
@@ -1970,7 +2285,12 @@ mod tests {
         let token = Arc::new(());
 
         let hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         device.dial(root.id()).await.unwrap().ping().await.unwrap();
         drop(hosting);
@@ -1983,7 +2303,12 @@ mod tests {
         let mut events = root.events();
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
 
@@ -2019,7 +2344,12 @@ mod tests {
         let token = Arc::new(());
 
         let hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         assert_eq!(Arc::strong_count(&token), 2);
         drop(hosting);
@@ -2036,7 +2366,12 @@ mod tests {
         drop(hosting);
 
         let hosting = root
-            .host_invite(DeviceRole::Full, any_device, issuer(ALICE, &token))
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                issuer(ALICE, &token),
+                no_record,
+            )
             .unwrap();
         root.close().await;
         assert_eq!(Arc::strong_count(&token), 1);
@@ -2048,7 +2383,7 @@ mod tests {
         let mut events = root.events();
         let token = Arc::new(());
         let mut hosting = root
-            .host_invite(DeviceRole::Full, admit, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, admit, issuer(ALICE, &token), no_record)
             .unwrap();
         let invite = copy(&hosting);
 
@@ -2117,7 +2452,7 @@ mod tests {
             }
         };
         let mut hosting = root
-            .host_invite(DeviceRole::Full, admit, issuer(ALICE, &token))
+            .host_invite(DeviceRole::Full, admit, issuer(ALICE, &token), no_record)
             .unwrap();
         let invite = copy(&hosting);
 
@@ -2132,9 +2467,12 @@ mod tests {
     async fn an_issuer_that_finds_the_device_revoked_refuses_it_as_revoked() {
         let (root, joiner) = pair().await;
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, |node, _, _| {
-                Err(Error::DeviceIsRevoked { node })
-            })
+            .host_invite(
+                DeviceRole::Full,
+                any_device,
+                |node, _, _| Err(Error::DeviceIsRevoked { node }),
+                no_record,
+            )
             .unwrap();
         let invite = copy(&hosting);
 
@@ -2151,7 +2489,7 @@ mod tests {
         let (root, joiner) = pair().await;
         let mut events = root.events();
         let mut hosting = root
-            .host_invite(DeviceRole::Full, any_device, wrong)
+            .host_invite(DeviceRole::Full, any_device, wrong, no_record)
             .unwrap();
         let invite = copy(&hosting);
 

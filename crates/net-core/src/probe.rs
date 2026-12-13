@@ -64,6 +64,41 @@ pub enum ProbeStatus {
     Offline(&'static str),
 }
 
+impl ProbeStatus {
+    /// One short plain sentence for the person: if the node answered, over which route and
+    /// in what time, or why it counts as offline. The text names no command and no button.
+    pub fn explain(&self) -> String {
+        match self {
+            Self::Online { route, rtt } => {
+                let time = match rtt.as_millis() {
+                    0 => "under 1 ms".to_string(),
+                    _ => format!("{:.0} ms", rtt.as_secs_f64() * 1000.0),
+                };
+                match route {
+                    Some(Route::Direct(_)) => format!("Online, direct, {time}."),
+                    Some(Route::Relay(_)) => format!("Online, through a relay, {time}."),
+                    _ => format!("Online, {time}."),
+                }
+            }
+            Self::Offline(reason) => match *reason {
+                NO_ANSWER => "Did not answer.".into(),
+                REJECTED => "Answered, and did not accept this machine.".into(),
+                HELLO_FAILED => {
+                    "Answered, but the two machines did not understand each other.".into()
+                }
+                NOT_CHECKED => "Not checked in time.".into(),
+                KEY_LOG_CONFLICT => {
+                    "Its key log conflicts with the key log of this machine.".into()
+                }
+                NOT_REISSUED => {
+                    "Missed a rotation of the root key and has no new certificate.".into()
+                }
+                other => format!("Offline: {other}."),
+            },
+        }
+    }
+}
+
 pub(crate) async fn probe_all<F, Fut>(
     nodes: &[NodeId],
     at_once: usize,
@@ -241,6 +276,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()
@@ -439,6 +475,55 @@ mod tests {
     }
 
     #[test]
+    fn each_status_has_one_plain_sentence_for_the_person() {
+        let online = |route| ProbeStatus::Online {
+            route,
+            rtt: Duration::from_micros(12_400),
+        };
+        let direct = Route::Direct(([127, 0, 0, 1], 4000).into());
+        let relay = Route::Relay("https://relay.example".parse().unwrap());
+
+        assert_eq!(online(Some(direct)).explain(), "Online, direct, 12 ms.");
+        assert_eq!(
+            online(Some(relay)).explain(),
+            "Online, through a relay, 12 ms."
+        );
+        assert_eq!(online(None).explain(), "Online, 12 ms.");
+        let instant = ProbeStatus::Online {
+            route: None,
+            rtt: Duration::from_micros(400),
+        };
+        assert_eq!(instant.explain(), "Online, under 1 ms.");
+        assert_eq!(ProbeStatus::Offline(NO_ANSWER).explain(), "Did not answer.");
+        let reasons = [
+            NO_ANSWER,
+            REJECTED,
+            HELLO_FAILED,
+            NOT_CHECKED,
+            KEY_LOG_CONFLICT,
+            NOT_REISSUED,
+            "something new",
+        ];
+        let texts: Vec<String> = reasons
+            .iter()
+            .map(|reason| ProbeStatus::Offline(reason).explain())
+            .collect();
+        for text in &texts {
+            assert!(
+                text.ends_with('.') && text.starts_with(char::is_uppercase),
+                "{text}"
+            );
+            assert!(!text.contains('`') && !text.contains("net "), "{text}");
+            assert_eq!(
+                texts.iter().filter(|other| *other == text).count(),
+                1,
+                "{text}"
+            );
+        }
+        assert_eq!(texts[6], "Offline: something new.");
+    }
+
+    #[test]
     fn the_reason_of_a_refusal_says_if_the_hello_failed_or_the_peer_was_rejected() {
         assert_eq!(reason(&Refusal::Failed("anything")), HELLO_FAILED);
         assert_eq!(reason(&Refusal::RejectedByPeer), REJECTED);
@@ -492,6 +577,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()

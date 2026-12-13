@@ -31,6 +31,13 @@ check of a new device against the revocation list. `PairFailure::explain` gives 
 failure in plain sentences for the root machine (`PairSide::Root`) or the new device
 (`PairSide::Device`). The command line adds its hints with commands to the same sentences.
 
+The app lists the devices of the person on the root machine. `Node::probe` tells which
+of them answer, and `ProbeStatus::explain` gives the sentence for each. A removal calls
+`RootStore::revoke`, and `RootStore::after_revocation` tells if a rotation is necessary
+after it. `Locations::reset_device` resets a device for both programs. When a node
+starts, both programs call `Locations::catch_up`: it brings the proof, the rotation
+bundle and the revocation list next to the node key up to date from the root directory.
+
 `Locations::from_env` in `net-core` gives the default key file and root directory. The
 command line and the app both call it, so they work on one identity.
 
@@ -157,6 +164,9 @@ The certificate of a device:
 - `RootStore::issue_device` keeps a registry of the devices that it issued: the file `devices.list` with one `IssuedDevice` for each proof (`NodeId`, name, role, `issued_at`), in the order of issue. `RootStore::devices` returns them. The file has a version byte and a fixed layout, at most 4096 entries, and no signature. The temporary file `devices.list.tmp` is a lock, as for the revocation list: if it exists, the issue fails with `DevicesBusy`.
 - `issue_device` refuses a `NodeId` that is on the revocation list with `DeviceIsRevoked`. It checks the list before it decrypts the root key, so it needs no passphrase to refuse. It checks the list again after it signed. Then it writes the registry, and only then it returns the proof. If the registry cannot be written, no proof is returned.
 - A device that got its proof before the registry existed is not in it. `RootStore::revoke` takes a `NodeId`, so such a device can still be revoked. The CLI finds the `NodeId` for a name.
+- A pairing uses two steps in place of `issue_device`. `RootStore::sign_device` makes the proof with the same checks and writes nothing. `RootStore::record_device(proof)` writes the device of a proof into the registry and reads no root key. It returns `false` if the registry already holds the device. It refuses a proof that does not hold the key log of the store or that the current root key did not sign, with `NotOfCurrentRoot`. It refuses a revoked device with `DeviceIsRevoked`.
+- `NodeConfig::registry_dir` is the root directory of the machine, and `Locations::node_config` sets it. A node with it calls `record_device` for each own device that a hello admitted. So a device with a valid certificate that the registry does not hold comes into it, and the node emits `NetEvent::DeviceRecorded`. A device that the hello rejects is never recorded: a revoked device, or a device with a certificate of an older root key.
+- `RootStore::after_revocation` returns what the person does after a revocation: `AfterRevocation::Rotate` in quorum mode, and `None` in the other modes. Its `Display` is the sentence that the app and the command line show.
 - `NodeConfig::revocation_file` is the file of the list of the node. With it, the node stores each newer list that it takes, and takes a newer list that appears in the file. Without it, the node does neither. The section "Revocation sync" gives the rules.
 - `RootStore::issue_device` issues a certificate for a node and returns the proof. It runs the checks of `status` first. Then it decrypts the current root key with the passphrase and checks the key against the key log. It verifies the proof before it returns it, and it writes nothing. `net device issue` calls it and gives the time of the system clock.
 
@@ -177,11 +187,11 @@ Pairing:
 - `Invite` is the invitation for one new device to join a person. [ADR 0005](adr/0005-pairing.md) decides the exchange. An invite holds the `NodeId` of the machine that issues the certificate and a random secret of 18 bytes for one use.
 - `Invite::generate` makes an invite with a secret from the operating system. `Invite::to_text` writes it as `tni_` followed by 88 characters of base32 in groups of 4: 113 characters, or 92 without the `-`. `Invite::parse` reads the text and ignores case, `-` and ASCII white space.
 - The text ends with a 4-byte checksum, so a mistyped character is caught. The text is a plain secret. `Invite` has no `Display`, and its `Debug` shows only the `NodeId`.
-- `node.host_invite(role, admit, issuer)` makes an invite and returns a `Hosting`. The node must have its own device proof. `admit` gets the `NodeId` of the device that proved the secret, before the person is asked. If it returns `Error::DeviceIsRevoked`, the node refuses the device as revoked, and no `PairRequest` comes. `issuer` makes the proof of the new device from its `NodeId`, the role and the name. The node drops `admit` and `issuer` when the invite ends.
+- `node.host_invite(role, admit, issuer, record)` makes an invite and returns a `Hosting`. `record` gets the proof of the new device after the device confirmed that it stored the proof: the caller writes the registry there, with `RootStore::record_device`. The node must have its own device proof. `admit` gets the `NodeId` of the device that proved the secret, before the person is asked. If it returns `Error::DeviceIsRevoked`, the node refuses the device as revoked, and no `PairRequest` comes. `issuer` makes the proof of the new device from its `NodeId`, the role and the name. The node drops `admit`, `issuer` and `record` when the invite ends.
 - `hosting.invite()` is the invite to show. `hosting.request()` waits for the device that uses it and returns a `PairRequest`: the `NodeId` of the device, the name that it proposes and the 6 digits as a `PairCode`. `approve(name)` lets the device join. `reject()` turns it away, and a dropped request does the same.
 - When the invite ends and no request can come, `hosting.request()` returns the reason as a `PairFailure`: `WrongSecret` when a device showed a wrong secret, `Expired` after 10 minutes, `NoInvite` when the node hosts the invite no more. So the caller does not need the events to learn why.
 - `PairFailure` is the reason in `Error::PairRefused`, in `Error::PairFailed` and in the event `PairFailed`. Its text holds nothing that the peer sent.
-- `node.join(invite, name, on_code)` runs on the new device, which must have no proof. It gives the 6 digits to `on_code` and returns the new `DeviceProof`. The caller stores it.
+- `node.join(invite, name, on_code)` runs on the new device, which must have no proof. It gives the 6 digits to `on_code` and returns the new `DeviceProof`. The node stores the proof in `NodeConfig::proof_file`, if the configuration has one, and then confirms it to the root machine. A proof that cannot be stored is an error, and the device sends no confirmation.
 - The commands `net pair invite` and `net pair join` use this API. The section [Pairing](#pairing) describes them.
 
 ## Discovery
@@ -224,7 +234,8 @@ into lines of text:
 - `PairRequested`, `Paired`, `PairFailed`: a device asked to join through the invite that this node hosts, got its certificate, or did not get it. The node sends `Paired` and `PairFailed` after the device closed the connection, or 5 seconds after the answer. So the answer has reached the device when the event comes.
 - `RevocationListUpdated`: the node took a newer revocation list. `from` is the peer that gave it, or `None` if the node read it from its file.
 - `RevocationSyncFailed`: the node did not take a list from a peer or from its file, or it took the list and could not store it. The reason is a fixed text.
-- `ThisDeviceRevoked`: the node took a list that names the node itself, and stopped.
+- `ThisDeviceRevoked`: the node took a list that names the node itself, and stopped. The list can come from the device that refused this node in a hello.
+- `DeviceRecorded`: the node wrote an own device into the registry of the root machine after a hello, because the registry did not hold it.
 - `ProofUpdated`: the node took a newer proof of its own from its proof file.
 - `RotationBundleUpdated`: the node took a newer rotation bundle. `from` is the peer that gave it, or `None` if the node read it from its file.
 - `RotationSyncFailed`: the node did not take a rotation bundle or a proof, from a peer or from a file, or could not store it. The reason is a fixed text.
@@ -266,7 +277,7 @@ A node checks a certificate that it receives in three steps. The bytes parse. Th
 - Each side has 5 seconds for the whole hello.
 - If the hello fails, the node closes the connection with the error code 1. A hello fails if it is late, if it is not well formed or if a certificate is not valid. The code 0 is a normal close. The code 3 is a conflict of key logs, and the code 4 ends a catch-up.
 - The acceptor answers pings only after it admits the dialer. `Node::dial` returns only after both nodes admit each other.
-- `Node::probe(nodes, limit)` finds out which nodes are online. For each node it connects, does the hello, sends one ping and closes the connection. It returns a `Probe` for each node, in the order of `nodes`: `ProbeStatus::Online` with the route and the time of the ping, or `ProbeStatus::Offline` with a fixed reason (`no answer`, `rejected`, `hello failed`, `not checked in time`).
+- `Node::probe(nodes, limit)` finds out which nodes are online. For each node it connects, does the hello, sends one ping and closes the connection. It returns a `Probe` for each node, in the order of `nodes`: `ProbeStatus::Online` with the route and the time of the ping, or `ProbeStatus::Offline` with a fixed reason (`no answer`, `rejected`, `hello failed`, `not checked in time`). `ProbeStatus::explain` gives one sentence for a person, for example "Online, direct, 12 ms." or "Did not answer.".
 - A probe checks at most 8 nodes at once. Each node has 5 seconds, and `limit` is the time for all nodes together. If the route is still a relay after the first ping, the probe waits up to 1 second for a direct route and sends a second ping.
 - A probe emits no events and opens no stream of the revocation sync or of the rotation bundle. It does not spread the revocation list. `net devices` uses it.
 - A hello of a probe can end in a catch-up, as in `Node::dial`. The probe then connects one more time. So `net devices` on the root machine brings each device that is online up to date. Two more reasons exist for a device that is not online: `key log conflict` and `not re-issued`.
@@ -281,11 +292,13 @@ The access policy follows the proof of the node:
 - A node with a revocation list also rejects a peer whose `NodeId` is on the list. It checks this after the person. So a device of another person gets the reason of another person, also when the list names it.
 - A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof", "the peer is a device of another person", "the peer is a revoked device", or "the peer has an older key log and the rotation bundle has no certificate for it; if it is your device, pair it again".
 - The acceptor sends its head only to a peer that names its person, and its certificate only after it admits the dialer. So it never shows its `PersonId`, its `root_seq` or its device name to a peer that it rejects. The acceptor checks the revocation list and puts the connection into its table in one step, before it sends its certificate. So it never sends its certificate to a device that its list revokes at that moment.
+- A node that rejects a revoked peer hands it the revocation list first, if the peer named the same head of the key log and showed a valid certificate of its own `NodeId`. The node sends `0xff 0xff` in the place of the length of its certificate, then the list behind a u32 length. It waits at most 3 seconds for the peer to read it and then closes with the code 2. A dialer that rejects sends the two bytes first and then reads the certificate of the acceptor. [ADR 0006](adr/0006-revocation-list.md) gives the reasons.
+- A node that gets a list in this way applies it as a list from a peer: it checks the list against its key log, stores it, emits `ThisDeviceRevoked` and stops.
 - The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer` from `dial` and emits `NetEvent::RejectedByPeer`.
 
 ## Pairing
 
-A new device joins a person on a connection with its own ALPN, `thenet/pair/0`. [ADR 0005](adr/0005-pairing.md) gives the reasons. A node accepts this ALPN only while it hosts an invite. The exchange uses one bidirectional stream, which the new device opens. Each side sends one message and closes its side.
+A new device joins a person on a connection with its own ALPN, `thenet/pair/0`. [ADR 0005](adr/0005-pairing.md) gives the reasons. A node accepts this ALPN only while it hosts an invite. The exchange uses one bidirectional stream, which the new device opens. Each side sends one message and closes its side. A new device that got its proof then confirms it on a second stream.
 
 The request of the new device is the version `0x01`, the type `0x01`, the 32 bytes of the proof of the secret, one byte with the length of the name, and the name. The name is UTF-8, has at most 64 bytes and holds no control character. A request has at most 99 bytes.
 
@@ -295,6 +308,8 @@ The answer of the root machine is one of two messages:
 - Refused: the version `0x01`, the type `0x03` and one byte with the reason. `0x01`: the machine hosts no invite. `0x02`: the proof of the secret is wrong, and the invite is cancelled. `0x03`: the person rejected the device. `0x04`: the invite ended before the person answered. `0x05`: the request is not well formed. `0x06`: the machine could not issue the certificate. `0x07`: the device is revoked. A device with an older version reads `0x07` as a reason that it does not know.
 
 Nothing follows a message. A message that is not well formed fails the exchange.
+
+The confirmation of the new device is the version `0x01` and the type `0x06`, on a stream in one direction that the new device opens after it stored its proof. The root machine waits 5 seconds for it. Only then does it call `record`, and only then does it emit `Paired`. Without the confirmation the pairing fails with `PairFailure::NotConfirmed` on the root machine. If `record` fails, the reason is `PairFailure::NotRecorded`: the device holds a valid certificate, and its next hello records it.
 
 - The proof of the secret is `hash("thenet/pair-proof/v1", 0x01 ‖ secret ‖ NodeId of the new device ‖ NodeId of the root machine)`. The root machine compares it in constant time.
 - The 6 digits are the first 8 bytes of `hash("thenet/pair-code/v1", secret ‖ NodeId of the new device ‖ NodeId of the root machine)` as a big-endian integer, modulo 1 000 000. Each side computes them alone.

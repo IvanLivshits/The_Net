@@ -1,10 +1,12 @@
 import { useState } from "react";
 
 import type { Device, IdentityState, NodeState, Protection } from "./bridge";
+import { type Checking, NOT_CHECKED, reachOf } from "./flow";
 import { shortKey } from "./person";
 import {
   TEXT,
   actionText,
+  checkedAtText,
   checkedText,
   nodeText,
   restoresText,
@@ -78,37 +80,122 @@ function ProtectionFacts({ protection }: { protection: Protection }) {
   );
 }
 
-function Devices({ devices }: { devices: Device[] }) {
+function reachText(device: Device, checking: Checking): string | null {
+  if (device.own) {
+    return null;
+  }
+  const reach = reachOf(checking, device.node);
+  if (reach !== undefined) {
+    return reach.text;
+  }
+  return checking.busy ? TEXT.checking : TEXT.notChecked;
+}
+
+function Devices({
+  devices,
+  checking,
+  onCheck,
+  onRemove,
+}: {
+  devices: Device[];
+  checking: Checking;
+  onCheck?: () => void;
+  onRemove?: (device: Device) => void;
+}) {
+  const others = devices.some((device) => !device.own);
+
   return (
     <section className="devices" aria-label={TEXT.devices}>
-      <h2 className="list-title">{TEXT.devices}</h2>
-      <ul className="device-list">
-        {devices.map((device) => (
-          <li key={device.node} className="device-row">
-            <span className="device-name">{device.name === "" ? TEXT.noName : device.name}</span>
-            <span className="quiet">
-              {device.own ? `${roleText(device.role)}, ${TEXT.thisDevice}` : roleText(device.role)}
+      <div className="list-head">
+        <h2 className="list-title">{TEXT.devices}</h2>
+        {others ? (
+          <span className="list-check">
+            <span className="quiet" role="status">
+              {checking.busy
+                ? TEXT.checking
+                : checking.probed === null
+                  ? TEXT.notChecked
+                  : checkedAtText(checking.probed.at)}
             </span>
-            <Key value={device.node} />
-          </li>
-        ))}
+            <button type="button" className="link" disabled={checking.busy} onClick={onCheck}>
+              {TEXT.checkAgain}
+            </button>
+          </span>
+        ) : null}
+      </div>
+      <ul className="device-list">
+        {devices.map((device) => {
+          const reach = reachText(device, checking);
+          const online = reachOf(checking, device.node)?.online === true;
+          return (
+            <li key={device.node} className="device-row">
+              <span className="device-line">
+                <span className="device-name">
+                  {device.name === "" ? TEXT.noName : device.name}
+                </span>
+                <span className="quiet">
+                  {device.own
+                    ? `${roleText(device.role)}, ${TEXT.thisDevice}`
+                    : roleText(device.role)}
+                </span>
+                <Key value={device.node} />
+              </span>
+              {reach === null ? null : (
+                <span className="device-line">
+                  <span className={online ? "reach online" : "reach"}>{reach}</span>
+                  <button type="button" className="link" onClick={() => onRemove?.(device)}>
+                    {TEXT.remove}…
+                  </button>
+                </span>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </section>
+  );
+}
+
+function Removed({ onReset }: { onReset?: () => void }) {
+  return (
+    <div className="removed" role="alert">
+      <h2 className="step-title">{TEXT.removedTitle}</h2>
+      <p className="step-why">{TEXT.removedWhy}</p>
+      <button type="button" className="button filled" onClick={onReset}>
+        {TEXT.reset}
+      </button>
+    </div>
   );
 }
 
 export function Identity({
   identity,
   node,
+  checking,
   onAdd,
   onFinish,
+  onCheck,
+  onRemove,
+  onReset,
 }: {
   identity: Present;
   node?: NodeLine;
+  checking?: Checking;
   onAdd?: () => void;
   onFinish?: () => void;
+  onCheck?: () => void;
+  onRemove?: (device: Device) => void;
+  onReset?: () => void;
 }) {
   const listed = identity.root && identity.proved && identity.devices.length > 0;
+
+  if (!identity.root && node?.state === "removed") {
+    return (
+      <div className="identity">
+        <Removed onReset={onReset} />
+      </div>
+    );
+  }
 
   return (
     <div className="identity">
@@ -141,18 +228,33 @@ export function Identity({
             </div>
           )}
         </dl>
-        {listed ? <Devices devices={identity.devices} /> : null}
-        {node === undefined || !identity.proved ? null : <StateLine node={node} />}
+        {listed ? (
+          <Devices
+            devices={identity.devices}
+            checking={checking ?? NOT_CHECKED}
+            onCheck={onCheck}
+            onRemove={onRemove}
+          />
+        ) : null}
+        {listed || node === undefined || !identity.proved ? null : <StateLine node={node} />}
         {identity.root ? null : <p className="quiet not-root">{TEXT.notRoot}</p>}
+        {identity.root || !identity.proved ? null : (
+          <button type="button" className="link" onClick={onReset}>
+            {TEXT.reset}…
+          </button>
+        )}
         {identity.root && !identity.proved ? (
           <button type="button" className="button filled" onClick={onFinish}>
             {TEXT.finishTitle}
           </button>
         ) : null}
         {listed ? (
-          <button type="button" className="button outlined" onClick={onAdd}>
-            {TEXT.addDevice}
-          </button>
+          <div className="identity-foot">
+            <button type="button" className="button outlined" onClick={onAdd}>
+              {TEXT.addDevice}
+            </button>
+            {node === undefined ? null : <StateLine node={node} />}
+          </div>
         ) : null}
       </div>
       {identity.protection === null ? null : <ProtectionFacts protection={identity.protection} />}

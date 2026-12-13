@@ -19,14 +19,14 @@ use crate::{
 
 const WAIT: Duration = Duration::from_secs(20);
 
-struct Machine {
-    dir: TempDir,
-    session: Arc<Session>,
-    events: UnboundedReceiver<AppEvent>,
+pub(super) struct Machine {
+    pub(super) dir: TempDir,
+    pub(super) session: Arc<Session>,
+    pub(super) events: UnboundedReceiver<AppEvent>,
 }
 
 impl Machine {
-    fn new(name: &str, directory: &LocalDirectory) -> Self {
+    pub(super) fn new(name: &str, directory: &LocalDirectory) -> Self {
         let dir = TempDir::new(name);
         let session = Session::new(
             dir.locations(),
@@ -44,7 +44,7 @@ impl Machine {
         }
     }
 
-    async fn root(name: &str, directory: &LocalDirectory) -> Self {
+    pub(super) async fn root(name: &str, directory: &LocalDirectory) -> Self {
         let machine = Self::new(name, directory);
         let (store, locations) = (machine.dir.small(), machine.dir.locations());
         store.init(&Passphrase::new(PASSPHRASE.into())).unwrap();
@@ -62,17 +62,17 @@ impl Machine {
         machine
     }
 
-    fn locations(&self) -> Locations {
+    pub(super) fn locations(&self) -> Locations {
         self.dir.locations()
     }
 
-    fn node(&self) -> NodeId {
+    pub(super) fn node(&self) -> NodeId {
         Identity::load_or_create(&self.locations().key_file)
             .unwrap()
             .id()
     }
 
-    async fn event(&mut self, wanted: impl Fn(&AppEvent) -> bool) -> AppEvent {
+    pub(super) async fn event(&mut self, wanted: impl Fn(&AppEvent) -> bool) -> AppEvent {
         loop {
             let event = timeout(WAIT, self.events.recv())
                 .await
@@ -84,7 +84,7 @@ impl Machine {
         }
     }
 
-    async fn request(&mut self) -> (String, String) {
+    pub(super) async fn request(&mut self) -> (String, String) {
         match self
             .event(|event| matches!(event, AppEvent::PairRequest { .. }))
             .await
@@ -94,7 +94,7 @@ impl Machine {
         }
     }
 
-    async fn ended(&mut self) -> String {
+    pub(super) async fn ended(&mut self) -> String {
         match self
             .event(|event| matches!(event, AppEvent::PairEnded { .. }))
             .await
@@ -104,7 +104,7 @@ impl Machine {
         }
     }
 
-    async fn invite(&self) -> String {
+    pub(super) async fn invite(&self) -> String {
         self.session
             .invite_start(secret(PASSPHRASE), "full")
             .await
@@ -112,12 +112,16 @@ impl Machine {
             .text
     }
 
-    fn join(&self, name: &str, invite: &str) -> JoinHandle<Result<IdentityState, String>> {
+    pub(super) fn join(
+        &self,
+        name: &str,
+        invite: &str,
+    ) -> JoinHandle<Result<IdentityState, String>> {
         let (session, name, invite) = (Arc::clone(&self.session), name.to_string(), secret(invite));
         tokio::spawn(async move { session.join(name, invite).await })
     }
 
-    fn holds_nothing(&self) {
+    pub(super) fn holds_nothing(&self) {
         let left = names(&self.dir.0);
         assert!(left.is_empty() || left == ["node.key"], "{left:?}");
     }
@@ -179,6 +183,7 @@ async fn a_new_device_joins_through_the_two_bridges_and_both_sides_show_it() {
         proved,
         devices,
         protection,
+        after_removal,
     } = joined
     else {
         panic!("the new device shows no identity");
@@ -188,6 +193,7 @@ async fn a_new_device_joins_through_the_two_bridges_and_both_sides_show_it() {
     assert_eq!(name.as_deref(), Some("kitchen tablet"));
     assert_eq!(role.as_deref(), Some("full"));
     assert!(!root && proved && devices.is_empty() && protection.is_none());
+    assert_eq!(after_removal, None);
 
     let proof = DeviceProof::load(&tablet.locations().proof_file()).unwrap();
     proof.verify().unwrap();

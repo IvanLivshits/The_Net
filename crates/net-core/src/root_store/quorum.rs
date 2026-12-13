@@ -16,7 +16,34 @@ use crate::{
     share::pending_path,
 };
 
+/// What a person does after a revocation, when the revocation alone is not enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AfterRevocation {
+    /// The identity is in quorum mode. A revoked device can still hold a share of the next
+    /// root key, and only a rotation of the root key makes that share useless.
+    Rotate,
+}
+
+impl std::fmt::Display for AfterRevocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Rotate => {
+                "This identity is in quorum mode, and a revoked device can still hold a share \
+                 of the next root key. A rotation of the root key makes that share useless."
+            }
+        })
+    }
+}
+
 impl RootStore {
+    /// What the person does after a revocation, or `None` if the revocation is enough.
+    ///
+    /// The text of the result is one neutral sentence pair that names no command.
+    pub fn after_revocation(&self) -> Result<Option<AfterRevocation>> {
+        Ok(self.quorum()?.map(|_| AfterRevocation::Rotate))
+    }
+
     /// The quorum of the stored identity, or `None` if the identity is not in quorum mode.
     ///
     /// The store is checked first, as in [`RootStore::status`].
@@ -276,6 +303,23 @@ mod tests {
             issue(&store, *seed);
         }
         store
+    }
+
+    #[test]
+    fn only_an_identity_in_quorum_mode_needs_a_rotation_after_a_revocation() {
+        let dir = TempDir::new("quorum-after-revocation");
+        let store = store_with(&dir, &[4, 5]);
+
+        assert_eq!(store.after_revocation().unwrap(), None);
+        start(&store, 2).unwrap();
+
+        let advice = store.after_revocation().unwrap().unwrap();
+        assert_eq!(advice, super::AfterRevocation::Rotate);
+        assert_eq!(
+            advice.to_string(),
+            "This identity is in quorum mode, and a revoked device can still hold a share of \
+             the next root key. A rotation of the root key makes that share useless."
+        );
     }
 
     fn start(store: &RootStore, threshold: u8) -> crate::error::Result<super::RotationReport> {

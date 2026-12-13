@@ -104,6 +104,7 @@ impl World {
             bundle_file: None,
             share_file: share,
             pending_shares: pending.then(|| self.pending()),
+            registry_dir: None,
         })
         .await
         .unwrap()

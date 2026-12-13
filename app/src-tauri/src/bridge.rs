@@ -20,7 +20,8 @@ pub enum IdentityState {
         root: bool,
         proved: bool,
         devices: Vec<Device>,
-        protection: Option<Protection>,
+        protection: Option<Box<Protection>>,
+        after_removal: Option<String>,
     },
     Unreadable {
         message: String,
@@ -87,7 +88,12 @@ pub fn read_identity(store: &RootStore, locations: &Locations, now: u64) -> Iden
         protection: store
             .recovery_status(node, now)
             .ok()
-            .map(|status| protection(&status, now)),
+            .map(|status| Box::new(protection(&status, now))),
+        after_removal: store
+            .after_revocation()
+            .ok()
+            .flatten()
+            .map(|advice| advice.to_string()),
     }
 }
 
@@ -105,6 +111,7 @@ fn joined(node: Option<NodeId>, proof: Option<DeviceProof>) -> IdentityState {
         proved: true,
         devices: Vec::new(),
         protection: None,
+        after_removal: None,
     }
 }
 

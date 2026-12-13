@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
-import type { IdentityState } from "./bridge";
+import type { Device, IdentityState } from "./bridge";
+import { type Checking, NOT_CHECKED, dotsOf } from "./flow";
 import { Identity, type NodeLine } from "./Identity";
 import { Roots } from "./Roots";
 import { TEXT } from "./wording";
@@ -32,15 +33,20 @@ export type Actions = {
   onJoin?: () => void;
   onAdd?: () => void;
   onFinish?: () => void;
+  onCheck?: () => void;
+  onRemove?: (device: Device) => void;
+  onReset?: () => void;
 };
 
 function Below({
   identity,
   node,
+  checking,
   actions,
 }: {
   identity: IdentityState | null;
   node?: NodeLine;
+  checking?: Checking;
   actions: Actions;
 }) {
   if (identity === null) {
@@ -72,7 +78,16 @@ function Below({
     );
   }
   return (
-    <Identity identity={identity} node={node} onAdd={actions.onAdd} onFinish={actions.onFinish} />
+    <Identity
+      identity={identity}
+      node={node}
+      checking={checking}
+      onAdd={actions.onAdd}
+      onFinish={actions.onFinish}
+      onCheck={actions.onCheck}
+      onRemove={actions.onRemove}
+      onReset={actions.onReset}
+    />
   );
 }
 
@@ -80,19 +95,22 @@ export function Screen({
   identity,
   node,
   grown,
+  checking,
   ...actions
 }: {
   identity: IdentityState | null;
   node?: NodeLine;
   grown?: boolean;
+  checking?: Checking;
 } & Actions) {
   const present = identity?.state === "present" ? identity : undefined;
+  const dots = present === undefined ? undefined : dotsOf(present.devices, checking ?? NOT_CHECKED);
 
   return (
     <Frame>
-      <Roots person={present?.person} devices={present?.devices.length} growing={grown} />
+      <Roots person={present?.person} dots={dots} growing={grown} />
       <section className="below">
-        <Below identity={identity} node={node} actions={actions} />
+        <Below identity={identity} node={node} checking={checking} actions={actions} />
       </section>
     </Frame>
   );

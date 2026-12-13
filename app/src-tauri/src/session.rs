@@ -6,7 +6,7 @@ use std::{
 
 use net_core::{
     DeviceActions, DeviceName, DeviceRole, Discovery, Error, Events, Identity, Invite, Locations,
-    NetEvent, Node, NodeId, PairSide, Passphrase, RootStore,
+    NetEvent, Node, NodeId, PairSide, Passphrase, ProbeStatus, RootStore, Route,
 };
 use serde::Serialize;
 use tokio::{
@@ -29,6 +29,13 @@ const NO_QR: &str = "The invite does not fit a QR code.";
 const BUSY: &str = "This device already joins a person.";
 const STOPPED: &str = "The pairing was stopped.";
 const HAS_IDENTITY: &str = "This device already has an identity.";
+const PROBE_LIMIT: Duration = Duration::from_secs(15);
+const TELL_LIMIT: Duration = Duration::from_secs(5);
+const NO_LIST: &str = "This device does not hold the list of your devices.";
+const NOT_LISTED: &str = "This device is not in the list of your devices.";
+const OWN_DEVICE: &str = "This is the device that you use now. It cannot remove itself.";
+const WRONG_NAME: &str = "The name does not match the name of the device.";
+const HOLDS_ROOT_KEYS: &str = "This machine holds the root keys, so it is not reset here.";
 
 pub type Sink = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
@@ -41,6 +48,7 @@ pub enum NodeState {
     Local,
     Offline,
     Failed,
+    Removed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,6 +72,45 @@ pub enum AppEvent {
     JoinCode {
         code: String,
     },
+    Devices,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reach {
+    pub node: String,
+    pub online: bool,
+    pub route: Option<&'static str>,
+    pub ms: Option<u64>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Probed {
+    pub at: u64,
+    pub devices: Vec<Reach>,
+}
+
+fn reach(node: NodeId, status: &ProbeStatus) -> Reach {
+    let (online, route, ms) = match status {
+        ProbeStatus::Online { route, rtt } => (
+            true,
+            match route {
+                Some(Route::Direct(_)) => Some("direct"),
+                Some(Route::Relay(_)) => Some("relay"),
+                Some(_) => Some("other"),
+                None => None,
+            },
+            Some(rtt.as_millis().try_into().unwrap_or(u64::MAX)),
+        ),
+        _ => (false, None, None),
+    };
+    Reach {
+        node: node.to_string(),
+        online,
+        route,
+        ms,
+        text: status.explain(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -85,6 +132,7 @@ struct Inner {
     watching: Option<JoinHandle<()>>,
     hosted: Option<Hosted>,
     joining: Option<JoinHandle<()>>,
+    telling: Option<JoinHandle<()>>,
 }
 
 pub struct Session {
@@ -112,6 +160,7 @@ fn state_of(event: &NetEvent) -> Option<NodeState> {
         NetEvent::LocalMode => Some(NodeState::Local),
         NetEvent::Online { .. } => Some(NodeState::Online),
         NetEvent::RelayUnreachable => Some(NodeState::Offline),
+        NetEvent::ThisDeviceRevoked { .. } => Some(NodeState::Removed),
         _ => None,
     }
 }
@@ -162,6 +211,7 @@ impl Session {
                 watching: None,
                 hosted: None,
                 joining: None,
+                telling: None,
             }),
         })
     }
@@ -217,26 +267,27 @@ impl Session {
             return;
         }
         let (locations, discovery) = (self.locations.clone(), self.discovery.clone());
-        let config = blocking(move || {
+        let store = self.store.clone();
+        let config = spawn_blocking(move || {
             if !locations.key_file.exists() || !locations.proof_file().exists() {
                 return Ok(None);
             }
-            let identity = Identity::load_or_create(&locations.key_file)
-                .map_err(|error| sentence(&error.to_string()))?;
-            locations
-                .node_config(identity, discovery)
-                .map(Some)
-                .map_err(|error| sentence(&error.to_string()))
+            let identity = Identity::load_or_create(&locations.key_file)?;
+            let _ = locations.catch_up(&store, identity.id());
+            locations.node_config(identity, discovery).map(Some)
         })
         .await;
+        let failed = |error: &dyn fmt::Display| Some(sentence(&error.to_string()));
         match config {
-            Ok(Some(config)) => {
-                if let Err(error) = self.bind(config).await {
-                    self.set_state(NodeState::Failed, Some(sentence(&error.to_string())));
-                }
-            }
-            Ok(None) => self.set_state(NodeState::Stopped, None),
-            Err(message) => self.set_state(NodeState::Failed, Some(message)),
+            Ok(Ok(Some(config))) => match self.bind(config).await {
+                Ok(_) => {}
+                Err(Error::ThisDeviceIsRevoked) => self.set_state(NodeState::Removed, None),
+                Err(error) => self.set_state(NodeState::Failed, failed(&error)),
+            },
+            Ok(Ok(None)) => self.set_state(NodeState::Stopped, None),
+            Ok(Err(Error::ThisDeviceIsRevoked)) => self.set_state(NodeState::Removed, None),
+            Ok(Err(error)) => self.set_state(NodeState::Failed, failed(&error)),
+            Err(error) => self.set_state(NodeState::Failed, failed(&error)),
         }
     }
 
@@ -253,15 +304,20 @@ impl Session {
     }
 
     pub async fn stop(&self) {
-        let (node, watching, hosted, joining) = {
+        let (node, watching, hosted, joining, telling) = {
             let mut inner = self.inner();
             (
                 inner.node.take(),
                 inner.watching.take(),
                 inner.hosted.take(),
                 inner.joining.take(),
+                inner.telling.take(),
             )
         };
+        if let Some(telling) = telling {
+            telling.abort();
+            let _ = telling.await;
+        }
         if let Some(hosted) = hosted {
             hosted.task.abort();
             let _ = hosted.task.await;
@@ -299,14 +355,16 @@ impl Session {
         .await?;
 
         let events = node.events();
-        let (admitting, issuing) = (self.store.clone(), self.store.clone());
+        let (admitting, issuing, recording) =
+            (self.store.clone(), self.store.clone(), self.store.clone());
         let hosting = node
             .host_invite(
                 role,
                 move |device| admitting.admits(device),
                 move |device, role, name| {
-                    issuing.issue_device(device, role, name, now(), Some(&passphrase))
+                    issuing.sign_device(device, role, name, now(), Some(&passphrase))
                 },
+                move |proof| recording.record_device(proof).map(drop),
             )
             .map_err(|error| told(&error, PairSide::Root))?;
         let text = hosting.invite().to_text();
@@ -396,10 +454,9 @@ impl Session {
             .await
             .map_err(|error| sentence(&error.to_string()))?;
 
-        let (session, proof_file) = (Arc::downgrade(self), self.locations.proof_file());
+        let (session, root) = (Arc::downgrade(self), invite.root());
         let (done, finished) = oneshot::channel();
         let task = tokio::spawn(async move {
-            let own = node.id();
             let joined = node
                 .join(&invite, name, |code| {
                     if let Some(session) = session.upgrade() {
@@ -409,25 +466,113 @@ impl Session {
                     }
                 })
                 .await
+                .map(drop)
                 .map_err(|error| told(&error, PairSide::Device));
-            let stored = match joined {
-                Ok(proof) => {
-                    blocking(move || {
-                        proof
-                            .install(&proof_file, &own)
-                            .map_err(|error| sentence(&error.to_string()))
-                    })
-                    .await
-                }
-                Err(text) => Err(text),
-            };
-            let _ = done.send(stored);
+            let _ = done.send(joined);
         });
         self.inner().joining = Some(task);
         let outcome = finished.await.unwrap_or_else(|_| Err(STOPPED.to_string()));
         self.stop().await;
         outcome?;
         self.start().await;
+        if let Some(node) = self.node() {
+            let _ = timeout(TELL_LIMIT, node.dial(root)).await;
+        }
+        Ok(self.identity().await)
+    }
+
+    pub async fn devices_probe(&self) -> Result<Probed, String> {
+        let node = self.node().ok_or_else(|| NO_NODE.to_string())?;
+        let (store, own) = (self.store.clone(), node.id());
+        let nodes = blocking(move || {
+            let read = || {
+                let revoked = store.revocation_list()?;
+                let devices = store.devices()?;
+                Ok(devices
+                    .iter()
+                    .map(|device| device.node())
+                    .filter(|device| *device != own)
+                    .filter(|device| revoked.as_ref().is_none_or(|list| !list.contains(device)))
+                    .collect::<Vec<NodeId>>())
+            };
+            read().map_err(|error: Error| match error {
+                Error::NoRoot { .. } => NO_LIST.to_string(),
+                other => sentence(&other.to_string()),
+            })
+        })
+        .await?;
+        let found = node.probe(&nodes, PROBE_LIMIT).await;
+        Ok(Probed {
+            at: now(),
+            devices: found
+                .iter()
+                .map(|probe| reach(probe.node(), probe.status()))
+                .collect(),
+        })
+    }
+
+    pub async fn device_remove(
+        self: &Arc<Self>,
+        device: String,
+        typed: String,
+        passphrase: Zeroizing<String>,
+    ) -> Result<IdentityState, String> {
+        let mut passphrase = passphrase;
+        let passphrase = Passphrase::new(std::mem::take(&mut *passphrase));
+        let device: NodeId = device.parse().map_err(|_| NOT_LISTED.to_string())?;
+        let (store, locations) = (self.store.clone(), self.locations.clone());
+        let list = blocking(move || {
+            let own = Identity::load_or_create(&locations.key_file)
+                .map_err(|error| sentence(&error.to_string()))?
+                .id();
+            if device == own {
+                return Err(OWN_DEVICE.to_string());
+            }
+            let devices = store
+                .devices()
+                .map_err(|error| sentence(&error.to_string()))?;
+            let listed = devices
+                .iter()
+                .find(|listed| listed.node() == device)
+                .ok_or_else(|| NOT_LISTED.to_string())?;
+            if listed.name().as_str() != typed.trim() {
+                return Err(WRONG_NAME.to_string());
+            }
+            let list = store
+                .revoke(device, own, Some(&passphrase))
+                .map_err(|error| sentence(&error.to_string()))?;
+            let _ = locations.keep_list(&list, own);
+            Ok(list)
+        })
+        .await?;
+        if let Some(node) = self.node() {
+            let _ = node.update_revocation_list(list).await;
+            let telling = tokio::spawn(async move {
+                let _ = timeout(TELL_LIMIT, node.dial(device)).await;
+            });
+            if let Some(old) = self.inner().telling.replace(telling) {
+                old.abort();
+            }
+        }
+        Ok(self.identity().await)
+    }
+
+    pub async fn device_reset(self: &Arc<Self>) -> Result<IdentityState, String> {
+        let store = self.store.clone();
+        blocking(move || match store.status() {
+            Err(Error::NoRoot { .. }) => Ok(()),
+            _ => Err(HOLDS_ROOT_KEYS.to_string()),
+        })
+        .await?;
+        self.stop().await;
+        let locations = self.locations.clone();
+        blocking(move || {
+            locations
+                .reset_device()
+                .map(drop)
+                .map_err(|error| sentence(&error.to_string()))
+        })
+        .await?;
         Ok(self.identity().await)
     }
 
@@ -475,6 +620,9 @@ async fn watch(mut events: Events, session: Weak<Session>) {
         };
         if let Some(state) = state_of(&event) {
             session.set_state(state, None);
+        }
+        if matches!(event, NetEvent::DeviceRecorded { .. }) {
+            session.emit(AppEvent::Devices);
         }
     }
 }
