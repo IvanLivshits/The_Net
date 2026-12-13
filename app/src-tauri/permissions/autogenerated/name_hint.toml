@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-name-hint"
+description = "Enables the name_hint command without any pre-configured scope."
+commands.allow = ["name_hint"]
+
+[[permission]]
+identifier = "deny-name-hint"
+description = "Denies the name_hint command without any pre-configured scope."
+commands.deny = ["name_hint"]

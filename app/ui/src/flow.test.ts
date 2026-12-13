@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { CLOSED, type Event, type Flow, next } from "./flow";
+import {
+  CLOSED,
+  type Event,
+  type Flow,
+  NO_JOINING,
+  NO_PAIRING,
+  type Pairing,
+  type PairingEvent,
+  joinStep,
+  joiningNext,
+  next,
+  pairingNext,
+  plantStep,
+} from "./flow";
 
 function run(events: Event[], from: Flow = CLOSED): Flow {
   return events.reduce(next, from);
@@ -100,5 +113,135 @@ describe("the steps of planting", () => {
         [],
       );
     }
+  });
+});
+
+const INVITE = { text: "tni_abcd", qr: { size: 49, path: "" }, minutes: 10 };
+const REQUEST: PairingEvent = {
+  type: "stream",
+  event: { kind: "pair_request", device: "ab", name: "tablet", code: "042917" },
+};
+
+function pair(events: PairingEvent[], from: Pairing = NO_PAIRING): Pairing {
+  return events.reduce(pairingNext, from);
+}
+
+describe("the numbers of the planting steps", () => {
+  it("count the four steps that the person works through", () => {
+    const steps: Flow[] = [
+      { step: "passphrase" },
+      { step: "name", hint: "" },
+      { step: "phrase" },
+      { step: "repeat" },
+    ];
+
+    expect(steps.map(plantStep)).toEqual([1, 2, 3, 4]);
+    expect(plantStep({ step: "planting" })).toBeNull();
+    expect(plantStep({ step: "failed", message: "no" })).toBeNull();
+  });
+});
+
+describe("the steps of adding a device", () => {
+  const TO_SHOWN: PairingEvent[] = [{ type: "open" }, { type: "shown", invite: INVITE }];
+
+  it("go from the passphrase to the invite, the digits, the issuing and the end", () => {
+    expect(pair([{ type: "open" }])).toEqual({ step: "ask" });
+    expect(pair(TO_SHOWN)).toEqual({ step: "shown", invite: INVITE });
+    expect(pair([...TO_SHOWN, REQUEST])).toEqual({
+      step: "request",
+      name: "tablet",
+      code: "042917",
+      device: "ab",
+    });
+    expect(pair([...TO_SHOWN, REQUEST, { type: "answered" }])).toEqual({ step: "issuing" });
+    expect(
+      pair([
+        ...TO_SHOWN,
+        REQUEST,
+        { type: "answered" },
+        { type: "stream", event: { kind: "paired", name: "kitchen tablet" } },
+      ]),
+    ).toEqual({ step: "paired", name: "kitchen tablet" });
+  });
+
+  it("stay on the passphrase with a refusal, and on the digits with a refused name", () => {
+    expect(pair([{ type: "open" }, { type: "refused", text: "Wrong passphrase." }])).toEqual({
+      step: "ask",
+      refusal: "Wrong passphrase.",
+    });
+    expect(pair([...TO_SHOWN, REQUEST, { type: "refused", text: "Too long." }])).toMatchObject({
+      step: "request",
+      code: "042917",
+      refusal: "Too long.",
+    });
+  });
+
+  it("end with the text of the core from the invite, the digits and the issuing", () => {
+    const ended: PairingEvent = {
+      type: "stream",
+      event: { kind: "pair_ended", text: "No device used the invite in 10 minutes." },
+    };
+
+    for (const before of [TO_SHOWN, [...TO_SHOWN, REQUEST], [...TO_SHOWN, REQUEST, { type: "answered" } as const]]) {
+      expect(pair([...before, ended])).toEqual({
+        step: "ended",
+        text: "No device used the invite in 10 minutes.",
+      });
+    }
+  });
+
+  it("ignore the stream when no invite is open, and keep the last screen until it is closed", () => {
+    const paired = pair([...TO_SHOWN, { type: "stream", event: { kind: "paired", name: "a" } }]);
+
+    expect(pair([REQUEST])).toBe(NO_PAIRING);
+    expect(pair([{ type: "open" }, REQUEST])).toEqual({ step: "ask" });
+    expect(pairingNext(paired, REQUEST)).toBe(paired);
+    expect(pairingNext(paired, { type: "cancel" })).toBe(NO_PAIRING);
+  });
+
+  it("keep no passphrase in their state", () => {
+    const states = [pair([{ type: "open" }]), pair(TO_SHOWN), pair([...TO_SHOWN, REQUEST])];
+
+    for (const state of states) {
+      expect(JSON.stringify(state)).not.toContain("passphrase");
+    }
+  });
+});
+
+describe("the steps of joining", () => {
+  const named = joiningNext(joiningNext(NO_JOINING, { type: "open", hint: "tablet" }), {
+    type: "named",
+    name: "tablet",
+  });
+  const waiting = joiningNext(named, { type: "sent" });
+
+  it("go from the name to the invite and to the digits", () => {
+    expect(joiningNext(NO_JOINING, { type: "open", hint: "tablet" })).toEqual({
+      step: "name",
+      hint: "tablet",
+    });
+    expect(named).toEqual({ step: "invite", name: "tablet" });
+    expect(waiting).toEqual({ step: "waiting", name: "tablet" });
+    expect(
+      joiningNext(waiting, { type: "stream", event: { kind: "join_code", code: "042917" } }),
+    ).toEqual({ step: "waiting", name: "tablet", code: "042917" });
+    expect([NO_JOINING, named, waiting].map(joinStep)).toEqual([null, 2, 3]);
+  });
+
+  it("show a failure and go back to the invite with the same name", () => {
+    const failed = joiningNext(waiting, { type: "failed", text: "The device is revoked." });
+
+    expect(failed).toEqual({ step: "failed", name: "tablet", text: "The device is revoked." });
+    expect(joiningNext(failed, { type: "again" })).toEqual({ step: "invite", name: "tablet" });
+    expect(joinStep(failed)).toBeNull();
+  });
+
+  it("keep the invite out of their state and close on cancel", () => {
+    expect(Object.keys(waiting).sort()).toEqual(["name", "step"]);
+    expect(joiningNext(waiting, { type: "cancel" })).toBe(NO_JOINING);
+    expect(joiningNext(NO_JOINING, { type: "failed", text: "late" })).toBe(NO_JOINING);
+    expect(
+      joiningNext(named, { type: "stream", event: { kind: "join_code", code: "1" } }),
+    ).toBe(named);
   });
 });

@@ -644,6 +644,26 @@ pub enum Error {
     #[error("pairing failed: {0}")]
     PairFailed(PairFailure),
 
+    /// A file that the node keeps next to its key was refused.
+    #[error("{}: {source}", .path.display())]
+    NodeFile {
+        /// The file.
+        path: PathBuf,
+        /// Why it was refused.
+        source: Box<Error>,
+    },
+
+    /// A revocation list lies next to the key, and the node has no device proof to check
+    /// it with.
+    #[error(
+        "{} is a revocation list, and this device has no device proof to check it with",
+        .path.display()
+    )]
+    ListWithoutProof {
+        /// The file of the list.
+        path: PathBuf,
+    },
+
     /// The text is not an invite.
     #[error("the text is not an invite")]
     InvalidInvite,

@@ -1,16 +1,20 @@
 import { useState } from "react";
 
-import type { IdentityState, Protection } from "./bridge";
+import type { Device, IdentityState, NodeState, Protection } from "./bridge";
 import { shortKey } from "./person";
 import {
   TEXT,
   actionText,
   checkedText,
+  nodeText,
   restoresText,
+  roleText,
   severityText,
 } from "./wording";
 
 type Present = Extract<IdentityState, { state: "present" }>;
+
+export type NodeLine = { state: NodeState; message: string | null };
 
 export function Key({ value, open }: { value: string; open?: boolean }) {
   const [whole, setWhole] = useState(open === true);
@@ -22,6 +26,15 @@ export function Key({ value, open }: { value: string; open?: boolean }) {
     <button type="button" className="key short" title={TEXT.showFull} onClick={() => setWhole(true)}>
       {shortKey(value)}
     </button>
+  );
+}
+
+export function StateLine({ node }: { node: NodeLine }) {
+  return (
+    <p className={`node-state ${node.state}`} role="status">
+      <span className="node-mark" aria-hidden="true" />
+      {nodeText(node.state, node.message)}
+    </p>
   );
 }
 
@@ -65,30 +78,83 @@ function ProtectionFacts({ protection }: { protection: Protection }) {
   );
 }
 
-export function Identity({ identity }: { identity: Present }) {
+function Devices({ devices }: { devices: Device[] }) {
+  return (
+    <section className="devices" aria-label={TEXT.devices}>
+      <h2 className="list-title">{TEXT.devices}</h2>
+      <ul className="device-list">
+        {devices.map((device) => (
+          <li key={device.node} className="device-row">
+            <span className="device-name">{device.name === "" ? TEXT.noName : device.name}</span>
+            <span className="quiet">
+              {device.own ? `${roleText(device.role)}, ${TEXT.thisDevice}` : roleText(device.role)}
+            </span>
+            <Key value={device.node} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export function Identity({
+  identity,
+  node,
+  onAdd,
+  onFinish,
+}: {
+  identity: Present;
+  node?: NodeLine;
+  onAdd?: () => void;
+  onFinish?: () => void;
+}) {
+  const listed = identity.root && identity.proved && identity.devices.length > 0;
+
   return (
     <div className="identity">
-      <dl className="facts">
-        <div className="fact">
-          <dt>{TEXT.person}</dt>
-          <dd>
-            <Key value={identity.person} />
-          </dd>
-        </div>
-        <div className="fact">
-          <dt>{TEXT.device}</dt>
-          {identity.node === null ? (
-            <dd className="quiet">{TEXT.noNode}</dd>
-          ) : (
+      <div className="identity-main">
+        <dl className="facts">
+          <div className="fact">
+            <dt>{TEXT.person}</dt>
             <dd>
-              {identity.name === null || identity.name === "" ? null : (
-                <span className="device-name">{identity.name}</span>
-              )}
-              <Key value={identity.node} />
+              <Key value={identity.person} />
             </dd>
+          </div>
+          {listed ? null : (
+            <div className="fact">
+              <dt>{TEXT.device}</dt>
+              {identity.node === null || !identity.proved ? (
+                <dd className="quiet">
+                  {identity.root ? TEXT.finishNotice : TEXT.noNode}
+                </dd>
+              ) : (
+                <dd>
+                  {identity.name === null || identity.name === "" ? null : (
+                    <span className="device-name">{identity.name}</span>
+                  )}
+                  {identity.role === null ? null : (
+                    <span className="quiet">{roleText(identity.role)}</span>
+                  )}
+                  <Key value={identity.node} />
+                </dd>
+              )}
+            </div>
           )}
-        </div>
-      </dl>
+        </dl>
+        {listed ? <Devices devices={identity.devices} /> : null}
+        {node === undefined || !identity.proved ? null : <StateLine node={node} />}
+        {identity.root ? null : <p className="quiet not-root">{TEXT.notRoot}</p>}
+        {identity.root && !identity.proved ? (
+          <button type="button" className="button filled" onClick={onFinish}>
+            {TEXT.finishTitle}
+          </button>
+        ) : null}
+        {listed ? (
+          <button type="button" className="button outlined" onClick={onAdd}>
+            {TEXT.addDevice}
+          </button>
+        ) : null}
+      </div>
       {identity.protection === null ? null : <ProtectionFacts protection={identity.protection} />}
     </div>
   );

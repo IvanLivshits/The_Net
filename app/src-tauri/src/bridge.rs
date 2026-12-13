@@ -16,11 +16,23 @@ pub enum IdentityState {
         person: String,
         node: Option<String>,
         name: Option<String>,
+        role: Option<String>,
+        root: bool,
+        proved: bool,
+        devices: Vec<Device>,
         protection: Option<Protection>,
     },
     Unreadable {
         message: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Device {
+    pub node: String,
+    pub name: String,
+    pub role: String,
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,23 +53,58 @@ pub struct Warning {
 }
 
 pub fn read_identity(store: &RootStore, locations: &Locations, now: u64) -> IdentityState {
-    let status = match store.status() {
-        Ok(status) => status,
-        Err(Error::NoRoot { .. }) => return IdentityState::None,
-        Err(error) => return unreadable(&error),
-    };
     let node = match node_key(&locations.key_file) {
         Ok(node) => node,
         Err(error) => return unreadable(&error),
     };
+    let proof = match node.map(|node| own_proof(&locations.proof_file(), node)) {
+        Some(Err(error)) => return unreadable(&error),
+        Some(Ok(proof)) => proof,
+        None => None,
+    };
+    let status = match store.status() {
+        Ok(status) => status,
+        Err(Error::NoRoot { .. }) => return joined(node, proof),
+        Err(error) => return unreadable(&error),
+    };
+    let cert = proof.as_ref().map(DeviceProof::cert);
+    if let Some(found) = cert.map(|cert| cert.person_id())
+        && found != *status.person_id()
+    {
+        return unreadable(&Error::ProofOfAnotherPerson {
+            expected: *status.person_id(),
+            found,
+        });
+    }
     IdentityState::Present {
         person: status.person_id().to_string(),
         node: node.map(|node| node.to_string()),
-        name: node.and_then(|node| own_name(&locations.proof_file(), node)),
+        name: cert.map(|cert| cert.name().as_str().to_string()),
+        role: cert.map(|cert| cert.role().to_string()),
+        root: true,
+        proved: proof.is_some(),
+        devices: devices(store, node).unwrap_or_default(),
         protection: store
             .recovery_status(node, now)
             .ok()
             .map(|status| protection(&status, now)),
+    }
+}
+
+fn joined(node: Option<NodeId>, proof: Option<DeviceProof>) -> IdentityState {
+    let (Some(node), Some(proof)) = (node, proof) else {
+        return IdentityState::None;
+    };
+    let cert = proof.cert();
+    IdentityState::Present {
+        person: cert.person_id().to_string(),
+        node: Some(node.to_string()),
+        name: Some(cert.name().as_str().to_string()),
+        role: Some(cert.role().to_string()),
+        root: false,
+        proved: true,
+        devices: Vec::new(),
+        protection: None,
     }
 }
 
@@ -68,9 +115,42 @@ fn node_key(key_file: &Path) -> Result<Option<NodeId>, Error> {
     Identity::load_or_create(key_file).map(|identity| Some(identity.id()))
 }
 
-fn own_name(proof_file: &Path, node: NodeId) -> Option<String> {
-    let proof = DeviceProof::load(proof_file).ok()?;
-    (proof.cert().node() == node).then(|| proof.cert().name().as_str().to_string())
+fn own_proof(proof_file: &Path, node: NodeId) -> Result<Option<DeviceProof>, Error> {
+    let proof = match DeviceProof::load(proof_file) {
+        Ok(proof) => proof,
+        Err(Error::ProofMissing { .. }) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let found = proof.cert().node();
+    if found != node {
+        return Err(Error::ProofForAnotherDevice {
+            expected: node,
+            found,
+        });
+    }
+    proof.verify()?;
+    Ok(Some(proof))
+}
+
+fn devices(store: &RootStore, own: Option<NodeId>) -> Result<Vec<Device>, Error> {
+    let revoked = store.revocation_list()?;
+    let mut devices: Vec<Device> = store
+        .devices()?
+        .iter()
+        .filter(|device| {
+            revoked
+                .as_ref()
+                .is_none_or(|list| !list.contains(&device.node()))
+        })
+        .map(|device| Device {
+            node: device.node().to_string(),
+            name: device.name().as_str().to_string(),
+            role: device.role().to_string(),
+            own: Some(device.node()) == own,
+        })
+        .collect();
+    devices.sort_by_key(|device| !device.own);
+    Ok(devices)
 }
 
 fn unreadable(error: &Error) -> IdentityState {

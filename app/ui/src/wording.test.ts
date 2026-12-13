@@ -5,9 +5,14 @@ import {
   actionText,
   checkedText,
   differsText,
+  inviteLimits,
+  nodeText,
+  pairedText,
   refusalText,
   restoresText,
   severityText,
+  spacedCode,
+  stepText,
 } from "./wording";
 
 const PROTECTION: Protection = {
@@ -74,5 +79,29 @@ describe("the texts of the app", () => {
     }
     expect(actionText({ severity: "info", kind: "devices_alone_restore", text: "" })).toBeNull();
     expect(actionText({ severity: "info", kind: "other", text: "" })).toBeNull();
+  });
+
+  it("say that an invite works one time and for how long", () => {
+    expect(inviteLimits(10)).toContain("one time, for 10 minutes");
+  });
+
+  it("split the 6 digits in two groups and number a step", () => {
+    expect(spacedCode("042917")).toBe("042 917");
+    expect(stepText(2, 4)).toBe("2 of 4");
+  });
+
+  it("name the new device, also when it has no name", () => {
+    expect(pairedText("kitchen tablet")).toBe("kitchen tablet is now your device.");
+    expect(pairedText("")).toBe("The new device is now your device.");
+  });
+
+  it("have one short text for each state of the node", () => {
+    const states = ["stopped", "starting", "online", "local", "offline", "failed"] as const;
+    const texts = states.map((state) => nodeText(state, null));
+
+    expect(new Set(texts).size).toBe(states.length);
+    expect(nodeText("failed", "This device is revoked.")).toBe(
+      "The node did not start. This device is revoked.",
+    );
   });
 });

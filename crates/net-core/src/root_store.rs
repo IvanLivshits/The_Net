@@ -532,6 +532,17 @@ impl RootStore {
         self.read_list(&self.load_log()?)
     }
 
+    /// Checks that the person did not revoke the device `node`.
+    ///
+    /// A revoked device gives [`Error::DeviceIsRevoked`]. This is the check that
+    /// [`Node::host_invite`](crate::Node::host_invite) needs before a device joins.
+    pub fn admits(&self, node: NodeId) -> Result<()> {
+        match self.revocation_list()? {
+            Some(list) if list.contains(&node) => Err(Error::DeviceIsRevoked { node }),
+            _ => Ok(()),
+        }
+    }
+
     /// Revokes the device `node` and returns the new list.
     ///
     /// The new list holds the devices of the stored list and `node`, and its version is one
@@ -2527,6 +2538,149 @@ mod tests {
         let mut after = contents(&store);
         after.retain(|(name, _)| name != "devices.list");
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_store_admits_each_device_that_is_not_revoked() {
+        let dir = TempDir::new("admits");
+        let store = store(&dir);
+        known(&store);
+
+        store.admits(device(4)).unwrap();
+        store.revoke(device(4), own(), Some(&pass())).unwrap();
+
+        let error = store.admits(device(4)).unwrap_err();
+        assert!(
+            matches!(error, Error::DeviceIsRevoked { node } if node == device(4)),
+            "{error}"
+        );
+        store.admits(device(5)).unwrap();
+    }
+
+    fn machine(dir: &TempDir) -> (crate::Locations, crate::NodeId) {
+        let locations = crate::Locations {
+            key_file: dir.file("node.key"),
+            root_dir: dir.file("root"),
+        };
+        let node = crate::Identity::load_or_create(&locations.key_file)
+            .unwrap()
+            .id();
+        (locations, node)
+    }
+
+    fn config_of(locations: &crate::Locations) -> crate::error::Result<crate::NodeConfig> {
+        locations.node_config(
+            crate::Identity::load_or_create(&locations.key_file).unwrap(),
+            crate::Discovery::Local(crate::LocalDirectory::new()),
+        )
+    }
+
+    #[test]
+    fn the_node_config_of_a_machine_with_a_key_alone_has_no_proof_and_names_its_files() {
+        let dir = TempDir::new("config-bare");
+        let (locations, _) = machine(&dir);
+
+        let config = config_of(&locations).unwrap();
+
+        assert!(config.proof.is_none() && config.revocation.is_none() && config.bundle.is_none());
+        assert_eq!(config.port, None);
+        assert_eq!(config.proof_file, Some(dir.file("node.proof")));
+        assert_eq!(config.revocation_file, Some(dir.file("node.revoked")));
+        assert_eq!(config.bundle_file, Some(dir.file("node.bundle")));
+        assert_eq!(config.share_file, Some(dir.file("node.share")));
+        assert_eq!(
+            config.pending_shares,
+            Some(dir.file("root").join("pending-shares"))
+        );
+    }
+
+    #[test]
+    fn the_node_config_takes_the_proof_and_the_checked_list_of_the_machine() {
+        let dir = TempDir::new("config-proof");
+        let (locations, node) = machine(&dir);
+        let store = RootStore::cheap(&locations.root_dir);
+        store.init(&pass()).unwrap();
+        let proof = store
+            .own_device(
+                node,
+                &locations.proof_file(),
+                "desk".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+            .unwrap();
+        let list = store.revoke(device(4), node, Some(&pass())).unwrap();
+        list.store(&locations.revocation_file()).unwrap();
+
+        let config = config_of(&locations).unwrap();
+
+        assert_eq!(config.proof, proof);
+        assert_eq!(config.revocation, Some(list));
+    }
+
+    #[test]
+    fn the_node_config_refuses_a_machine_that_its_list_revokes() {
+        let dir = TempDir::new("config-revoked");
+        let (locations, node) = machine(&dir);
+        let store = RootStore::cheap(&locations.root_dir);
+        store.init(&pass()).unwrap();
+        store
+            .own_device(
+                node,
+                &locations.proof_file(),
+                "desk".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+            .unwrap();
+        let list = store.revoke(node, device(9), Some(&pass())).unwrap();
+        list.store(&locations.revocation_file()).unwrap();
+
+        let error = config_of(&locations).unwrap_err();
+
+        assert!(matches!(error, Error::ThisDeviceIsRevoked), "{error}");
+    }
+
+    #[test]
+    fn the_node_config_refuses_a_list_without_a_proof_and_a_proof_of_another_node() {
+        let dir = TempDir::new("config-refused");
+        let (locations, _) = machine(&dir);
+        let store = RootStore::cheap(&locations.root_dir);
+        store.init(&pass()).unwrap();
+        let list = store.revoke(device(4), device(9), Some(&pass())).unwrap();
+        list.store(&locations.revocation_file()).unwrap();
+
+        let alone = config_of(&locations).unwrap_err();
+        assert!(
+            matches!(&alone, Error::ListWithoutProof { path } if *path == dir.file("node.revoked")),
+            "{alone}"
+        );
+
+        store
+            .issue_device(
+                device(5),
+                DeviceRole::Full,
+                "other".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+            .unwrap()
+            .save(&locations.proof_file())
+            .unwrap();
+        let foreign = config_of(&locations).unwrap_err();
+        let Error::NodeFile { path, source } = &foreign else {
+            panic!("{foreign}");
+        };
+        assert_eq!(*path, dir.file("node.proof"));
+        assert!(
+            matches!(**source, Error::ProofForAnotherDevice { found, .. } if found == device(5)),
+            "{source}"
+        );
+        assert!(
+            foreign
+                .to_string()
+                .starts_with(&format!("{}: ", path.display()))
+        );
     }
 
     #[test]

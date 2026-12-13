@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export type Severity = "critical" | "warning" | "info";
 
@@ -13,6 +13,23 @@ export type Protection = {
   warnings: Warning[];
 };
 
+export type Device = { node: string; name: string; role: string; own: boolean };
+
+export type NodeState = "stopped" | "starting" | "online" | "local" | "offline" | "failed";
+
+export type AppEvent =
+  | { kind: "node"; state: NodeState; message: string | null }
+  | { kind: "pair_request"; device: string; name: string; code: string }
+  | { kind: "paired"; name: string }
+  | { kind: "pair_ended"; text: string }
+  | { kind: "join_code"; code: string };
+
+export type Qr = { size: number; path: string };
+
+export type InviteShown = { text: string; qr: Qr; minutes: number };
+
+export type Told<T> = { ok: true; value: T } | { ok: false; text: string };
+
 export type IdentityState =
   | { state: "none" }
   | {
@@ -20,6 +37,10 @@ export type IdentityState =
       person: string;
       node: string | null;
       name: string | null;
+      role: string | null;
+      root: boolean;
+      proved: boolean;
+      devices: Device[];
       protection: Protection | null;
     }
   | { state: "unreadable"; message: string };
@@ -60,9 +81,33 @@ export async function loadIdentity(): Promise<IdentityState> {
 
 export const plantStart = (passphrase: string, repeat: string) =>
   ask<null>("plant_start", { passphrase, repeat });
-export const plantNameHint = () => ask<string>("plant_name_hint");
+export const nameHint = () => ask<string>("name_hint");
 export const plantName = (name: string) => ask<null>("plant_name", { name });
 export const plantPhrase = () => ask<string[]>("plant_phrase");
 export const plantCheck = (typed: string) => ask<Check>("plant_check", { typed });
 export const plantFinish = () => ask<IdentityState>("plant_finish");
 export const plantCancel = () => ask<null>("plant_cancel");
+
+async function tell<T>(command: string, args?: Record<string, unknown>): Promise<Told<T>> {
+  try {
+    return { ok: true, value: await invoke<T>(command, args) };
+  } catch (error) {
+    return { ok: false, text: String(error) };
+  }
+}
+
+export function listen(onEvent: (event: AppEvent) => void): void {
+  const channel = new Channel<AppEvent>();
+  channel.onmessage = onEvent;
+  void invoke("events", { channel });
+}
+
+export const deviceFinish = (passphrase: string, name: string) =>
+  tell<IdentityState>("device_finish", { passphrase, name });
+export const inviteStart = (passphrase: string, role: string) =>
+  tell<InviteShown>("invite_start", { passphrase, role });
+export const inviteAnswer = (approve: boolean, name: string) =>
+  tell<null>("invite_answer", { approve, name });
+export const inviteCancel = () => tell<null>("invite_cancel");
+export const join = (name: string, invite: string) => tell<IdentityState>("join", { name, invite });
+export const joinCancel = () => tell<null>("join_cancel");

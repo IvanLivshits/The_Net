@@ -63,7 +63,9 @@ pub use issued::IssuedDevice;
 pub use locations::Locations;
 pub use node::Node;
 pub use open_dir::OpenDirectory;
-pub use pair::{Hosting, PairCode, PairFailure, PairRequest, RecoveryHosting, RecoveryRequest};
+pub use pair::{
+    Hosting, PairCode, PairFailure, PairRequest, PairSide, RecoveryHosting, RecoveryRequest,
+};
 pub use passphrase::Passphrase;
 pub use peer::Peer;
 pub use person::{InceptionRecord, PersonId};

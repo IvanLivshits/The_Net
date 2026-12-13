@@ -44,15 +44,20 @@ To try the app on another identity, set `NET_KEY_FILE` and `NET_ROOT_DIR`, as fo
 
 - With no identity on the machine, "Plant a new identity" makes one. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase and the planting. Nothing is written before the last step. Cancel writes nothing.
 - The new identity is in phrase mode, and this machine is its first device. The `net` command works on it at once.
-- With an identity, the window shows the person, this device, the protection status and its warnings.
-- "Grow from seed" has no action yet. Restoring an identity comes with pairing.
+- With an identity, the window shows the person, the devices, the state of the node, the protection status and its warnings.
+- "Add a device" on the machine with the root keys makes an invite: text, a copy button and a QR code. The invite works one time, for 10 minutes.
+- "Join my devices" on a new machine takes the invite. Both machines show the same 6 digits, and the person approves on the machine with the root keys.
+- A device without the root keys shows the person, itself and the state of the node.
+- "Grow from seed" has no action yet. It stays for recovery.
+
+The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the default relays, so a pairing between two machines needs the internet. The tests do not: they use a directory in memory.
 
 The recovery phrase shows one time, and the app cannot copy it. Write it down.
 
 ## Where the code is
 
-- `src-tauri/src/bridge.rs` reads the identity and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
-- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Identity.tsx` is the screen of an identity.
+- `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the invite and the join. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
+- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Identity.tsx` is the screen of an identity.
 - `ui/src/wording.ts` has every text of the app. A warning shows the sentence of the core, and this file adds the action.
 
 ## Checks

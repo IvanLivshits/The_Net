@@ -295,10 +295,7 @@ pub fn issuer(
 pub fn not_revoked(
     store: RootStore,
 ) -> impl Fn(NodeId) -> Result<(), Error> + Send + Sync + 'static {
-    move |device| match store.revocation_list()? {
-        Some(list) if list.contains(&device) => Err(Error::DeviceIsRevoked { node: device }),
-        _ => Ok(()),
-    }
+    move |device| store.admits(device)
 }
 
 pub fn deadline(from: Instant) -> Instant {

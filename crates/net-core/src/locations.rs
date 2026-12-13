@@ -1,10 +1,27 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    bundle::RotationBundle,
+    config::{Discovery, NodeConfig},
+    device_proof::DeviceProof,
+    error::{Error, Result},
+    id::NodeId,
+    identity::Identity,
+    revocation::RevocationList,
+};
 
 const KEY_FILE: &str = "NET_KEY_FILE";
 const ROOT_DIR: &str = "NET_ROOT_DIR";
 const DIR: &str = ".thenet";
 const PROOF: &str = "proof";
-const BESIDE: [&str; 4] = [PROOF, "revoked", "bundle", "share"];
+const REVOKED: &str = "revoked";
+const BUNDLE: &str = "bundle";
+const SHARE: &str = "share";
+const PENDING_SHARES: &str = "pending-shares";
+const BESIDE: [&str; 4] = [PROOF, REVOKED, BUNDLE, SHARE];
 
 /// Where The Net keeps the files of this machine when nobody names another place.
 ///
@@ -54,6 +71,63 @@ impl Locations {
         }
     }
 
+    /// The file of the revocation list of this node: the name of [`Locations::proof_file`]
+    /// with the extension `revoked`.
+    pub fn revocation_file(&self) -> PathBuf {
+        self.proof_file().with_extension(REVOKED)
+    }
+
+    /// The file of the rotation bundle of this node: the name of [`Locations::proof_file`]
+    /// with the extension `bundle`.
+    pub fn bundle_file(&self) -> PathBuf {
+        self.proof_file().with_extension(BUNDLE)
+    }
+
+    /// The file of the quorum share of this node: the name of [`Locations::proof_file`]
+    /// with the extension `share`.
+    pub fn share_file(&self) -> PathBuf {
+        self.proof_file().with_extension(SHARE)
+    }
+
+    /// The directory of the root machine with the shares that wait for their devices.
+    pub fn pending_shares(&self) -> PathBuf {
+        self.root_dir.join(PENDING_SHARES)
+    }
+
+    /// The configuration of the node of this machine, with the files that lie next to its key.
+    ///
+    /// It reads the device proof, the rotation bundle and the revocation list. A proof for
+    /// another node, or a file that is damaged or does not verify, is an
+    /// [`Error::NodeFile`] that names the file. A revocation list without a proof is an
+    /// [`Error::ListWithoutProof`]. If the list names this node, the result is
+    /// [`Error::ThisDeviceIsRevoked`]. The port is not set. The call reads files: do not
+    /// make it on an async thread.
+    pub fn node_config(&self, identity: Identity, discovery: Discovery) -> Result<NodeConfig> {
+        let own = identity.id();
+        let proof_file = absolute(&self.proof_file())?;
+        let bundle_file = absolute(&self.bundle_file())?;
+        let revocation_file = absolute(&self.revocation_file())?;
+        let proof = own_proof(&proof_file, own)?;
+        let bundle = RotationBundle::load(&bundle_file)?;
+        let revocation = own_list(&revocation_file, proof.as_ref())?;
+        if revocation.as_ref().is_some_and(|list| list.contains(&own)) {
+            return Err(Error::ThisDeviceIsRevoked);
+        }
+        Ok(NodeConfig {
+            identity,
+            discovery,
+            port: None,
+            proof,
+            revocation,
+            revocation_file: Some(revocation_file),
+            proof_file: Some(proof_file),
+            bundle,
+            bundle_file: Some(bundle_file),
+            share_file: Some(absolute(&self.share_file())?),
+            pending_shares: Some(absolute(&self.pending_shares())?),
+        })
+    }
+
     fn from(
         home: Option<OsString>,
         profile: Option<OsString>,
@@ -74,6 +148,55 @@ impl Locations {
                 .unwrap_or_else(|| dir.join("root")),
         }
     }
+}
+
+fn absolute(path: &Path) -> Result<PathBuf> {
+    std::path::absolute(path).map_err(|source| Error::ReadFile {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn refused(path: &Path, source: Error) -> Error {
+    Error::NodeFile {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    }
+}
+
+fn own_proof(path: &Path, own: NodeId) -> Result<Option<DeviceProof>> {
+    let proof = match DeviceProof::load(path) {
+        Ok(proof) => proof,
+        Err(Error::ProofMissing { .. }) => return Ok(None),
+        Err(error) => return Err(refused(path, error)),
+    };
+    let found = proof.cert().node();
+    if found != own {
+        return Err(refused(
+            path,
+            Error::ProofForAnotherDevice {
+                expected: own,
+                found,
+            },
+        ));
+    }
+    Ok(Some(proof))
+}
+
+fn own_list(path: &Path, proof: Option<&DeviceProof>) -> Result<Option<RevocationList>> {
+    let list = match RevocationList::load(path) {
+        Ok(list) => list,
+        Err(Error::RevocationListMissing { .. }) => return Ok(None),
+        Err(error) => return Err(refused(path, error)),
+    };
+    let Some(proof) = proof else {
+        return Err(Error::ListWithoutProof {
+            path: path.to_path_buf(),
+        });
+    };
+    list.verify(proof.log())
+        .map_err(|error| refused(path, error))?;
+    Ok(Some(list))
 }
 
 #[cfg(test)]

@@ -13,17 +13,17 @@ use net_core::{
 use zeroize::Zeroizing;
 
 use crate::{
-    bridge::{IdentityState, read_identity, warning},
+    bridge::{Device, IdentityState, read_identity, warning},
     plant::{Check, Planting, Refusal, finish, name_hint},
 };
 
 const NOW: u64 = 1_780_000_000;
-const PASSPHRASE: &str = "a long passphrase";
+pub(super) const PASSPHRASE: &str = "a long passphrase";
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(pub(super) PathBuf);
 
 impl TempDir {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -34,14 +34,14 @@ impl TempDir {
         Self(dir)
     }
 
-    fn locations(&self) -> Locations {
+    pub(super) fn locations(&self) -> Locations {
         Locations {
             key_file: self.0.join("node.key"),
             root_dir: self.0.join("root"),
         }
     }
 
-    fn small(&self) -> RootStore {
+    pub(super) fn small(&self) -> RootStore {
         RootStore::with_small_recovery(&self.0.join("root"))
     }
 }
@@ -52,11 +52,11 @@ impl Drop for TempDir {
     }
 }
 
-fn secret(text: &str) -> Zeroizing<String> {
+pub(super) fn secret(text: &str) -> Zeroizing<String> {
     Zeroizing::new(text.to_string())
 }
 
-fn names(dir: &Path) -> Vec<String> {
+pub(super) fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -132,7 +132,11 @@ fn an_identity_without_a_node_key_has_no_node_and_gets_no_key() {
         person: shown,
         node,
         name,
+        root,
+        proved,
+        devices,
         protection,
+        ..
     } = read_identity(&store, &dir.locations(), NOW)
     else {
         panic!("the identity was not read");
@@ -140,6 +144,7 @@ fn an_identity_without_a_node_key_has_no_node_and_gets_no_key() {
 
     assert_eq!(shown, person.to_string());
     assert_eq!((node, name), (None, None));
+    assert!(root && !proved && devices.is_empty());
     assert_eq!(protection.unwrap().mode, "stored");
     assert_eq!(names(&dir.0), ["root"]);
 }
@@ -385,6 +390,10 @@ fn planting_makes_an_identity_in_phrase_mode_and_this_machine_its_device() {
         person,
         node: shown,
         name,
+        role,
+        root,
+        proved,
+        devices,
         protection,
     } = state
     else {
@@ -394,6 +403,17 @@ fn planting_makes_an_identity_in_phrase_mode_and_this_machine_its_device() {
     assert_eq!(person.parse::<PersonId>().unwrap(), *status.person_id());
     assert_eq!(shown, Some(node.to_string()));
     assert_eq!(name.as_deref(), Some("desk"));
+    assert_eq!(role.as_deref(), Some("full"));
+    assert!(root && proved);
+    assert_eq!(
+        devices,
+        [Device {
+            node: node.to_string(),
+            name: "desk".into(),
+            role: "full".into(),
+            own: true,
+        }]
+    );
     assert_eq!(recovery.phrase_checked_at(), Some(NOW));
     assert_eq!(
         (protection.mode, protection.restores, protection.threshold),
@@ -559,9 +579,22 @@ fn the_results_cross_the_bridge_as_tagged_objects() {
             person: "tnp_a".into(),
             node: None,
             name: None,
+            role: None,
+            root: true,
+            proved: false,
+            devices: vec![Device {
+                node: "ab".into(),
+                name: "desk".into(),
+                role: "full".into(),
+                own: true,
+            }],
             protection: None,
         }),
-        r#"{"state":"present","person":"tnp_a","node":null,"name":null,"protection":null}"#
+        concat!(
+            r#"{"state":"present","person":"tnp_a","node":null,"name":null,"role":null,"#,
+            r#""root":true,"proved":false,"#,
+            r#""devices":[{"node":"ab","name":"desk","role":"full","own":true}],"protection":null}"#
+        )
     );
     assert_eq!(
         json(&IdentityState::Unreadable {
@@ -626,7 +659,7 @@ fn the_window_may_call_each_command_of_the_bridge_and_nothing_else() {
         ']',
     );
 
-    assert_eq!(commands.len(), 8);
+    assert_eq!(commands.len(), 15);
     assert_eq!(handled, commands);
     assert_eq!(built, commands);
     assert_eq!(
@@ -659,3 +692,5 @@ fn an_identity_made_with_the_real_cost_opens_with_a_store_of_a_release() {
         }
     ));
 }
+
+mod pairing;

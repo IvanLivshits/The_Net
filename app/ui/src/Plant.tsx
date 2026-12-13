@@ -6,11 +6,11 @@ import {
   plantCheck,
   plantFinish,
   plantName,
-  plantNameHint,
+  nameHint,
   plantPhrase,
   plantStart,
 } from "./bridge";
-import type { Event, Flow } from "./flow";
+import { type Event, type Flow, PLANT_STEPS, plantStep } from "./flow";
 import { StepScreen } from "./Screen";
 import {
   FailedStep,
@@ -20,10 +20,21 @@ import {
   PlantingStep,
   RepeatStep,
 } from "./Steps";
+import { stepText } from "./wording";
 
 type Send = (event: Event) => void;
 
-function ShownPhrase({ notice, send, onCancel }: { notice?: string; send: Send; onCancel: () => void }) {
+function ShownPhrase({
+  count,
+  notice,
+  send,
+  onCancel,
+}: {
+  count?: string;
+  notice?: string;
+  send: Send;
+  onCancel: () => void;
+}) {
   const [words, setWords] = useState<string[] | null>(null);
 
   useEffect(() => {
@@ -46,6 +57,7 @@ function ShownPhrase({ notice, send, onCancel }: { notice?: string; send: Send; 
 
   return (
     <PhraseStep
+      count={count}
       words={words}
       notice={notice}
       onDone={() => send({ type: "wrote_down" })}
@@ -85,6 +97,8 @@ export function Plant({
   onPlanted: (identity: IdentityState) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const at = plantStep(flow);
+  const count = at === null ? undefined : stepText(at, PLANT_STEPS.length);
   const cancel = () => {
     void plantCancel();
     send({ type: "cancel" });
@@ -106,6 +120,7 @@ export function Plant({
         <StepScreen>
           <PassphraseStep
             key={flow.refusal}
+            count={count}
             refusal={flow.refusal}
             busy={busy}
             onCancel={cancel}
@@ -116,7 +131,7 @@ export function Plant({
                   send({ type: "refused", refusal: started.refusal });
                   return;
                 }
-                const hint = await plantNameHint();
+                const hint = await nameHint();
                 send({ type: "passphrase_accepted", hint: hint.ok ? hint.value : "" });
               })
             }
@@ -127,6 +142,7 @@ export function Plant({
       return (
         <StepScreen>
           <NameStep
+            count={count}
             hint={flow.hint}
             refusal={flow.refusal}
             busy={busy}
@@ -143,13 +159,14 @@ export function Plant({
     case "phrase":
       return (
         <StepScreen>
-          <ShownPhrase notice={flow.notice} send={send} onCancel={cancel} />
+          <ShownPhrase count={count} notice={flow.notice} send={send} onCancel={cancel} />
         </StepScreen>
       );
     case "repeat":
       return (
         <StepScreen>
           <RepeatStep
+            count={count}
             busy={busy}
             onCancel={cancel}
             onBack={() => send({ type: "show_again" })}
