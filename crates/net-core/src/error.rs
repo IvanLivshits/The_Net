@@ -616,6 +616,14 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The proof of a device does not hold the key log of the store: another person issued
+    /// it, or an older or a newer root key did.
+    #[error("the certificate of {node} was not issued with the current root key of this store")]
+    NotOfCurrentRoot {
+        /// The device of the proof.
+        node: NodeId,
+    },
+
     /// The registry already holds as many devices as it can.
     #[error("the registry of devices is full")]
     DevicesFull,

@@ -395,6 +395,7 @@ fn planting_makes_an_identity_in_phrase_mode_and_this_machine_its_device() {
         proved,
         devices,
         protection,
+        after_removal,
     } = state
     else {
         panic!("planting gave no identity");
@@ -405,6 +406,7 @@ fn planting_makes_an_identity_in_phrase_mode_and_this_machine_its_device() {
     assert_eq!(name.as_deref(), Some("desk"));
     assert_eq!(role.as_deref(), Some("full"));
     assert!(root && proved);
+    assert_eq!(after_removal, None);
     assert_eq!(
         devices,
         [Device {
@@ -589,11 +591,13 @@ fn the_results_cross_the_bridge_as_tagged_objects() {
                 own: true,
             }],
             protection: None,
+            after_removal: None,
         }),
         concat!(
             r#"{"state":"present","person":"tnp_a","node":null,"name":null,"role":null,"#,
             r#""root":true,"proved":false,"#,
-            r#""devices":[{"node":"ab","name":"desk","role":"full","own":true}],"protection":null}"#
+            r#""devices":[{"node":"ab","name":"desk","role":"full","own":true}],"protection":null,"#,
+            r#""after_removal":null}"#
         )
     );
     assert_eq!(
@@ -659,7 +663,7 @@ fn the_window_may_call_each_command_of_the_bridge_and_nothing_else() {
         ']',
     );
 
-    assert_eq!(commands.len(), 15);
+    assert_eq!(commands.len(), 18);
     assert_eq!(handled, commands);
     assert_eq!(built, commands);
     assert_eq!(
@@ -693,4 +697,5 @@ fn an_identity_made_with_the_real_cost_opens_with_a_store_of_a_release() {
     ));
 }
 
+mod devices;
 mod pairing;

@@ -61,7 +61,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 - The flow has one step for each screen, in the frame of the first window. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase, the planting and the identity.
 - The bridge holds a draft in memory: the passphrase, the name and the phrase. The bridge writes nothing before the last step. Cancel drops the draft. A crash before the last step leaves no file.
-- The commands are `plant_start`, `plant_name_hint`, `plant_name`, `plant_phrase`, `plant_check`, `plant_finish` and `plant_cancel`. `plant_finish` refuses a draft whose phrase the person did not repeat.
+- The commands are `plant_start`, `name_hint`, `plant_name`, `plant_phrase`, `plant_check`, `plant_finish` and `plant_cancel`. `plant_finish` refuses a draft whose phrase the person did not repeat.
 - The core checks the passphrase (`Passphrase::check_new`) and the name (`DeviceName`). The core finds the first wrong word of the repeat (`RecoveryPhrase::first_difference`). The screen shows the position and never a word.
 - The field of the name starts with `HOSTNAME` or `COMPUTERNAME`, if one is set. The bridge reads the variable and starts no process. The person can change the name or leave it empty.
 - The last step calls `RootStore::init_with_phrase`, makes the node key and calls `RootStore::own_device`. So this machine is a device of the person at once, with its certificate and its proof. The command line calls the same function of the core.
@@ -82,6 +82,21 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 - A device without the root keys shows the person, its own name, role and key, and the state of the node. One sentence says that the root keys are on another device. It has no "Add a device" and no protection status. It has one dot, because it does not know the other devices.
 - An identity without a proof of this machine can come from a crash between the two writes of the planting. The identity screen says so and offers "Finish this device", which asks for the passphrase and the name and calls `RootStore::own_device`.
 - The planting flow shows the number of its step, and all steps of a flow have one left edge.
+- The core stores the proof on the new device and tells the root machine ([ADR 0005](0005-pairing.md)). Only then does the root machine write the device into its list. After a join the app dials the root machine one time, for at most 5 seconds. That hello writes the device into the list if the confirmation was lost, and it gives the new device the revocation list.
+
+### The devices of the person
+
+- On the root machine, the list shows for each other device what the last check found: online or not, direct or through a relay, and the time of the answer. The sentence is `ProbeStatus::explain` of the core.
+- The check is `Node::probe` with the limits of the core: 8 devices at one time, 5 seconds for one device and 15 seconds in all. It runs when the identity screen opens with a running node, when the list changes, and when the person chooses "Check again". It never runs in a loop. The list shows the time of the last check.
+- On the roots, this device is the dot in the accent colour. A filled dot is a device that answered the last check. An empty dot is a device that did not answer or was not checked yet.
+- "Remove…" on another device opens one screen. It names the device and says what happens: the device loses access on each device that has the new list, this cannot be undone, and a new pairing brings the device back. The person types the name of the device and the passphrase of the store. The bridge compares the name with the name in the registry and then calls `RootStore::revoke`.
+- After a removal the bridge gives the new list to its node, and the node stores it next to its key. The root machine then dials the removed device one time, for at most 5 seconds. The hello gives that device the signed list ([ADR 0006](0006-revocation-list.md)). The root machine does not contact a removed device again: such a device is often lost or stolen. A device that still runs learns of the removal the next time it dials an own device that has the list.
+- The dot of a removed device fades out, and then the dots of the later devices move up one tip.
+- In quorum mode the removal screen shows the sentence of `RootStore::after_revocation`: a rotation of the root key is necessary. The app has no rotation yet, so the screen has no action for it. The protection status then shows the warning of the core.
+- A device without the root keys has no registry and keeps its screen. When its node learns that the device is revoked, the core gives `NetEvent::ThisDeviceRevoked`. When the stored list already names the device at the start, the core gives `Error::ThisDeviceIsRevoked`. In both cases the screen says "This device was removed from your identity" and offers only "Reset this device".
+- "Reset this device" is also on a healthy device without the root keys. One screen names what is deleted: the key, the certificate, and the lists and shares of the identity. Then the bridge calls `Locations::reset_device`, and the app shows the first run with a new key.
+- The app offers no reset on the root machine, and the bridge refuses one there. A reset there would leave root keys without a device. `net device reset` still works on a root machine and keeps the root keys.
+- When the node starts, the bridge calls `Locations::catch_up`, as the command line does. So the root machine takes its new proof, the rotation bundle and the revocation list after a rotation or a revocation that the `net` command made.
 
 ### Texts
 
@@ -104,7 +119,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 ### Dependencies
 
-The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-cli` gets nothing. `net-core` gets no dependency. It gets the functions that the app and the command line share: `Locations` with `node_config`, `Passphrase::check_new`, `RecoveryPhrase::first_difference`, `RootStore::own_device`, `RootStore::admits`, the sentences of the warnings and `PairFailure::explain`.
+The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-cli` gets nothing. `net-core` gets no dependency. It gets the functions that the app and the command line share: `Locations` with `node_config`, `catch_up` and `reset_device`, `Passphrase::check_new`, `RecoveryPhrase::first_difference`, `RootStore::own_device`, `RootStore::admits`, `RootStore::after_revocation`, the sentences of the warnings, `PairFailure::explain` and `ProbeStatus::explain`.
 
 | Dependency | Version | Licence | Why |
 |---|---|---|---|
@@ -134,8 +149,10 @@ The app uses no plugin of Tauri: no shell, no updater, no opener.
 
 - Other devices reach this one only while the window is open. Share requests, the catch-up after a rotation and the delivery of shares wait for the next start of the app. A person who needs a device that always answers runs `net listen` there.
 - A tray icon or a local daemon needs its own record.
-- The `net` command brings the files of the root machine up to date when it starts a node: the proof, the revocation list and the rotation bundle. The app does not do this yet. The app has no rotation and no revocation yet, and this step comes with them.
-- The core writes a new device into the registry before the device confirms its proof. A device that goes away at that moment stays in the list and gets a dot. This is a property of the core and of the command line too.
+- A device that was off when the person removed it does not learn of the removal from the app of the root machine. It learns of it when it dials an own device that has the list. Until then it shows its normal screen, and each device that has the list refuses it.
+- A device that stored its proof and lost the confirmation is not in the list before its next hello with the root machine. The app of that device dials the root machine after the join, so the time is short. Until then the person can remove that device only by its key, with `net device revoke`.
+- The check tells what this machine reached. A device behind a network that blocks the connection shows as not answering, also when it runs.
+- "Add a device" is above the list of devices, so it stays in view when the list grows. The window shows three devices without a scroll. With more devices the list goes below the edge, and the window scrolls.
 - A build on Linux needs the development files of WebKitGTK 4.1. `app/README.md` lists the packages.
 - The app has its own checks. The checks and the CI of the main workspace do not build it. A CI job for the app comes with the installers (6.1.5).
 - The lock file of the app starts as a copy of the main lock file, so the core builds with the same versions of its dependencies in both. A person who updates one lock file checks the other.

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use net_core::{
     DeviceProof, DeviceRole, Direction, Discovery, Error, Events, Identity, Invite, LocalDirectory,
-    NetEvent, Node, NodeConfig, Passphrase, RootStore, RotationBundle, Route,
+    NetEvent, Node, NodeConfig, NodeId, Passphrase, RootStore, RotationBundle, Route,
 };
 
 async fn node(directory: &LocalDirectory) -> Node {
@@ -18,6 +18,7 @@ async fn node(directory: &LocalDirectory) -> Node {
         bundle_file: None,
         share_file: None,
         pending_shares: None,
+        registry_dir: None,
     };
     Node::bind(config).await.unwrap()
 }
@@ -34,6 +35,25 @@ async fn wait_for(events: &mut Events, wanted: NetEvent) {
     tokio::time::timeout(Duration::from_secs(5), waiting)
         .await
         .unwrap_or_else(|_| panic!("no {wanted:?} within 5 s"));
+}
+
+async fn pairing_ended(events: &mut Events, device: NodeId) {
+    let waiting = async {
+        while let Some(event) = events.next().await {
+            match event {
+                NetEvent::Paired { peer, .. } | NetEvent::PairFailed { peer, .. }
+                    if peer == device =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("the node closed before the pairing ended");
+    };
+    tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the pairing did not end within 10 s");
 }
 
 #[tokio::test]
@@ -53,6 +73,7 @@ async fn a_node_has_the_id_of_its_identity() {
         bundle_file: None,
         share_file: None,
         pending_shares: None,
+        registry_dir: None,
     })
     .await
     .unwrap();
@@ -212,6 +233,7 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
         bundle_file: None,
         share_file: None,
         pending_shares: None,
+        registry_dir: None,
     })
     .await
     .unwrap();
@@ -228,10 +250,12 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap();
-        let (issuing, checking) = (
+        let (issuing, checking, recording) = (
+            RootStore::new(&dir.join("root")),
             RootStore::new(&dir.join("root")),
             RootStore::new(&dir.join("root")),
         );
@@ -246,11 +270,13 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
                     _ => Ok(()),
                 },
                 move |node, role, name| {
-                    issuing.issue_device(node, role, name, 1_765_000_001, Some(&secret))
+                    issuing.sign_device(node, role, name, 1_765_000_001, Some(&secret))
                 },
+                move |proof| recording.record_device(proof).map(drop),
             )
             .unwrap();
         let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+        let mut events = root.events();
         let joining = device.join(&invite, name.parse().unwrap(), |_| {});
         let approving = async {
             if let Ok(request) = hosting.request().await {
@@ -260,6 +286,7 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
         };
         let (proof, ()) = tokio::join!(joining, approving);
         let id = device.id();
+        pairing_ended(&mut events, id).await;
         device.close().await;
         (id, proof)
     };
@@ -329,6 +356,7 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap();
@@ -347,21 +375,25 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap();
         let issuing = RootStore::new(&dir.join(name));
+        let recording = issuing.clone();
         let secret = Passphrase::new("correct horse battery".to_string());
         let mut hosting = root
             .host_invite(
                 DeviceRole::Full,
                 |_| Ok(()),
                 move |node, role, name| {
-                    issuing.issue_device(node, role, name, 1_765_000_001, Some(&secret))
+                    issuing.sign_device(node, role, name, 1_765_000_001, Some(&secret))
                 },
+                move |proof| recording.record_device(proof).map(drop),
             )
             .unwrap();
         let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+        let mut events = root.events();
         let joining = device.join(&invite, "tablet".parse().unwrap(), |_| {});
         let answering = async {
             if let Ok(request) = hosting.request().await {
@@ -375,6 +407,7 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
         };
         let (proof, ()) = tokio::join!(joining, answering);
         let id = device.id();
+        pairing_ended(&mut events, id).await;
         device.close().await;
         (id, proof)
     };
@@ -450,22 +483,26 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
         bundle_file: None,
         share_file: None,
         pending_shares: None,
+        registry_dir: None,
     })
     .await
     .unwrap();
     let joiner = node(&directory).await;
+    let recording = store.clone();
 
     let mut hosting = root
         .host_invite(
             DeviceRole::Full,
             |_| Ok(()),
             move |node, role, name| {
-                store.issue_device(node, role, name, 1_765_000_001, Some(&passphrase))
+                store.sign_device(node, role, name, 1_765_000_001, Some(&passphrase))
             },
+            move |proof| recording.record_device(proof).map(drop),
         )
         .unwrap();
     let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
     let shown = std::sync::Mutex::new(None);
+    let mut events = root.events();
 
     let joining = joiner.join(&invite, "laptop".parse().unwrap(), |code| {
         *shown.lock().unwrap() = Some(code.to_string());
@@ -479,6 +516,14 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
     };
     let (proof, code) = tokio::join!(joining, approving);
     let proof = proof.unwrap();
+    wait_for(
+        &mut events,
+        NetEvent::Paired {
+            peer: joiner.id(),
+            name: "laptop".parse().unwrap(),
+        },
+    )
+    .await;
     let devices = RootStore::new(&dir).devices().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -560,6 +605,7 @@ async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_m
         bundle_file: None,
         share_file: None,
         pending_shares: None,
+        registry_dir: None,
     })
     .await
     .unwrap();
@@ -578,6 +624,7 @@ async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_m
         bundle_file: Some(dir.join("laptop.bundle")),
         share_file: None,
         pending_shares: None,
+        registry_dir: None,
     })
     .await
     .unwrap();
@@ -618,5 +665,230 @@ async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_m
     let _ = std::fs::remove_dir_all(&dir);
 
     behind.close().await;
+    root.close().await;
+}
+
+struct RootMachine {
+    dir: std::path::PathBuf,
+    store: RootStore,
+    passphrase: Passphrase,
+    directory: LocalDirectory,
+    identity: Option<Identity>,
+    own: DeviceProof,
+}
+
+impl RootMachine {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("the-net-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = RootStore::new(&dir);
+        let passphrase = Passphrase::new("correct horse battery".to_string());
+        store.init(&passphrase).unwrap();
+        let identity = Identity::generate();
+        let own = store
+            .issue_device(
+                identity.id(),
+                DeviceRole::Full,
+                "desktop".parse().unwrap(),
+                1_765_000_000,
+                Some(&passphrase),
+            )
+            .unwrap();
+        Self {
+            dir,
+            store,
+            passphrase,
+            directory: LocalDirectory::new(),
+            identity: Some(identity),
+            own,
+        }
+    }
+
+    fn sign(&self, device: &Identity) -> DeviceProof {
+        self.store
+            .sign_device(
+                device.id(),
+                DeviceRole::Full,
+                "laptop".parse().unwrap(),
+                1_765_000_001,
+                Some(&self.passphrase),
+            )
+            .unwrap()
+    }
+
+    async fn start(&mut self) -> Node {
+        Node::bind(NodeConfig {
+            identity: self.identity.take().unwrap(),
+            discovery: Discovery::Local(self.directory.clone()),
+            port: None,
+            proof: Some(self.own.clone()),
+            revocation: self.store.revocation_list().unwrap(),
+            revocation_file: None,
+            proof_file: None,
+            bundle: None,
+            bundle_file: None,
+            share_file: None,
+            pending_shares: None,
+            registry_dir: Some(self.dir.clone()),
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn device(&self, identity: Identity, proof: Option<DeviceProof>) -> Node {
+        self.device_with_file(identity, proof, None).await
+    }
+
+    async fn device_with_file(
+        &self,
+        identity: Identity,
+        proof: Option<DeviceProof>,
+        proof_file: Option<std::path::PathBuf>,
+    ) -> Node {
+        Node::bind(NodeConfig {
+            identity,
+            discovery: Discovery::Local(self.directory.clone()),
+            port: None,
+            proof,
+            revocation: None,
+            revocation_file: None,
+            proof_file,
+            bundle: None,
+            bundle_file: None,
+            share_file: None,
+            pending_shares: None,
+            registry_dir: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    fn listed(&self) -> Vec<String> {
+        let devices = self.store.devices().unwrap();
+        devices
+            .iter()
+            .map(|device| device.name().to_string())
+            .collect()
+    }
+}
+
+impl Drop for RootMachine {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[tokio::test]
+async fn a_device_whose_confirmation_was_lost_comes_into_the_registry_on_its_next_hello() {
+    let mut machine = RootMachine::new("lost-confirmation");
+    let identity = Identity::generate();
+    let proof = machine.sign(&identity);
+    assert_eq!(machine.listed(), ["desktop"]);
+    let root = machine.start().await;
+    let mut events = root.events();
+    let device = machine.device(identity, Some(proof)).await;
+
+    drop(device.dial(root.id()).await.unwrap());
+
+    wait_for(
+        &mut events,
+        NetEvent::DeviceRecorded {
+            peer: device.id(),
+            name: "laptop".parse().unwrap(),
+        },
+    )
+    .await;
+    assert_eq!(machine.listed(), ["desktop", "laptop"]);
+    let listed = machine.store.devices().unwrap();
+    assert_eq!(listed[1].node(), device.id());
+    assert_eq!(listed[1].issued_at(), 1_765_000_001);
+
+    drop(root.dial(device.id()).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(machine.listed(), ["desktop", "laptop"]);
+
+    device.close().await;
+    root.close().await;
+}
+
+#[tokio::test]
+async fn a_revoked_device_does_not_come_into_the_registry_on_a_hello() {
+    let mut machine = RootMachine::new("revoked-not-recorded");
+    let identity = Identity::generate();
+    let proof = machine.sign(&identity);
+    machine
+        .store
+        .revoke(
+            identity.id(),
+            machine.own.cert().node(),
+            Some(&machine.passphrase),
+        )
+        .unwrap();
+    let root = machine.start().await;
+    let mut events = root.events();
+    let device = machine.device(identity, Some(proof)).await;
+
+    let error = device.dial(root.id()).await.unwrap_err();
+
+    assert!(matches!(error, Error::RejectedByPeer), "{error}");
+    wait_for(
+        &mut events,
+        NetEvent::Disconnected {
+            peer: device.id(),
+            direction: Direction::Incoming,
+        },
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(machine.listed(), ["desktop"]);
+
+    device.close().await;
+    root.close().await;
+}
+
+#[tokio::test]
+async fn a_device_that_does_not_store_its_proof_is_not_in_the_registry() {
+    let mut machine = RootMachine::new("not-confirmed");
+    let root = machine.start().await;
+    let mut events = root.events();
+    let missing = machine.dir.join("no-such-directory").join("node.proof");
+    let joiner = machine
+        .device_with_file(Identity::generate(), None, Some(missing.clone()))
+        .await;
+    let (signing, recording) = (machine.store.clone(), machine.store.clone());
+    let passphrase = Passphrase::new("correct horse battery".to_string());
+    let mut hosting = root
+        .host_invite(
+            DeviceRole::Full,
+            |_| Ok(()),
+            move |node, role, name| {
+                signing.sign_device(node, role, name, 1_765_000_001, Some(&passphrase))
+            },
+            move |proof| recording.record_device(proof).map(drop),
+        )
+        .unwrap();
+    let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+
+    let joining = joiner.join(&invite, "laptop".parse().unwrap(), |_| {});
+    let approving = async {
+        let request = hosting.request().await.unwrap();
+        let name = request.name().clone();
+        request.approve(name);
+    };
+    let (joined, ()) = tokio::join!(joining, approving);
+
+    assert!(joined.is_err());
+    assert!(!missing.exists());
+    wait_for(
+        &mut events,
+        NetEvent::PairFailed {
+            peer: joiner.id(),
+            reason: net_core::PairFailure::NotConfirmed,
+        },
+    )
+    .await;
+    assert_eq!(machine.listed(), ["desktop"]);
+
+    joiner.close().await;
     root.close().await;
 }

@@ -84,7 +84,38 @@ export const TEXT = {
   finish: "Finish",
   notRoot:
     "The root keys of this identity are on another device. Add devices and read the protection status there.",
+  checkAgain: "Check again",
+  checking: "Checking",
+  notChecked: "Not checked yet",
+  remove: "Remove",
+  removeLoses:
+    "The device loses access at once on each of your devices that has the new list. A device takes the list when it connects to one that has it.",
+  removeForever: "This cannot be undone. To bring the device back, pair it again.",
+  removeName: "Type the name of the device",
+  removeDone: "Remove the device",
+  removedTitle: "This device was removed from your identity",
+  removedWhy:
+    "Your other devices do not accept it any more. Reset it to use it again: then it can join your devices with a new invite, or plant a new identity.",
+  reset: "Reset this device",
+  resetTitle: "Reset this device",
+  resetDeletes:
+    "This deletes from this device: its key, its certificate of your identity, and the lists and shares that it keeps for the identity.",
+  resetAfter:
+    "The device gets a new key and starts as a new device. Your identity and your other devices do not change.",
+  resetStillListed:
+    "Your other devices still list this device. Remove it on the device that holds the root keys.",
+  resetDone: "Reset",
 } as const;
+
+export function removeTitle(name: string): string {
+  return name === "" ? "Remove this device" : `Remove ${name}`;
+}
+
+export function checkedAtText(at: number): string {
+  const time = new Date(at * 1000);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `Checked at ${two(time.getHours())}:${two(time.getMinutes())}`;
+}
 
 export function stepText(step: number, of: number): string {
   return `${step} of ${of}`;
@@ -117,6 +148,8 @@ export function nodeText(state: NodeState, message: string | null): string {
       return "Offline: no relay answered";
     case "starting":
       return "Starting";
+    case "removed":
+      return "Removed from your identity";
     case "failed":
       return message === null ? "The node did not start" : `The node did not start. ${message}`;
     default:

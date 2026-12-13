@@ -288,8 +288,14 @@ pub fn issuer(
 ) -> impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error> + Send + Sync + 'static {
     move |device, role, name| {
         let issued_at = issue_time(clock(), started);
-        store.issue_device(device, role, name, issued_at, passphrase.as_ref())
+        store.sign_device(device, role, name, issued_at, passphrase.as_ref())
     }
+}
+
+pub fn recorder(
+    store: RootStore,
+) -> impl Fn(&DeviceProof) -> Result<(), Error> + Send + Sync + 'static {
+    move |proof| store.record_device(proof).map(drop)
 }
 
 pub fn not_revoked(
@@ -322,7 +328,7 @@ mod tests {
     use super::{
         Answer, Console, Decision, Own, Question, clean_name, command_output, confirmed, deadline,
         decide, forward, host, host_name, issuer, name_from, not_revoked, own_proof, parse_answer,
-        unlocked, verdict,
+        recorder, unlocked, verdict,
     };
     use crate::{
         pair_output::{BAD_NAME, TOO_LATE},
@@ -756,6 +762,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()
@@ -784,6 +791,7 @@ mod tests {
                 DeviceRole::Full,
                 not_revoked(RootStore::new(&dir.file(""))),
                 issuer,
+                recorder(RootStore::new(&dir.file(""))),
             )
             .unwrap();
         let invite = if setup.wrong_secret {

@@ -9,8 +9,9 @@ use crate::{
     device_proof::DeviceProof,
     error::{Error, Result},
     id::NodeId,
-    identity::Identity,
+    identity::{DeviceReset, Identity},
     revocation::RevocationList,
+    root_store::RootStore,
 };
 
 const KEY_FILE: &str = "NET_KEY_FILE";
@@ -125,7 +126,124 @@ impl Locations {
             bundle_file: Some(bundle_file),
             share_file: Some(absolute(&self.share_file())?),
             pending_shares: Some(absolute(&self.pending_shares())?),
+            registry_dir: Some(absolute(&self.root_dir)?),
         })
+    }
+
+    /// Brings the files of this machine up to date with the root keys in `store`, after a
+    /// rotation of the root key or a revocation that another program made. `own` is the key
+    /// of this node. A program calls it before it starts a node on the root machine.
+    ///
+    /// It does [`Locations::refresh_proof`], [`Locations::seed_bundle`] and
+    /// [`Locations::seed_list`], in that order. On a machine without root keys nothing
+    /// changes. The call reads and writes files: do not make it on an async thread.
+    pub fn catch_up(&self, store: &RootStore, own: NodeId) -> Result<CaughtUp> {
+        let proof_replaced = match self.refresh_proof(store, own) {
+            Ok(replaced) => replaced,
+            Err(Error::NoRoot { .. }) => return Ok(CaughtUp::default()),
+            Err(error) => return Err(error),
+        };
+        self.seed_bundle(store, own)?;
+        Ok(CaughtUp {
+            proof_replaced,
+            list: self.seed_list(store, own)?,
+        })
+    }
+
+    /// Replaces the proof of this node with the proof that the last rotation in `store`
+    /// made for it, if that proof has a longer key log. Returns `true` if the file changed.
+    ///
+    /// A machine with no proof file gets the new proof. A proof of another node stays.
+    pub fn refresh_proof(&self, store: &RootStore, own: NodeId) -> Result<bool> {
+        let Some(new) = store
+            .rotation_bundle()?
+            .and_then(|bundle| bundle.proof_for(own))
+        else {
+            return Ok(false);
+        };
+        let path = self.proof_file();
+        let stored = match DeviceProof::load(&path) {
+            Ok(stored) => stored,
+            Err(Error::ProofMissing { .. }) => {
+                new.install(&path, &own)?;
+                return Ok(true);
+            }
+            Err(error) => return Err(error),
+        };
+        if stored.cert().node() != own || !new.log().is_longer_than(stored.log()) {
+            return Ok(false);
+        }
+        new.update(&path, &own)?;
+        Ok(true)
+    }
+
+    /// Stores the rotation bundle of `store` next to the key of this node, so that the node
+    /// gives the other devices their new certificates. Returns `true` if the file changed.
+    ///
+    /// Nothing is stored without a proof of this node that holds the key log of the bundle.
+    pub fn seed_bundle(&self, store: &RootStore, own: NodeId) -> Result<bool> {
+        let Some(bundle) = store.rotation_bundle()? else {
+            return Ok(false);
+        };
+        let proof = match DeviceProof::load(&self.proof_file()) {
+            Ok(proof) => proof,
+            Err(Error::ProofMissing { .. }) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if proof.cert().node() != own || proof.log() != bundle.log() {
+            return Ok(false);
+        }
+        let path = self.bundle_file();
+        if RotationBundle::load(&path).ok().flatten().as_ref() == Some(&bundle) {
+            return Ok(false);
+        }
+        bundle.store(&path)?;
+        Ok(true)
+    }
+
+    /// Stores the revocation list of `store` next to the key of this node, if it is newer
+    /// than the list there. Returns the list if the file changed.
+    ///
+    /// Nothing is stored without a proof of this node, as in [`Locations::keep_list`].
+    pub fn seed_list(&self, store: &RootStore, own: NodeId) -> Result<Option<RevocationList>> {
+        let Some(list) = store.revocation_list()? else {
+            return Ok(None);
+        };
+        let stale = match RevocationList::load(&absolute(&self.revocation_file())?) {
+            Ok(current) => list.is_newer_than(&current),
+            Err(_) => true,
+        };
+        if stale && self.keep_list(&list, own)? {
+            return Ok(Some(list));
+        }
+        Ok(None)
+    }
+
+    /// Stores `list` next to the key of this node. Returns `false`, and stores nothing, if
+    /// this machine has no proof of the node `own`.
+    ///
+    /// The list is verified with the key log of the proof first.
+    pub fn keep_list(&self, list: &RevocationList, own: NodeId) -> Result<bool> {
+        let proof = match DeviceProof::load(&self.proof_file()) {
+            Ok(proof) => proof,
+            Err(Error::ProofMissing { .. }) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if proof.cert().node() != own {
+            return Ok(false);
+        }
+        list.verify(proof.log())?;
+        list.store(&absolute(&self.revocation_file())?)?;
+        Ok(true)
+    }
+
+    /// Resets this device, as [`Identity::reset`] does, and also removes its rotation bundle
+    /// and its share of the quorum. The root directory is not touched.
+    pub fn reset_device(&self) -> Result<DeviceReset> {
+        let reset = Identity::reset(&self.key_file, &self.proof_file(), &self.revocation_file())?;
+        let _ = std::fs::remove_file(self.bundle_file());
+        let _ = std::fs::remove_file(self.share_file());
+        Ok(reset)
     }
 
     fn from(
@@ -148,6 +266,15 @@ impl Locations {
                 .unwrap_or_else(|| dir.join("root")),
         }
     }
+}
+
+/// What [`Locations::catch_up`] changed on this machine.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CaughtUp {
+    /// The proof of this node was replaced with the proof of the last rotation.
+    pub proof_replaced: bool,
+    /// The revocation list that was stored next to the key of this node, if one was.
+    pub list: Option<RevocationList>,
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {

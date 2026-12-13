@@ -209,6 +209,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
     }
@@ -218,6 +219,8 @@ mod tests {
             .await
             .unwrap()
     }
+
+    const HEAD: usize = 2 + 32 + 4 + 32;
 
     fn is_lifecycle(event: &NetEvent) -> bool {
         matches!(
@@ -253,15 +256,39 @@ mod tests {
     }
 
     async fn no_reply_and_code_2(conn: &iroh::endpoint::Connection, hello: &[u8]) {
+        let reply = reply_and_code_2(conn, hello).await;
+        assert!(reply.is_empty(), "{reply:?}");
+    }
+
+    fn head_and_list(hello: &[u8], list: &RevocationList) -> Vec<u8> {
+        let list = list.to_canonical_bytes();
+        [
+            &hello[..HEAD],
+            &[0xff, 0xff],
+            &(list.len() as u32).to_be_bytes(),
+            &list,
+        ]
+        .concat()
+    }
+
+    async fn revoked_notice(events: &mut Events) -> NetEvent {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(8), events.next())
+                .await
+                .expect("no event within 8 s")
+                .expect("the node closed");
+            if matches!(event, NetEvent::ThisDeviceRevoked { .. }) {
+                return event;
+            }
+        }
+    }
+
+    async fn reply_and_code_2(conn: &iroh::endpoint::Connection, hello: &[u8]) -> Vec<u8> {
         let (mut send, mut recv) = conn.open_bi().await.unwrap();
         send.write_all(hello).await.unwrap();
         send.finish().unwrap();
 
-        let reply = recv.read_to_end(64 * 1024).await;
-        assert!(
-            !matches!(&reply, Ok(bytes) if !bytes.is_empty()),
-            "{reply:?}"
-        );
+        let reply = recv.read_to_end(64 * 1024).await.unwrap_or_default();
         assert!(
             matches!(
                 conn.closed().await,
@@ -271,6 +298,7 @@ mod tests {
             conn.close_reason()
         );
         assert!(ping(conn, 1).await.is_err());
+        reply
     }
 
     #[test]
@@ -289,14 +317,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_revoked_device_that_dials_is_rejected_and_gets_no_hello() {
+    async fn a_revoked_device_that_dials_is_rejected_and_gets_only_the_list() {
         let directory = LocalDirectory::new();
         let revoked = node(&directory, Some(ALICE)).await;
         let listed = list(ALICE, 1, &[revoked.id()]);
-        let listener = bind(&directory, Identity::generate(), Some(ALICE), Some(listed))
-            .await
-            .unwrap();
+        let listener = bind(
+            &directory,
+            Identity::generate(),
+            Some(ALICE),
+            Some(listed.clone()),
+        )
+        .await
+        .unwrap();
         let mut events = listener.events();
+        let mut theirs = revoked.events();
         let rejected = NetEvent::PeerRejected {
             peer: revoked.id(),
             person: Some(person(ALICE)),
@@ -304,17 +338,54 @@ mod tests {
             direction: IN,
         };
 
+        let hello = frame(revoked.proof().as_ref());
+        let conn = revoked.connect(listener.id()).await.unwrap();
+        let reply = reply_and_code_2(&conn, &hello).await;
+        assert_eq!(reply, head_and_list(&hello, &listed));
+        assert_eq!(lifecycle(&mut events, 3).await[1], rejected);
+
         let error = revoked.dial(listener.id()).await.unwrap_err();
 
         assert!(matches!(error, Error::RejectedByPeer), "{error}");
         let seen = lifecycle(&mut events, 3).await;
         assert_eq!(seen[1], rejected);
         assert!(matches!(seen[2], NetEvent::Disconnected { .. }));
+        assert_eq!(
+            revoked_notice(&mut theirs).await,
+            NetEvent::ThisDeviceRevoked { version: 1 }
+        );
+        assert_eq!(revoked.revocation_list(), Some(listed));
+        assert_eq!(listener.registry_open(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_key_without_a_certificate_of_the_same_key_log_gets_nothing() {
+        let directory = LocalDirectory::new();
+        let revoked = node(&directory, Some(ALICE)).await;
+        let other = Identity::generate().id();
+        let listed = list(ALICE, 1, &[revoked.id()]);
+        let listener = bind(&directory, Identity::generate(), Some(ALICE), Some(listed))
+            .await
+            .unwrap();
+        let good = frame(revoked.proof().as_ref());
+
+        let mut another_tip = good.clone();
+        another_tip[HEAD - 1] ^= 0x01;
+        let conn = revoked.connect(listener.id()).await.unwrap();
+        no_reply_and_code_2(&conn, &another_tip).await;
 
         let conn = revoked.connect(listener.id()).await.unwrap();
-        no_reply_and_code_2(&conn, &frame(revoked.proof().as_ref())).await;
-        assert_eq!(lifecycle(&mut events, 3).await[1], rejected);
-        assert_eq!(listener.registry_open(), 0);
+        no_reply_and_code_2(&conn, &frame(None)).await;
+
+        let foreign = frame(Some(&proof_of(ALICE, other)));
+        let conn = revoked.connect(listener.id()).await.unwrap();
+        let reply = reply_and_code_2(&conn, &foreign).await;
+        assert!(good[..HEAD].starts_with(&reply), "{reply:?}");
+
+        let conn = revoked.connect(listener.id()).await.unwrap();
+        let reply = reply_and_code_2(&conn, &good[..HEAD]).await;
+        assert!(good[..HEAD].starts_with(&reply), "{reply:?}");
+        assert_eq!(revoked.revocation_list(), None);
     }
 
     #[tokio::test]
@@ -359,6 +430,11 @@ mod tests {
             "{seen:?}"
         );
         assert_eq!(dialer.registry_open(), 0);
+        assert_eq!(
+            revoked_notice(&mut theirs).await,
+            NetEvent::ThisDeviceRevoked { version: 1 }
+        );
+        assert_eq!(revoked.revocation_list(), dialer.revocation_list());
         nothing_more(dialer, events).await;
     }
 
@@ -514,9 +590,16 @@ mod tests {
         let conn = dialer.connect(acceptor.id()).await.unwrap();
 
         let listed = list(ALICE, 1, &[dialer.id()]);
-        assert!(acceptor.update_revocation_list(listed).await.unwrap());
+        assert!(
+            acceptor
+                .update_revocation_list(listed.clone())
+                .await
+                .unwrap()
+        );
 
-        no_reply_and_code_2(&conn, &frame(dialer.proof().as_ref())).await;
+        let hello = frame(dialer.proof().as_ref());
+        let reply = reply_and_code_2(&conn, &hello).await;
+        assert_eq!(reply, head_and_list(&hello, &listed));
         assert_eq!(acceptor.registry_open(), 0);
     }
 

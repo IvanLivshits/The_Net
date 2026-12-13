@@ -69,6 +69,7 @@ impl World {
             bundle_file: setup.files.map(|name| self.file(name, "bundle")),
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
         .await
         .unwrap()
@@ -307,6 +308,7 @@ async fn a_node_without_a_proof_does_not_know_the_bundle_service() {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         })
     };
     let (dialer, listener) = (

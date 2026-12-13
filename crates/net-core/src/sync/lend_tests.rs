@@ -171,6 +171,7 @@ impl World {
             bundle_file: None,
             share_file: share,
             pending_shares: root.then(|| self.store.pending_shares()),
+            registry_dir: None,
         })
         .await
         .unwrap()

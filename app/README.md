@@ -47,7 +47,11 @@ To try the app on another identity, set `NET_KEY_FILE` and `NET_ROOT_DIR`, as fo
 - With an identity, the window shows the person, the devices, the state of the node, the protection status and its warnings.
 - "Add a device" on the machine with the root keys makes an invite: text, a copy button and a QR code. The invite works one time, for 10 minutes.
 - "Join my devices" on a new machine takes the invite. Both machines show the same 6 digits, and the person approves on the machine with the root keys.
+- On the machine with the root keys, the list of devices shows which devices answer: online or not, direct or through a relay, and the time of the answer. The check runs when the screen opens and on "Check again". On the roots, a filled dot is a device that answered.
+- "Remove…" on another device asks for the name of that device and the passphrase. The device then loses access on each device that has the new list. This cannot be undone.
 - A device without the root keys shows the person, itself and the state of the node.
+- A device that was removed says so and offers "Reset this device". A healthy device without the root keys has the same action. A reset deletes the key and the certificate of the device, and the app shows the first run again. The machine with the root keys has no reset in the app.
+- When the node starts, the app brings the files of the machine up to date. This is necessary after a rotation or a revocation that the `net` command made.
 - "Grow from seed" has no action yet. It stays for recovery.
 
 The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the default relays, so a pairing between two machines needs the internet. The tests do not: they use a directory in memory.
@@ -56,8 +60,8 @@ The recovery phrase shows one time, and the app cannot copy it. Write it down.
 
 ## Where the code is
 
-- `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the invite and the join. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
-- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Identity.tsx` is the screen of an identity.
+- `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the invite, the join, the check of the devices, the removal and the reset. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
+- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Remove.tsx` removes a device and resets this one. `ui/src/Identity.tsx` is the screen of an identity.
 - `ui/src/wording.ts` has every text of the app. A warning shows the sentence of the core, and this file adds the action.
 
 ## Checks

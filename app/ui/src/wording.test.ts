@@ -3,12 +3,14 @@ import { describe, expect, it } from "vitest";
 import type { Protection } from "./bridge";
 import {
   actionText,
+  checkedAtText,
   checkedText,
   differsText,
   inviteLimits,
   nodeText,
   pairedText,
   refusalText,
+  removeTitle,
   restoresText,
   severityText,
   spacedCode,
@@ -96,12 +98,28 @@ describe("the texts of the app", () => {
   });
 
   it("have one short text for each state of the node", () => {
-    const states = ["stopped", "starting", "online", "local", "offline", "failed"] as const;
+    const states = [
+      "stopped",
+      "starting",
+      "online",
+      "local",
+      "offline",
+      "failed",
+      "removed",
+    ] as const;
     const texts = states.map((state) => nodeText(state, null));
 
     expect(new Set(texts).size).toBe(states.length);
     expect(nodeText("failed", "This device is revoked.")).toBe(
       "The node did not start. This device is revoked.",
     );
+  });
+
+  it("name the device in the title of its removal and say when the devices were checked", () => {
+    const at = new Date(2026, 11, 13, 9, 5).getTime() / 1000;
+
+    expect(removeTitle("kitchen tablet")).toBe("Remove kitchen tablet");
+    expect(removeTitle("")).toBe("Remove this device");
+    expect(checkedAtText(at)).toBe("Checked at 09:05");
   });
 });

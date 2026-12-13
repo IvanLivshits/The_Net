@@ -25,6 +25,7 @@ pub(crate) struct Files {
     pub(crate) revoked: Option<PathBuf>,
     pub(crate) share: Option<PathBuf>,
     pub(crate) pending: Option<PathBuf>,
+    pub(crate) registry: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

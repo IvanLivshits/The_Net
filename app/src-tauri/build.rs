@@ -15,6 +15,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "invite_cancel",
         "join",
         "join_cancel",
+        "devices_probe",
+        "device_remove",
+        "device_reset",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

@@ -24,15 +24,17 @@ use crate::{
     invite::Invite,
     own::{Files, Own},
     pair::{
-        self, Admit, Hosting, Issuer, LIFETIME, PairCode, PairFailure, Pairing, RecoveryHosting,
-        fetch_kit, join, serve as serve_pairing,
+        self, Admit, Hosting, Issuer, LIFETIME, PairCode, PairFailure, Pairing, Record,
+        RecoveryHosting, fetch_kit, join, serve as serve_pairing,
     },
     paths::watch_paths,
+    peer::Peer,
     probe::{AT_ONCE, Probe, probe_all, probe_one},
     quorum::{CollectedShares, ShareCall},
     recover::{self, RecoveryKit},
     registry::{Entry, Registry},
     revocation::RevocationList,
+    root_store::RootStore,
     service::serve,
     sync::{Source, Syncer, lend::ShareRequests},
 };
@@ -56,6 +58,7 @@ pub struct Node {
     registry: Arc<Registry>,
     syncer: Arc<Syncer>,
     watching: JoinHandle<()>,
+    taking: JoinHandle<()>,
 }
 
 impl Node {
@@ -88,9 +91,11 @@ impl Node {
             revoked: config.revocation_file,
             share: config.share_file,
             pending: config.pending_shares,
+            registry: config.registry_dir,
         };
         let own = Arc::new(Own::new(own, config.proof, config.bundle, files));
-        let hello = Arc::new(Hello::new(own.clone(), registry.clone()));
+        let (hello, handed) = Hello::new(own.clone(), registry.clone());
+        let hello = Arc::new(hello);
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
@@ -126,6 +131,7 @@ impl Node {
         );
 
         Ok(Self {
+            taking: tokio::spawn(syncer.clone().take_handed(handed)),
             watching: tokio::spawn(syncer.clone().watch_files()),
             syncer,
             accepting: tokio::spawn(accepting),
@@ -243,6 +249,7 @@ impl Node {
                     person: peer.person(),
                     direction,
                 });
+                record_peer(&self.own, &peer, events);
                 tokio::spawn(self.syncer.clone().greeted(conn.clone(), id));
                 tokio::spawn(watch_close(
                     conn.clone(),
@@ -320,15 +327,32 @@ impl Node {
     /// person is asked. If it returns [`Error::DeviceIsRevoked`], the device is refused as a
     /// revoked device, and no request comes. Any other error also refuses the device.
     /// `issuer` makes the proof of the new device from its key, the role and the name that
-    /// the person approved. The node checks that proof before it sends it. The invite ends
-    /// after one request with a proof of its secret, after 10 minutes, or when the returned
-    /// value is dropped. The node then drops `admit` and `issuer`.
-    pub fn host_invite<A, I>(&self, role: DeviceRole, admit: A, issuer: I) -> Result<Hosting>
+    /// the person approved. The node checks that proof before it sends it. `issuer` does not
+    /// write the device into the list of the devices of the person. `record` does that: the
+    /// node calls it with the proof after the device confirmed that it stored the proof. A
+    /// device that does not confirm in 5 seconds is not recorded, and the pairing fails with
+    /// [`PairFailure::NotConfirmed`]. The invite ends after one request with a proof of its
+    /// secret, after 10 minutes, or when the returned value is dropped. The node then drops
+    /// `admit`, `issuer` and `record`.
+    pub fn host_invite<A, I, R>(
+        &self,
+        role: DeviceRole,
+        admit: A,
+        issuer: I,
+        record: R,
+    ) -> Result<Hosting>
     where
         A: Fn(NodeId) -> Result<()> + Send + Sync + 'static,
         I: Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync + 'static,
+        R: Fn(&DeviceProof) -> Result<()> + Send + Sync + 'static,
     {
-        self.host(LIFETIME, role, Arc::new(admit), Arc::new(issuer))
+        self.host(
+            LIFETIME,
+            role,
+            Arc::new(admit),
+            Arc::new(issuer),
+            Arc::new(record),
+        )
     }
 
     #[cfg(test)]
@@ -341,7 +365,13 @@ impl Node {
     where
         I: Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof> + Send + Sync + 'static,
     {
-        self.host(lifetime, role, Arc::new(|_| Ok(())), Arc::new(issuer))
+        self.host(
+            lifetime,
+            role,
+            Arc::new(|_| Ok(())),
+            Arc::new(issuer),
+            Arc::new(|_| Ok(())),
+        )
     }
 
     #[cfg(test)]
@@ -360,19 +390,27 @@ impl Node {
         role: DeviceRole,
         admit: Arc<Admit>,
         issuer: Arc<Issuer>,
+        record: Arc<Record>,
     ) -> Result<Hosting> {
         let own = self
             .own
             .proof()
             .ok_or(Error::PairFailed(PairFailure::NoOwnProof))?;
-        self.pairing.host(lifetime, &own, role, admit, issuer)
+        self.pairing
+            .host(lifetime, &own, role, admit, issuer, record)
     }
 
     /// Joins the person of the node that made `invite`, and returns the proof of this node.
     ///
     /// The node must have no device proof. It proposes `name` and gives the 6 digits to
     /// `on_code`, for the person to compare. Then it waits for the person to approve on the
-    /// root machine. The proof is checked before it is returned. The caller stores it.
+    /// root machine. The proof is checked first. Then the node stores it in the proof file of
+    /// its configuration, as [`DeviceProof::install`] does, and tells the root machine that
+    /// it did. Only then does the root machine write the device into its list. A node with
+    /// no proof file confirms and returns the proof, and the caller keeps it. A proof that
+    /// cannot be stored is an error, and the root machine gets no confirmation.
+    ///
+    /// This node does not use the new proof: start a new node with it.
     pub async fn join(
         &self,
         invite: &Invite,
@@ -382,7 +420,8 @@ impl Node {
         if self.own.person().is_some() {
             return Err(Error::PairFailed(PairFailure::HasProof));
         }
-        join(&self.endpoint, invite, name, on_code).await
+        let file = self.own.files().proof.clone();
+        join(&self.endpoint, invite, name, file, on_code).await
     }
 
     /// Makes an invite for one machine that recovers the identity of the person, after the
@@ -452,6 +491,7 @@ impl Node {
         }
         self.accepting.abort();
         self.watching.abort();
+        self.taking.abort();
         if let Some(announcing) = &self.announcing {
             announcing.abort();
         }
@@ -583,6 +623,7 @@ async fn welcome(
                 person: identified.person(),
                 direction,
             });
+            record_peer(&syncer.own, &identified, &events);
             tokio::spawn(syncer.clone().offer_share(conn.clone(), peer));
             serve(&conn, peer, syncer, &events).await;
             drop(entry);
@@ -595,6 +636,21 @@ async fn welcome(
         }
     }
     let _ = events.send(NetEvent::Disconnected { peer, direction });
+}
+
+fn record_peer(own: &Own, peer: &Peer, events: &broadcast::Sender<NetEvent>) {
+    let (Some(dir), Some(proof)) = (own.files().registry.clone(), peer.proof().cloned()) else {
+        return;
+    };
+    let (node, events) = (peer.node(), events.clone());
+    tokio::spawn(async move {
+        let name = proof.cert().name().clone();
+        let recorded =
+            tokio::task::spawn_blocking(move || RootStore::new(&dir).record_device(&proof)).await;
+        if matches!(recorded, Ok(Ok(true))) {
+            let _ = events.send(NetEvent::DeviceRecorded { peer: node, name });
+        }
+    });
 }
 
 async fn watch_close(
@@ -666,6 +722,7 @@ mod tests {
             bundle_file: None,
             share_file: None,
             pending_shares: None,
+            registry_dir: None,
         }
     }
 

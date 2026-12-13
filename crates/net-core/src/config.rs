@@ -41,6 +41,13 @@ pub struct NodeConfig {
     /// them. The node sends each device its share after the hello and removes the file when
     /// the device has stored the share. Without it, the node sends no share.
     pub pending_shares: Option<PathBuf>,
+    /// The directory with the root keys of the person, on the machine that holds them. After
+    /// a hello with a device of the person that the list of devices there does not hold, the
+    /// node writes the device into that list, as [`RootStore::record_device`] does. Without
+    /// it, the node writes nothing.
+    ///
+    /// [`RootStore::record_device`]: crate::RootStore::record_device
+    pub registry_dir: Option<PathBuf>,
 }
 
 /// The service that turns a node key into a way to reach that node.

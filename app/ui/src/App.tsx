@@ -1,11 +1,29 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
 
-import { type IdentityState, listen, loadIdentity, nameHint } from "./bridge";
-import { CLOSED, NO_JOINING, NO_PAIRING, joiningNext, next, pairingNext } from "./flow";
+import {
+  type Device,
+  type IdentityState,
+  devicesProbe,
+  listen,
+  loadIdentity,
+  nameHint,
+} from "./bridge";
+import {
+  CLOSED,
+  type Checking,
+  NOT_CHECKED,
+  NO_JOINING,
+  NO_PAIRING,
+  joiningNext,
+  next,
+  pairingNext,
+  probeKey,
+} from "./flow";
 import type { NodeLine } from "./Identity";
 import { Finish, Join } from "./Join";
 import { Pair } from "./Pair";
 import { Plant } from "./Plant";
+import { Remove, Reset } from "./Remove";
 import { Screen } from "./Screen";
 
 export function App() {
@@ -13,6 +31,9 @@ export function App() {
   const [node, setNode] = useState<NodeLine>({ state: "stopped", message: null });
   const [grown, setGrown] = useState(false);
   const [finishing, setFinishing] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<Device | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const [checking, setChecking] = useState<Checking>(NOT_CHECKED);
   const [flow, send] = useReducer(next, CLOSED);
   const [pairing, sendPairing] = useReducer(pairingNext, NO_PAIRING);
   const [joining, sendJoining] = useReducer(joiningNext, NO_JOINING);
@@ -26,12 +47,36 @@ export function App() {
     listen((event) => {
       if (event.kind === "node") {
         setNode({ state: event.state, message: event.message });
+      } else if (event.kind === "devices") {
+        reload();
       } else {
         sendPairing({ type: "stream", event });
         sendJoining({ type: "stream", event });
       }
     });
   }, [reload]);
+
+  const check = useCallback(() => {
+    setChecking((before) => ({ ...before, busy: true }));
+    void devicesProbe().then((probed) => {
+      setChecking((before) => ({ busy: false, probed: probed.ok ? probed.value : before.probed }));
+    });
+  }, []);
+
+  const open =
+    flow.step === "closed" &&
+    joining.step === "closed" &&
+    pairing.step === "closed" &&
+    finishing === null &&
+    removing === null &&
+    !resetting;
+  const key = open ? probeKey(identity, node.state) : null;
+
+  useEffect(() => {
+    if (key !== null) {
+      check();
+    }
+  }, [key, check]);
 
   const shown = useCallback((state: IdentityState) => {
     setIdentity(state);
@@ -57,15 +102,46 @@ export function App() {
   if (finishing !== null) {
     return <Finish hint={finishing} onDone={shown} onCancel={() => setFinishing(null)} />;
   }
+  if (removing !== null) {
+    return (
+      <Remove
+        device={removing}
+        advice={identity?.state === "present" ? identity.after_removal : null}
+        onCancel={() => setRemoving(null)}
+        onDone={(state) => {
+          setIdentity(state);
+          setRemoving(null);
+        }}
+      />
+    );
+  }
+  if (resetting) {
+    return (
+      <Reset
+        removed={node.state === "removed"}
+        onCancel={() => setResetting(false)}
+        onDone={(state) => {
+          setIdentity(state);
+          setGrown(false);
+          setChecking(NOT_CHECKED);
+          setResetting(false);
+        }}
+      />
+    );
+  }
   return (
     <Screen
       identity={identity}
       node={node}
       grown={grown}
+      checking={checking}
       onPlant={() => send({ type: "open" })}
       onJoin={() => hinted((hint) => sendJoining({ type: "open", hint }))}
       onAdd={() => sendPairing({ type: "open" })}
       onFinish={() => hinted(setFinishing)}
+      onCheck={check}
+      onRemove={setRemoving}
+      onReset={() => setResetting(true)}
     />
   );
 }

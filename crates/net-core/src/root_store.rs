@@ -44,6 +44,7 @@ mod rotate;
 mod status;
 
 pub use phrase::RootMode;
+pub use quorum::AfterRevocation;
 pub use recover::RecoveryPlan;
 pub use rotate::RotationReport;
 pub use status::{NamedDevice, RecoveryStatus, RecoveryWarning, Restores, Severity, ShareHolder};
@@ -443,6 +444,80 @@ impl RootStore {
             .and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
         Ok(proof)
+    }
+
+    /// Issues the proof of a device, as [`RootStore::issue_device`] does, and does not write
+    /// the device into the registry. [`RootStore::record_device`] writes it later.
+    ///
+    /// A pairing uses the two steps: the device is recorded only after it confirmed that it
+    /// stored its proof. Nothing is written.
+    pub fn sign_device(
+        &self,
+        node: NodeId,
+        role: DeviceRole,
+        name: DeviceName,
+        issued_at: u64,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<DeviceProof> {
+        self.status()?;
+        let log = self.load_log()?;
+        self.refuse_revoked(&log, node)?;
+        let root = self.load_checked(RootSlot::Current, passphrase, &log)?;
+        let cert = DeviceCert::issue(&root, &log, node, role, name, issued_at)?;
+        let proof = DeviceProof::new(log, cert);
+        proof.verify()?;
+        Ok(proof)
+    }
+
+    /// Writes the device of `proof` into the registry. Returns `false`, and writes nothing,
+    /// if the registry already holds the device.
+    ///
+    /// The proof must hold the key log of this store and a certificate that the current
+    /// root key signed: any other proof gives [`Error::NotOfCurrentRoot`]. A revoked device
+    /// gives [`Error::DeviceIsRevoked`]. On an error nothing is written. No root key is
+    /// read, so no passphrase is needed.
+    pub fn record_device(&self, proof: &DeviceProof) -> Result<bool> {
+        self.status()?;
+        let log = self.load_log()?;
+        let cert = proof.cert();
+        let node = cert.node();
+        if *proof.log() != log || proof.verify().is_err() {
+            return Err(Error::NotOfCurrentRoot { node });
+        }
+        self.refuse_revoked(&log, node)?;
+        let listed = |devices: &[IssuedDevice]| devices.iter().any(|device| device.node() == node);
+        if listed(&self.read_devices()?) {
+            return Ok(false);
+        }
+
+        let path = self.dir.join(DEVICES);
+        let mut replacing = begin_replace(&path).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists => Error::DevicesBusy {
+                path: Replacing::tmp(&path),
+            },
+            _ => Error::WriteFile {
+                path: path.clone(),
+                source,
+            },
+        })?;
+        let mut devices = self.read_devices()?;
+        if listed(&devices) {
+            return Ok(false);
+        }
+        if devices.len() >= MAX_DEVICES {
+            return Err(Error::DevicesFull);
+        }
+        devices.push(IssuedDevice::new(
+            node,
+            cert.role().clone(),
+            cert.issued_at(),
+            cert.name().clone(),
+        ));
+        let written = replacing
+            .write(&issued::encode(&devices))
+            .and_then(|()| replacing.commit());
+        written.map_err(|source| Error::WriteFile { path, source })?;
+        Ok(true)
     }
 
     /// Makes the machine with the root keys a device of the stored person.
@@ -2557,6 +2632,84 @@ mod tests {
         store.admits(device(5)).unwrap();
     }
 
+    fn sign(store: &RootStore, seed: u8) -> DeviceProof {
+        store
+            .sign_device(
+                device(seed),
+                DeviceRole::Limited(DeviceActions::none()),
+                "tablet".parse().unwrap(),
+                1_765_000_009,
+                Some(&pass()),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_signed_device_comes_into_the_registry_only_when_it_is_recorded() {
+        let dir = TempDir::new("record");
+        let store = store(&dir);
+        known(&store);
+        let before = contents(&store);
+
+        let proof = sign(&store, 4);
+
+        proof.verify().unwrap();
+        assert_eq!(contents(&store), before);
+        assert!(store.devices().unwrap().is_empty());
+        assert!(store.record_device(&proof).unwrap());
+        assert!(!store.record_device(&proof).unwrap());
+        let devices = store.devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].node(), device(4));
+        assert_eq!(devices[0].name().as_str(), "tablet");
+        assert_eq!(
+            *devices[0].role(),
+            DeviceRole::Limited(DeviceActions::none())
+        );
+        assert_eq!(devices[0].issued_at(), 1_765_000_009);
+    }
+
+    #[test]
+    fn a_revoked_a_foreign_and_an_outdated_certificate_are_not_recorded() {
+        let dir = TempDir::new("record-refused");
+        let store = store(&dir);
+        known(&store);
+        let other_dir = TempDir::new("record-other");
+        let other = super::RootStore::with_small_recovery(&other_dir.file("root"));
+        other.init(&pass()).unwrap();
+
+        let revoked = sign(&store, 5);
+        store.revoke(device(5), own(), Some(&pass())).unwrap();
+        let error = store.record_device(&revoked).unwrap_err();
+        assert!(
+            matches!(error, Error::DeviceIsRevoked { node } if node == device(5)),
+            "{error}"
+        );
+
+        let error = store.record_device(&sign(&other, 6)).unwrap_err();
+        assert!(
+            matches!(error, Error::NotOfCurrentRoot { node } if node == device(6)),
+            "{error}"
+        );
+
+        let outdated = sign(&store, 7);
+        store.rotate(own(), 1_765_000_100, &pass()).unwrap();
+        let error = store.record_device(&outdated).unwrap_err();
+        assert!(
+            matches!(error, Error::NotOfCurrentRoot { node } if node == device(7)),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the certificate of {} was not issued with the current root key of this store",
+                device(7)
+            )
+        );
+        assert!(store.devices().unwrap().is_empty());
+        assert!(store.record_device(&sign(&store, 7)).unwrap());
+    }
+
     fn machine(dir: &TempDir) -> (crate::Locations, crate::NodeId) {
         let locations = crate::Locations {
             key_file: dir.file("node.key"),
@@ -2566,6 +2719,81 @@ mod tests {
             .unwrap()
             .id();
         (locations, node)
+    }
+
+    #[test]
+    fn a_reset_leaves_a_new_key_and_none_of_the_files_of_the_device() {
+        let dir = TempDir::new("reset-device");
+        let (locations, node) = machine(&dir);
+        let store = store(&dir);
+        known(&store);
+        store
+            .own_device(
+                node,
+                &locations.proof_file(),
+                "desktop".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+            .unwrap();
+        for file in [locations.bundle_file(), locations.share_file()] {
+            std::fs::write(file, b"left over").unwrap();
+        }
+
+        let reset = locations.reset_device().unwrap();
+
+        assert_eq!(reset.old_node(), Some(node));
+        assert_ne!(reset.new_node(), node);
+        let loaded = crate::Identity::load_or_create(&locations.key_file).unwrap();
+        assert_eq!(loaded.id(), reset.new_node());
+        for file in [
+            locations.proof_file(),
+            locations.revocation_file(),
+            locations.bundle_file(),
+            locations.share_file(),
+        ] {
+            assert!(!file.exists(), "{}", file.display());
+        }
+        assert_eq!(store.devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_machine_keeps_a_list_only_next_to_a_proof_of_its_own_node() {
+        let dir = TempDir::new("keep-list");
+        let (locations, node) = machine(&dir);
+        let store = store(&dir);
+        known(&store);
+        let list = store.revoke(device(4), node, Some(&pass())).unwrap();
+
+        assert!(!locations.keep_list(&list, node).unwrap());
+        assert_eq!(locations.seed_list(&store, node).unwrap(), None);
+        assert_eq!(
+            locations.catch_up(&store, node).unwrap(),
+            crate::CaughtUp::default()
+        );
+        assert!(!locations.revocation_file().exists());
+
+        store
+            .own_device(
+                node,
+                &locations.proof_file(),
+                "desktop".parse().unwrap(),
+                1_765_000_000,
+                Some(&pass()),
+            )
+            .unwrap();
+        let caught = locations.catch_up(&store, node).unwrap();
+
+        assert!(!caught.proof_replaced);
+        assert_eq!(caught.list, Some(list.clone()));
+        assert_eq!(
+            RevocationList::load(&locations.revocation_file()).unwrap(),
+            list
+        );
+        assert_eq!(
+            locations.catch_up(&store, node).unwrap(),
+            crate::CaughtUp::default()
+        );
     }
 
     fn config_of(locations: &crate::Locations) -> crate::error::Result<crate::NodeConfig> {

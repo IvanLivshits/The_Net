@@ -257,6 +257,15 @@ pub enum NetEvent {
         /// What went wrong, as text.
         reason: String,
     },
+    /// The node wrote a device of its person into the list of the devices, on the machine
+    /// that holds the root keys. The device held a valid certificate that the list did not
+    /// hold: its pairing ended before the machine got the confirmation.
+    DeviceRecorded {
+        /// The key of the device.
+        peer: NodeId,
+        /// The name of the device in its certificate.
+        name: DeviceName,
+    },
     /// The node took a newer revocation list.
     RevocationListUpdated {
         /// The peer that gave the list. `None`: the node read the list from its file.

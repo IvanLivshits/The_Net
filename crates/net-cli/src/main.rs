@@ -56,7 +56,7 @@ use crate::{
     },
     pair::{
         Console, NEW_FALLBACK, Own, ROOT_FALLBACK, confirmed, deadline, host, host_name, issuer,
-        not_revoked, own_proof, stdin_lines, unlocked,
+        not_revoked, own_proof, recorder, stdin_lines, unlocked,
     },
     pair_output::{
         CLOCK, HAS_PROOF_HERE, INVITE_HINT, WAITING, code_notice, pair_refusal, paired_notice,
@@ -65,9 +65,8 @@ use crate::{
     passphrase::{PassphraseError, choose, choose_backup, unlock, unlock_backup},
     phrase::{init_notice, new_phrase, no_next_file, phrase_refusal, root_store},
     proof::{
-        catch_up, drop_bundle, drop_outdated_list, drop_share, installed, node_config, own_copy,
-        proof_path, read_text, refresh_own, refuse_proof, revocation, revoked_path, seed_bundle,
-        seed_list,
+        beside, catch_up, drop_outdated_list, installed, node_config, own_copy, proof_path,
+        read_text, refresh_own, refuse_proof, revocation, revoked_path, seed_bundle, seed_list,
     },
     qr::Matrix,
     quorum::{
@@ -1201,7 +1200,7 @@ fn revoke(dir: &Path, key_file: &Path, wanted: &str) -> Result<()> {
         .revoke(target.node, own, passphrase.as_ref())
         .map_err(refuse)?;
     println!("{}", revoked_notice(&target.name, &list));
-    if store.quorum().map_err(refuse)?.is_some() {
+    if store.after_revocation().map_err(refuse)?.is_some() {
         eprintln!("{REVOKED_NEEDS_ROTATION}");
     }
 
@@ -1224,7 +1223,7 @@ fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
     if !key_file.try_exists()? {
         bail!(no_key(key_file));
     }
-    let (proof_file, list_file) = (proof_path(key_file), revoked_path(key_file));
+    let proof_file = proof_path(key_file);
     let owner = owner(&proof_file);
     let terminal = stdin().is_terminal();
     permitted(yes, terminal, || {
@@ -1233,9 +1232,7 @@ fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
     })
     .map_err(|refusal| anyhow!(refusal))?;
 
-    let reset = Identity::reset(key_file, &proof_file, &list_file).map_err(refuse)?;
-    drop_bundle(key_file);
-    drop_share(key_file);
+    let reset = beside(key_file).reset_device().map_err(refuse)?;
     println!("{}", report(&reset));
     eprintln!("{}", forgot(owner));
     if dir.try_exists()? {
@@ -1281,7 +1278,13 @@ async fn pair_invite(
 
     let node = bind(args).await?;
     let issuer = issuer(root_store(&dir), passphrase, issued_at, SystemTime::now);
-    let result = invite(&node, role, not_revoked(root_store(&dir)), issuer, qr).await;
+    let hosted = Hosted {
+        role,
+        admit: not_revoked(root_store(&dir)),
+        issuer,
+        record: recorder(root_store(&dir)),
+    };
+    let result = invite(&node, hosted, qr).await;
     node.close().await;
     eprintln!("{}", paired_notice(&result?));
     Ok(())
@@ -1312,19 +1315,27 @@ fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Pa
     Ok(passphrase)
 }
 
+struct Hosted<A, I, R> {
+    role: DeviceRole,
+    admit: A,
+    issuer: I,
+    record: R,
+}
+
 async fn invite(
     node: &Node,
-    role: DeviceRole,
-    admit: impl Fn(NodeId) -> Result<(), Error> + Send + Sync + 'static,
-    issuer: impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error>
-    + Send
-    + Sync
-    + 'static,
+    hosted: Hosted<
+        impl Fn(NodeId) -> Result<(), Error> + Send + Sync + 'static,
+        impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error> + Send + Sync + 'static,
+        impl Fn(&DeviceProof) -> Result<(), Error> + Send + Sync + 'static,
+    >,
     qr: Option<bool>,
 ) -> Result<DeviceName> {
     let events = node.events();
     let until = deadline(tokio::time::Instant::now());
-    let hosting = node.host_invite(role, admit, issuer).map_err(refuse_pair)?;
+    let hosting = node
+        .host_invite(hosted.role, hosted.admit, hosted.issuer, hosted.record)
+        .map_err(refuse_pair)?;
     let text = hosting.invite().to_text();
     let code = match qr {
         Some(invert) => Zeroizing::new(Matrix::of(&text)?.draw(invert)),
@@ -1525,7 +1536,7 @@ async fn pair_join(
         tokio::task::spawn_blocking(move || join_inputs(&key, &target, text, name, reset))
             .await??;
 
-    let joined = join_and_install(args, &invite, name, &path).await;
+    let joined = join_and_install(args, &invite, name).await;
     match (joined, moved) {
         (Ok(proof), moved) => {
             eprintln!("{}", install_notice(&proof, &path));
@@ -1543,22 +1554,16 @@ async fn join_and_install(
     args: NodeArgs,
     invite: &Invite,
     name: DeviceName,
-    path: &Path,
 ) -> Result<DeviceProof> {
     let node = bind(args).await?;
-    let own = node.id();
     let joined = node
         .join(invite, name, |code| eprintln!("{}", code_notice(code)))
         .await;
     node.close().await;
-    let proof = joined.map_err(refuse_pair)?;
-
-    let target = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        proof.install(&target, &own).map_err(refuse_proof)?;
-        anyhow::Ok(proof)
+    joined.map_err(|error| match pair_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => refuse_proof(error),
     })
-    .await?
 }
 
 struct ResetFirst {
@@ -1586,7 +1591,6 @@ fn join_inputs(
             let files = Files {
                 key: key_file,
                 proof: path,
-                list: &revoked_path(key_file),
                 root: &root,
             };
             let moved = reset_for_join(&files, yes, stdin().is_terminal(), |owner| {

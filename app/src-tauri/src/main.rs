@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 use crate::{
     bridge::IdentityState,
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
-    session::{AppEvent, InviteShown, Session, now},
+    session::{AppEvent, InviteShown, Probed, Session, now},
 };
 
 type Shared<'a> = State<'a, Arc<Session>>;
@@ -134,6 +134,28 @@ fn join_cancel(session: Shared<'_>) {
     session.join_cancel();
 }
 
+#[tauri::command]
+async fn devices_probe(session: Shared<'_>) -> Result<Probed, String> {
+    session.devices_probe().await
+}
+
+#[tauri::command]
+async fn device_remove(
+    session: Shared<'_>,
+    device: String,
+    name: String,
+    passphrase: String,
+) -> Result<IdentityState, String> {
+    session
+        .device_remove(device, name, Zeroizing::new(passphrase))
+        .await
+}
+
+#[tauri::command]
+async fn device_reset(session: Shared<'_>) -> Result<IdentityState, String> {
+    session.device_reset().await
+}
+
 fn main() -> tauri::Result<()> {
     let locations = Locations::from_env();
     let store = RootStore::new(&locations.root_dir);
@@ -161,7 +183,10 @@ fn main() -> tauri::Result<()> {
             invite_answer,
             invite_cancel,
             join,
-            join_cancel
+            join_cancel,
+            devices_probe,
+            device_remove,
+            device_reset
         ])
         .run(tauri::generate_context!())
 }

@@ -19,6 +19,7 @@ use crate::{
     device_proof::DeviceProof,
     error::{Error, Result},
     event::NetEvent,
+    hello::Handed,
     id::NodeId,
     own::{Origin, Own},
     pair::Pairing,
@@ -123,6 +124,19 @@ impl Syncer {
         }
         self.pairing.clear();
         self.endpoint.close().await;
+    }
+
+    pub(crate) async fn take_handed(self: Arc<Self>, mut handed: Handed) {
+        while let Some((peer, bytes)) = handed.recv().await {
+            let outcome = match RevocationList::from_canonical_bytes(&bytes) {
+                Ok(list) => match self.apply(list, Source::Peer(peer)).await {
+                    Ok(_) | Err(Error::ThisDeviceIsRevoked) => Ok(()),
+                    Err(error) => Err(refusal(&error)),
+                },
+                Err(_) => Err(MALFORMED),
+            };
+            self.report(peer, outcome);
+        }
     }
 
     pub(crate) async fn apply(
@@ -627,6 +641,7 @@ mod tests {
                 bundle_file: None,
                 share_file: None,
                 pending_shares: None,
+                registry_dir: None,
             })
             .await
             .unwrap()

@@ -1,11 +1,12 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { Device, IdentityState, Protection } from "./bridge";
+import type { Device, IdentityState, Probed, Protection } from "./bridge";
 import { Key, StateLine } from "./Identity";
 import { CodeStep, FinishStep, InviteFieldStep, Join } from "./Join";
 import { AskStep, InviteStep, Pair, PairedStep, QrCode, RequestStep } from "./Pair";
 import { Plant } from "./Plant";
+import { Remove, RemoveStep, Reset, ResetStep } from "./Remove";
 import { DRAWINGS, drawingFor } from "./roots/drawings";
 import { Screen } from "./Screen";
 import {
@@ -52,6 +53,7 @@ function present(change: Partial<Extract<IdentityState, { state: "present" }>> =
     proved: true,
     devices: [OWN],
     protection: PROTECTION,
+    after_removal: null,
     ...change,
   };
 }
@@ -180,6 +182,84 @@ describe("the screen of an identity", () => {
     expect(html.match(/<circle /g)).toHaveLength(2);
     expect(html).toContain(`cx="${drawing.tips[1]?.x}" cy="${drawing.tips[1]?.y}"`);
     expect(html).toContain("Online");
+  });
+
+  it("shows for each other device what the last check found, when it ran, and a way to remove it", () => {
+    const phone: Device = { node: `${OTHER}1`, name: "phone", role: "full", own: false };
+    const probed: Probed = {
+      at: 1_780_000_000,
+      devices: [
+        { node: OTHER, online: true, route: "direct", ms: 12, text: "Online, direct, 12 ms." },
+        { node: phone.node, online: false, route: null, ms: null, text: "Did not answer." },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <Screen
+        identity={present({ devices: [OWN, TABLET, phone] })}
+        node={{ state: "online", message: null }}
+        checking={{ busy: false, probed }}
+      />,
+    );
+
+    expect(html).toContain('<span class="reach online">Online, direct, 12 ms.</span>');
+    expect(html).toContain('<span class="reach">Did not answer.</span>');
+    expect(html).toMatch(/Checked at \d\d:\d\d</);
+    expect(html).toContain(`>${TEXT.checkAgain}</button>`);
+    expect(html.match(/>Remove…<\/button>/g)).toHaveLength(2);
+    expect(html.match(/<circle [^>]*class="device"/g)).toHaveLength(1);
+    expect(html.match(/<circle [^>]*class="device other"/g)).toHaveLength(1);
+    expect(html.match(/<circle [^>]*class="device other silent"/g)).toHaveLength(1);
+  });
+
+  it("says that a check runs or did not run yet, and draws those devices as empty dots", () => {
+    const at = (checking: { busy: boolean; probed: Probed | null }) =>
+      renderToStaticMarkup(
+        <Screen identity={present({ devices: [OWN, TABLET] })} checking={checking} />,
+      );
+
+    const before = at({ busy: false, probed: null });
+    const during = at({ busy: true, probed: null });
+
+    expect(before.match(new RegExp(TEXT.notChecked, "g"))).toHaveLength(2);
+    expect(before).toContain('class="device other silent"');
+    expect(during.match(new RegExp(`>${TEXT.checking}<`, "g"))).toHaveLength(2);
+    expect(during).toMatch(/<button [^>]*disabled=""[^>]*>Check again</);
+    expect(renderToStaticMarkup(<Screen identity={present()} />)).not.toContain(TEXT.checkAgain);
+  });
+
+  it("tells a removed device what happened and offers only the reset", () => {
+    const html = below(
+      renderToStaticMarkup(
+        <Screen
+          identity={present({ root: false, devices: [], protection: null })}
+          node={{ state: "removed", message: null }}
+        />,
+      ),
+    );
+
+    expect(html).toContain("This device was removed from your identity");
+    expect(html).toContain(`>${TEXT.reset}</button>`);
+    expect(html).not.toContain(TEXT.notRoot);
+    expect(html).not.toContain(TEXT.person);
+  });
+
+  it("offers the reset on a healthy device without the root keys, and never on the root machine", () => {
+    const device = renderToStaticMarkup(
+      <Screen
+        identity={present({ root: false, devices: [], protection: null })}
+        node={{ state: "online", message: null }}
+      />,
+    );
+    const root = renderToStaticMarkup(
+      <Screen
+        identity={present({ devices: [OWN, TABLET] })}
+        node={{ state: "removed", message: null }}
+      />,
+    );
+
+    expect(device).toContain(`>${TEXT.reset}…</button>`);
+    expect(root).not.toContain(TEXT.reset);
+    expect(root).not.toContain(TEXT.removedTitle);
   });
 
   it("gives a dot to the first seven devices only", () => {
@@ -479,6 +559,81 @@ describe("the steps of joining", () => {
     expect(html.match(/type="password"/g)).toHaveLength(1);
     expect(html).toContain('value="desk"');
     expect(html).toContain("Wrong passphrase.");
+  });
+});
+
+describe("the removal and the reset of a device", () => {
+  it("name the device, say what happens, and ask for its name and the passphrase", () => {
+    const html = renderToStaticMarkup(
+      <RemoveStep device={TABLET} advice={null} onDone={nothing} onCancel={nothing} />,
+    );
+
+    expect(html).toContain(">Remove kitchen tablet</h2>");
+    expect(html).toContain("loses access at once");
+    expect(html).toContain("cannot be undone");
+    expect(html).toContain("pair it again");
+    expect(html).toMatch(/<input [^>]*type="text"[^>]*name="device"[^>]*value=""/);
+    expect(html).toMatch(/<input [^>]*type="password"[^>]*name="passphrase"/);
+    expect(html).toContain(`>${TEXT.removeDone}</button>`);
+    expect(html).not.toContain('class="step-why advice"');
+  });
+
+  it("show the sentence of the core for quorum mode, with no action for it", () => {
+    const advice = "This identity is in quorum mode. A rotation of the root key makes that share useless.";
+    const html = renderToStaticMarkup(
+      <RemoveStep device={TABLET} advice={advice} onDone={nothing} onCancel={nothing} />,
+    );
+
+    expect(html).toContain(`<p class="step-why advice">${advice}</p>`);
+    expect(html.match(/<button /g)).toHaveLength(2);
+  });
+
+  it("show the refusal of a wrong name or passphrase", () => {
+    const html = renderToStaticMarkup(
+      <RemoveStep
+        device={TABLET}
+        advice={null}
+        refusal="The name does not match the name of the device."
+        onDone={nothing}
+        onCancel={nothing}
+      />,
+    );
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("The name does not match the name of the device.");
+  });
+
+  it("name what a reset deletes, and say that a healthy device stays in the list", () => {
+    const healthy = renderToStaticMarkup(
+      <ResetStep removed={false} onDone={nothing} onCancel={nothing} />,
+    );
+    const removed = renderToStaticMarkup(
+      <ResetStep removed onDone={nothing} onCancel={nothing} />,
+    );
+
+    for (const html of [healthy, removed]) {
+      expect(html).toContain("its key, its certificate of your identity");
+      expect(html).toContain("gets a new key");
+      expect(html).toContain(`>${TEXT.resetDone}</button>`);
+      expect(html).not.toContain("<input");
+    }
+    expect(healthy).toContain(TEXT.resetStillListed);
+    expect(removed).not.toContain(TEXT.resetStillListed);
+  });
+
+  it("render in the frame, with the mark and the ground line", () => {
+    const screens = [
+      renderToStaticMarkup(
+        <Remove device={TABLET} advice={null} onDone={nothing} onCancel={nothing} />,
+      ),
+      renderToStaticMarkup(<Reset removed onDone={nothing} onCancel={nothing} />),
+    ];
+
+    for (const html of screens) {
+      expect(html).toContain("THE NET");
+      expect(html).toContain('class="ground"');
+      expect(html).toContain('<section class="below steps">');
+    }
   });
 });
 

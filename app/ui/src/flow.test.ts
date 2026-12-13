@@ -1,18 +1,25 @@
 import { describe, expect, it } from "vitest";
 
+import type { IdentityState } from "./bridge";
 import {
   CLOSED,
+  type Checking,
   type Event,
   type Flow,
+  NOT_CHECKED,
   NO_JOINING,
   NO_PAIRING,
   type Pairing,
   type PairingEvent,
+  dotsOf,
   joinStep,
   joiningNext,
   next,
   pairingNext,
   plantStep,
+  probeKey,
+  reachOf,
+  withLeaving,
 } from "./flow";
 
 function run(events: Event[], from: Flow = CLOSED): Flow {
@@ -205,6 +212,75 @@ describe("the steps of adding a device", () => {
     for (const state of states) {
       expect(JSON.stringify(state)).not.toContain("passphrase");
     }
+  });
+});
+
+describe("the dots and the check of the devices", () => {
+  const own = { node: "aa", name: "desk", role: "full", own: true };
+  const tablet = { node: "bb", name: "tablet", role: "full", own: false };
+  const phone = { node: "cc", name: "phone", role: "full", own: false };
+  const reach = (node: string, online: boolean) => ({
+    node,
+    online,
+    route: null,
+    ms: null,
+    text: online ? "Online." : "Did not answer.",
+  });
+  const checked: Checking = {
+    busy: false,
+    probed: { at: 5, devices: [reach("bb", true), reach("cc", false)] },
+  };
+  const root: IdentityState = {
+    state: "present",
+    person: "tnp_a",
+    node: "aa",
+    name: "desk",
+    role: "full",
+    root: true,
+    proved: true,
+    devices: [own, tablet, phone],
+    protection: null,
+    after_removal: null,
+  };
+
+  it("fill the dot of this device and of each device that answered", () => {
+    expect(dotsOf([own, tablet, phone], checked)).toEqual([
+      { key: "aa", own: true, answered: true },
+      { key: "bb", own: false, answered: true },
+      { key: "cc", own: false, answered: false },
+    ]);
+    expect(dotsOf([own, tablet], NOT_CHECKED).map((dot) => dot.answered)).toEqual([true, false]);
+    expect(reachOf(checked, "cc")?.text).toBe("Did not answer.");
+    expect(reachOf(NOT_CHECKED, "cc")).toBeUndefined();
+  });
+
+  it("check only on the root machine, with a node that runs and another device to ask", () => {
+    expect(probeKey(root, "online")).toBe("bb cc");
+    expect(probeKey(root, "local")).toBe("bb cc");
+    expect(probeKey(root, "starting")).toBeNull();
+    expect(probeKey(root, "offline")).toBeNull();
+    expect(probeKey({ ...root, devices: [own] }, "online")).toBeNull();
+    expect(probeKey({ ...root, root: false }, "online")).toBeNull();
+    expect(probeKey({ ...root, proved: false }, "online")).toBeNull();
+    expect(probeKey({ state: "none" }, "online")).toBeNull();
+    expect(probeKey(null, "online")).toBeNull();
+    expect(probeKey({ ...root, devices: [own, phone] }, "online")).toBe("cc");
+  });
+
+  it("keep the dot of a removed device in its place while it fades", () => {
+    const before = dotsOf([own, tablet, phone], checked);
+    const after = dotsOf([own, phone], { busy: false, probed: { at: 6, devices: [reach("cc", true)] } });
+
+    expect(withLeaving(before, after)).toEqual({
+      dots: [
+        { key: "aa", own: true, answered: true },
+        { key: "bb", own: false, answered: true },
+        { key: "cc", own: false, answered: true },
+      ],
+      leaving: ["bb"],
+    });
+    expect(withLeaving(after, after)).toEqual({ dots: after, leaving: [] });
+    expect(withLeaving(after, before)).toEqual({ dots: before, leaving: [] });
   });
 });
 

@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use net_core::{
     DeviceProof, Discovery, Error, Identity, Locations, NodeConfig, NodeId, RelayAddr,
-    RevocationList, RootStore, RotationBundle,
+    RevocationList, RootStore,
 };
 
 use crate::output::{
@@ -15,7 +15,7 @@ use crate::output::{
 
 pub const TEXT_LIMIT: usize = 192 * 1024;
 
-fn beside(key_file: &Path) -> Locations {
+pub fn beside(key_file: &Path) -> Locations {
     Locations {
         key_file: key_file.to_path_buf(),
         root_dir: PathBuf::new(),
@@ -30,12 +30,9 @@ pub fn revoked_path(key_file: &Path) -> PathBuf {
     beside(key_file).revocation_file()
 }
 
+#[cfg(test)]
 pub fn bundle_path(key_file: &Path) -> PathBuf {
     beside(key_file).bundle_file()
-}
-
-pub fn share_path(key_file: &Path) -> PathBuf {
-    beside(key_file).share_file()
 }
 
 pub fn read_text(input: impl Read) -> Result<String> {
@@ -118,20 +115,10 @@ pub fn revocation(path: &Path, proof: Option<&DeviceProof>) -> Result<Option<Rev
 pub fn own_copy(
     list: &RevocationList,
     key_file: &Path,
-    path: &Path,
+    _path: &Path,
     own: NodeId,
 ) -> Result<bool, Error> {
-    let proof = match DeviceProof::load(&proof_path(key_file)) {
-        Ok(proof) => proof,
-        Err(Error::ProofMissing { .. }) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if proof.cert().node() != own {
-        return Ok(false);
-    }
-    list.verify(proof.log())?;
-    list.store(path)?;
-    Ok(true)
+    beside(key_file).keep_list(list, own)
 }
 
 pub fn seed_list(
@@ -139,69 +126,15 @@ pub fn seed_list(
     key_file: &Path,
     own: NodeId,
 ) -> Result<Option<RevocationList>> {
-    let Some(list) = store.revocation_list()? else {
-        return Ok(None);
-    };
-    let path = std::path::absolute(revoked_path(key_file))?;
-    let stale = match RevocationList::load(&path) {
-        Ok(current) => list.is_newer_than(&current),
-        Err(_) => true,
-    };
-    if stale && own_copy(&list, key_file, &path, own)? {
-        return Ok(Some(list));
-    }
-    Ok(None)
+    Ok(beside(key_file).seed_list(store, own)?)
 }
 
 pub fn refresh_own(store: &RootStore, key_file: &Path, own: NodeId) -> Result<bool, Error> {
-    let Some(new) = store
-        .rotation_bundle()?
-        .and_then(|bundle| bundle.proof_for(own))
-    else {
-        return Ok(false);
-    };
-    let path = proof_path(key_file);
-    let stored = match DeviceProof::load(&path) {
-        Ok(stored) => stored,
-        Err(Error::ProofMissing { .. }) => {
-            new.install(&path, &own)?;
-            return Ok(true);
-        }
-        Err(error) => return Err(error),
-    };
-    if stored.cert().node() != own || !new.log().is_longer_than(stored.log()) {
-        return Ok(false);
-    }
-    new.update(&path, &own)?;
-    Ok(true)
+    beside(key_file).refresh_proof(store, own)
 }
 
 pub fn seed_bundle(store: &RootStore, key_file: &Path, own: NodeId) -> Result<bool, Error> {
-    let Some(bundle) = store.rotation_bundle()? else {
-        return Ok(false);
-    };
-    let proof = match DeviceProof::load(&proof_path(key_file)) {
-        Ok(proof) => proof,
-        Err(Error::ProofMissing { .. }) => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if proof.cert().node() != own || proof.log() != bundle.log() {
-        return Ok(false);
-    }
-    let path = bundle_path(key_file);
-    if RotationBundle::load(&path).ok().flatten().as_ref() == Some(&bundle) {
-        return Ok(false);
-    }
-    bundle.store(&path)?;
-    Ok(true)
-}
-
-pub fn drop_bundle(key_file: &Path) {
-    let _ = std::fs::remove_file(bundle_path(key_file));
-}
-
-pub fn drop_share(key_file: &Path) {
-    let _ = std::fs::remove_file(share_path(key_file));
+    beside(key_file).seed_bundle(store, own)
 }
 
 pub fn catch_up(
@@ -209,13 +142,8 @@ pub fn catch_up(
     key_file: &Path,
     own: NodeId,
 ) -> Result<(bool, Option<RevocationList>)> {
-    let replaced = match refresh_own(store, key_file, own) {
-        Ok(replaced) => replaced,
-        Err(Error::NoRoot { .. }) => return Ok((false, None)),
-        Err(error) => return Err(error.into()),
-    };
-    seed_bundle(store, key_file, own)?;
-    Ok((replaced, seed_list(store, key_file, own)?))
+    let caught = beside(key_file).catch_up(store, own)?;
+    Ok((caught.proof_replaced, caught.list))
 }
 
 pub fn drop_outdated_list(key_file: &Path, proof: &DeviceProof) -> Result<bool> {
@@ -265,7 +193,7 @@ mod tests {
     };
 
     use super::{
-        TEXT_LIMIT, bundle_path, catch_up, drop_bundle, drop_outdated_list, installed, node_config,
+        TEXT_LIMIT, beside, bundle_path, catch_up, drop_outdated_list, installed, node_config,
         own_copy, proof_path, read_text, refresh_own, refuse_proof, revoked_path, seed_bundle,
         seed_list,
     };
@@ -872,9 +800,9 @@ mod tests {
             error.to_string().contains("is not a valid rotation bundle"),
             "{error}"
         );
-        drop_bundle(&key);
+        Identity::load_or_create(&key).unwrap();
+        beside(&key).reset_device().unwrap();
         assert!(!path.exists());
-        drop_bundle(&key);
     }
 
     #[test]

@@ -25,10 +25,16 @@ A device certificate has no expiry ([ADR 0004](0004-device-certificate.md)), so 
 - A stored list that is damaged or does not verify is an error. It is never read as "no device is revoked", and it is never replaced.
 - The root machine does not revoke itself. A person who wants that resets the machine (a later task).
 - The root machine keeps no record of the certificates that it issued. So it revokes every `NodeId` that it is given, also one that never had a certificate.
+- A node that refuses a revoked device of its own person hands it the signed list before it closes the connection (task 6.1.4). The device checks the list against its key log, stores it and stops, as with any list that names it. So a removed device can tell its person what happened.
+- The node hands the list only inside the hello and only after the peer showed a valid certificate of the same key log for its own `NodeId`. A peer that names another head of the key log, shows no certificate or shows a wrong one gets a plain rejection, as before. The node does not show its own certificate to a revoked device.
+- In the hello the node sends the two bytes `0xff 0xff` in the place of the length of its certificate, then the length of the list as a u32 and the list. A node that dials a revoked device sends the two bytes first, and the device answers with its certificate.
+- Only the hello hands the list to a revoked device. No node looks for revoked devices to tell them. The one exception is the desktop app of the root machine: it dials the device one time when the person removes it ([ADR 0009](0009-desktop-app.md)).
 
 ## Consequences
 
 - With a hybrid root key, a list with one node has 3455 bytes: 79 bytes of signed fields, 2 bytes of length and a signature of 3374 bytes. Each more node adds 32 bytes.
+- The handed list shows a revoked device the `NodeId` of each revoked device of the person, the number of the root key and the version of the list. It holds no names and no roles. Only a holder of a certificate of the same person, for the current root key, gets it. Such a device knew its person and the devices that it met. It did not know the keys of the other revoked devices.
+- After a rotation of the root key a revoked device has no certificate for the new key, so it gets a plain rejection and no list.
 - A node checks the list in the hello, after the proof and the person of the peer. A node that takes a newer list closes its open connections to the devices that the list revokes. A node that its own list names stops.
 - A device that has not received the newest list still accepts a revoked device. The devices of a person pass the list on: when two of them connect, the one with the higher version gives its list to the other, and a device that takes a newer list offers it on its open connections. Until a device meets a device that has the newest list, it does not know.
 - Revocation does not end. A list only grows, and a node cannot leave it. A device that comes back gets a new key and a new certificate.
