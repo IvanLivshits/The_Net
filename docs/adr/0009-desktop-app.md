@@ -152,7 +152,7 @@ The app uses no plugin of Tauri: no shell, no updater, no opener.
 - A device that was off when the person removed it does not learn of the removal from the app of the root machine. It learns of it when it dials an own device that has the list. Until then it shows its normal screen, and each device that has the list refuses it.
 - A device that stored its proof and lost the confirmation is not in the list before its next hello with the root machine. The app of that device dials the root machine after the join, so the time is short. Until then the person can remove that device only by its key, with `net device revoke`.
 - The check tells what this machine reached. A device behind a network that blocks the connection shows as not answering, also when it runs.
-- With three or more devices the identity screen is taller than the window, and the window scrolls.
+- "Add a device" is above the list of devices, so it stays in view when the list grows. The window shows three devices without a scroll. With more devices the list goes below the edge, and the window scrolls.
 - A build on Linux needs the development files of WebKitGTK 4.1. `app/README.md` lists the packages.
 - The app has its own checks. The checks and the CI of the main workspace do not build it. A CI job for the app comes with the installers (6.1.5).
 - The lock file of the app starts as a copy of the main lock file, so the core builds with the same versions of its dependencies in both. A person who updates one lock file checks the other.

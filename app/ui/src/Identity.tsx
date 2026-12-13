@@ -200,34 +200,41 @@ export function Identity({
   return (
     <div className="identity">
       <div className="identity-main">
-        <dl className="facts">
-          <div className="fact">
-            <dt>{TEXT.person}</dt>
-            <dd>
-              <Key value={identity.person} />
-            </dd>
-          </div>
-          {listed ? null : (
+        <div className="identity-top">
+          <dl className="facts">
             <div className="fact">
-              <dt>{TEXT.device}</dt>
-              {identity.node === null || !identity.proved ? (
-                <dd className="quiet">
-                  {identity.root ? TEXT.finishNotice : TEXT.noNode}
-                </dd>
-              ) : (
-                <dd>
-                  {identity.name === null || identity.name === "" ? null : (
-                    <span className="device-name">{identity.name}</span>
-                  )}
-                  {identity.role === null ? null : (
-                    <span className="quiet">{roleText(identity.role)}</span>
-                  )}
-                  <Key value={identity.node} />
-                </dd>
-              )}
+              <dt>{TEXT.person}</dt>
+              <dd>
+                <Key value={identity.person} />
+              </dd>
             </div>
-          )}
-        </dl>
+            {listed ? null : (
+              <div className="fact">
+                <dt>{TEXT.device}</dt>
+                {identity.node === null || !identity.proved ? (
+                  <dd className="quiet">
+                    {identity.root ? TEXT.finishNotice : TEXT.noNode}
+                  </dd>
+                ) : (
+                  <dd>
+                    {identity.name === null || identity.name === "" ? null : (
+                      <span className="device-name">{identity.name}</span>
+                    )}
+                    {identity.role === null ? null : (
+                      <span className="quiet">{roleText(identity.role)}</span>
+                    )}
+                    <Key value={identity.node} />
+                  </dd>
+                )}
+              </div>
+            )}
+          </dl>
+          {listed ? (
+            <button type="button" className="button outlined" onClick={onAdd}>
+              {TEXT.addDevice}
+            </button>
+          ) : null}
+        </div>
         {listed ? (
           <Devices
             devices={identity.devices}
@@ -236,7 +243,7 @@ export function Identity({
             onRemove={onRemove}
           />
         ) : null}
-        {listed || node === undefined || !identity.proved ? null : <StateLine node={node} />}
+        {node === undefined || !identity.proved ? null : <StateLine node={node} />}
         {identity.root ? null : <p className="quiet not-root">{TEXT.notRoot}</p>}
         {identity.root || !identity.proved ? null : (
           <button type="button" className="link" onClick={onReset}>
@@ -247,14 +254,6 @@ export function Identity({
           <button type="button" className="button filled" onClick={onFinish}>
             {TEXT.finishTitle}
           </button>
-        ) : null}
-        {listed ? (
-          <div className="identity-foot">
-            <button type="button" className="button outlined" onClick={onAdd}>
-              {TEXT.addDevice}
-            </button>
-            {node === undefined ? null : <StateLine node={node} />}
-          </div>
         ) : null}
       </div>
       {identity.protection === null ? null : <ProtectionFacts protection={identity.protection} />}

@@ -677,8 +677,8 @@ body {
 .device-row {
   flex-direction: column;
   align-items: stretch;
-  gap: 2px;
-  padding: 6px 0;
+  gap: 0;
+  padding: 4px 0;
   border-top: var(--line) solid color-mix(in srgb, var(--ink) 24%, transparent);
 }
 
@@ -742,15 +742,17 @@ body {
   }
 }
 
-.identity-foot {
+.identity-top {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 2px;
+}
+
+.identity-top .facts {
+  min-width: 0;
 }
 
 .identity-main {
-  gap: 12px;
+  gap: 8px;
 }
