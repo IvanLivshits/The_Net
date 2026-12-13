@@ -215,10 +215,12 @@ mod tests {
                 "{error}"
             );
         }
-        assert!(matches!(
-            RotationBundle::load(&dir.file("")).unwrap_err(),
-            Error::ReadFile { .. }
-        ));
+        let directory = RotationBundle::load(&dir.file(""));
+        assert!(
+            matches!(directory, Err(Error::ReadFile { .. }))
+                || (cfg!(windows) && matches!(directory, Ok(None))),
+            "{directory:?}"
+        );
         assert!(matches!(
             bundle().store(&dir.file("absent").join("node.bundle")),
             Err(Error::WriteFile { .. })

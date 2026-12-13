@@ -81,6 +81,8 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 - Permissions: on Linux and macOS the core makes its directories with mode 0700 and its files with 0600. On Windows the core sets no permission, and the files get the access rules of the profile directory of the user. The check of an open directory finds nothing on Windows: it gives no warning there, so it gives no false warning.
 - Name hint: `HOSTNAME`, then the file `/proc/sys/kernel/hostname` on Linux, then `COMPUTERNAME`. The bridge starts no process. On macOS none of them exists, and the field starts empty.
 - Paths in messages come from the path type of Rust, so they have the separator of the system.
+- Errors of files: on Windows the system answers "not found" when a directory lies in the place of a file, or when a file lies in the place of a directory. So the core says there that the proof, the list or the identity does not exist, and it takes a directory in the place of a rotation bundle as no bundle. On Linux and macOS the core says that it cannot read the file. Four tests of the core accept both answers on Windows.
+- The command line asks for a secret on the terminal of the process, also when standard input is not a terminal. On Windows a process has a console more often. The tests of the command line start `net` without a console there.
 - The dark theme follows the system through `prefers-color-scheme`. The window has sizes in logical pixels, and the fonts are in the bundle.
 - The copy of an invite uses the clipboard of the web view.
 

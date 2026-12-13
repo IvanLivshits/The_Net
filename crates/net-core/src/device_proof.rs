@@ -894,7 +894,11 @@ mod tests {
         assert!(matches!(error, Error::InvalidDeviceProof(_)), "{error}");
 
         let error = DeviceProof::load(&dir.file("")).unwrap_err();
-        assert!(matches!(error, Error::ReadFile { .. }), "{error}");
+        assert!(
+            matches!(error, Error::ReadFile { .. })
+                || (cfg!(windows) && matches!(error, Error::ProofMissing { .. })),
+            "{error}"
+        );
     }
 
     #[test]
