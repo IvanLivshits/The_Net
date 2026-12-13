@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use net_core::{
     DeviceProof, DeviceRole, Direction, Discovery, Error, Events, Identity, Invite, LocalDirectory,
-    NetEvent, Node, NodeConfig, Passphrase, RootStore, RotationBundle, Route,
+    NetEvent, Node, NodeConfig, NodeId, Passphrase, RootStore, RotationBundle, Route,
 };
 
 async fn node(directory: &LocalDirectory) -> Node {
@@ -35,6 +35,25 @@ async fn wait_for(events: &mut Events, wanted: NetEvent) {
     tokio::time::timeout(Duration::from_secs(5), waiting)
         .await
         .unwrap_or_else(|_| panic!("no {wanted:?} within 5 s"));
+}
+
+async fn pairing_ended(events: &mut Events, device: NodeId) {
+    let waiting = async {
+        while let Some(event) = events.next().await {
+            match event {
+                NetEvent::Paired { peer, .. } | NetEvent::PairFailed { peer, .. }
+                    if peer == device =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("the node closed before the pairing ended");
+    };
+    tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the pairing did not end within 10 s");
 }
 
 #[tokio::test]
@@ -257,6 +276,7 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
             )
             .unwrap();
         let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+        let mut events = root.events();
         let joining = device.join(&invite, name.parse().unwrap(), |_| {});
         let approving = async {
             if let Ok(request) = hosting.request().await {
@@ -266,6 +286,7 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
         };
         let (proof, ()) = tokio::join!(joining, approving);
         let id = device.id();
+        pairing_ended(&mut events, id).await;
         device.close().await;
         (id, proof)
     };
@@ -372,6 +393,7 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             )
             .unwrap();
         let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
+        let mut events = root.events();
         let joining = device.join(&invite, "tablet".parse().unwrap(), |_| {});
         let answering = async {
             if let Ok(request) = hosting.request().await {
@@ -385,6 +407,7 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
         };
         let (proof, ()) = tokio::join!(joining, answering);
         let id = device.id();
+        pairing_ended(&mut events, id).await;
         device.close().await;
         (id, proof)
     };
@@ -479,6 +502,7 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
         .unwrap();
     let invite = Invite::parse(&hosting.invite().to_text()).unwrap();
     let shown = std::sync::Mutex::new(None);
+    let mut events = root.events();
 
     let joining = joiner.join(&invite, "laptop".parse().unwrap(), |code| {
         *shown.lock().unwrap() = Some(code.to_string());
@@ -492,6 +516,14 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
     };
     let (proof, code) = tokio::join!(joining, approving);
     let proof = proof.unwrap();
+    wait_for(
+        &mut events,
+        NetEvent::Paired {
+            peer: joiner.id(),
+            name: "laptop".parse().unwrap(),
+        },
+    )
+    .await;
     let devices = RootStore::new(&dir).devices().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
