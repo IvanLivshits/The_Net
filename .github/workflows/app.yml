@@ -1,0 +1,143 @@
+name: app
+
+# Each action is pinned to a commit hash. A tag can be moved to other code, and
+# a hash cannot. The comment after a hash names the version that it had.
+
+on:
+  pull_request:
+    paths:
+      - app/**
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/app.yml
+  push:
+    branches: [main]
+    paths:
+      - app/**
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/app.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  app:
+    name: app on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python: python3
+            icons: --check
+          - os: macos-15
+            python: python3
+            icons: --twice
+          - os: windows-2025
+            python: python
+            icons: --twice
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Install the web view of Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/ui/package-lock.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            app/target
+          key: app-${{ matrix.os }}-${{ hashFiles('app/Cargo.lock') }}
+          restore-keys: app-${{ matrix.os }}-
+
+      - name: Install the packages of the front end
+        working-directory: app/ui
+        run: npm ci
+
+      - name: Check
+        working-directory: app/ui
+        run: npm run check
+
+      - name: Icons
+        run: ${{ matrix.python }} app/ui/assets-src/icon/icon.py ${{ matrix.icons }}
+
+      - name: Debug build
+        working-directory: app
+        run: npx --prefix ui tauri build --debug --no-bundle
+
+      - name: Release build
+        working-directory: app/ui
+        run: npm run app:build
+
+      - name: Check the release binary and the front end
+        working-directory: app/ui
+        run: npm run check:release
+
+  core:
+    name: core on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: core-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: core-${{ matrix.os }}-
+
+      - name: Test
+        run: cargo test --workspace --locked

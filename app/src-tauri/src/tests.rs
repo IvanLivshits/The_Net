@@ -564,11 +564,11 @@ fn no_error_and_no_debug_text_holds_the_passphrase_or_the_phrase() {
 fn the_name_hint_is_the_first_name_that_the_core_accepts() {
     let text = |text: &str| Some(text.to_string());
 
-    assert_eq!(name_hint(text("desk"), text("tower")), "desk");
-    assert_eq!(name_hint(None, text(" tower\n")), "tower");
-    assert_eq!(name_hint(text("  "), text("tower")), "tower");
-    assert_eq!(name_hint(text(&"n".repeat(65)), None), "");
-    assert_eq!(name_hint(None, None), "");
+    assert_eq!(name_hint([text("desk"), text("tower")]), "desk");
+    assert_eq!(name_hint([None, text(" tower\n")]), "tower");
+    assert_eq!(name_hint([text("  "), text("tower")]), "tower");
+    assert_eq!(name_hint([text(&"n".repeat(65)), None]), "");
+    assert_eq!(name_hint([None, None]), "");
 }
 
 #[test]

@@ -174,9 +174,10 @@ pub fn finish(
     Ok(read_identity(store, locations, now))
 }
 
-pub fn name_hint(host: Option<String>, computer: Option<String>) -> String {
-    host.into_iter()
-        .chain(computer)
+pub fn name_hint<const N: usize>(names: [Option<String>; N]) -> String {
+    names
+        .into_iter()
+        .flatten()
         .map(|name| name.trim().to_string())
         .find(|name| !name.is_empty() && DeviceName::try_from(name.clone()).is_ok())
         .unwrap_or_default()

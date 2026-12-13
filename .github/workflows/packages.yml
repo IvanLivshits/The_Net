@@ -1,0 +1,165 @@
+name: packages
+
+# Builds the packages of the app and puts them into a draft release. A person
+# publishes the release by hand. Each action is pinned to a commit hash: a tag
+# can be moved to other code, and a hash cannot.
+
+on:
+  push:
+    tags: ["app-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux
+            os: ubuntu-22.04
+            bundles: appimage,deb
+            target: ""
+          - system: macos
+            os: macos-15
+            bundles: dmg
+            target: universal-apple-darwin
+          - system: windows
+            os: windows-2025
+            bundles: nsis
+            target: ""
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the version and compare it with the tag
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: bash app/scripts/version.sh "$REF_TYPE" "$REF_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [ "${{ matrix.target }}" = universal-apple-darwin ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - name: Install the web view of Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev file
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install the packages of the front end
+        working-directory: app/ui
+        run: npm ci
+
+      - name: Build the packages
+        working-directory: app
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            npx --prefix ui tauri build --bundles "${{ matrix.bundles }}" --target "${{ matrix.target }}"
+          else
+            npx --prefix ui tauri build --bundles "${{ matrix.bundles }}"
+          fi
+
+      - name: Check the release binary and the front end
+        working-directory: app/ui
+        run: |
+          binary=the-net
+          if [ "${{ runner.os }}" = Windows ]; then binary=the-net.exe; fi
+          npm run check:release -- "../target/${{ matrix.target }}/release/$binary"
+
+      - name: Collect the packages and their SHA-256
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash app/scripts/collect.sh "$VERSION" "app/target/${{ matrix.target }}/release/bundle" out
+
+      - name: List the tools that the bundler downloaded
+        run: |
+          for dir in "$HOME/.cache/tauri" "$LOCALAPPDATA/tauri" "$HOME/Library/Caches/tauri"; do
+            [ -d "$dir" ] || continue
+            echo "tools in $dir"
+            find "$dir" -maxdepth 2 -type f | sort | while read -r file; do
+              if command -v sha256sum >/dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi
+            done
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.system }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: bash app/scripts/version.sh "$REF_TYPE" "$REF_NAME" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          pattern: packages-*
+          merge-multiple: true
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          {
+            echo "Packages of the app, version $VERSION. They are not signed."
+            echo "app/README.md tells how to check a file, how to install it and how to open it."
+            echo
+            echo '```'
+            cat out/*.sha256
+            echo '```'
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+          gh release create "$TAG" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "The Net app $VERSION" \
+            --notes-file notes.md
