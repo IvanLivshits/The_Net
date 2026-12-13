@@ -38,8 +38,16 @@ fn binary() -> Command {
         .env_remove("RUST_LIB_BACKTRACE")
         .env("NET_TEST_SMALL_RECOVERY", "1")
         .env("NET_RECOVERY_PHRASE", PHRASE);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(DETACHED_PROCESS);
+    }
     command
 }
+
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 const PHRASE: &str = "abacus abdomen abide ablaze able abnormal abrasive";
 
