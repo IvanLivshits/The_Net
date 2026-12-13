@@ -33,12 +33,15 @@ fn events(session: Shared<'_>, channel: Channel<AppEvent>) {
     }));
 }
 
+const KERNEL_HOSTNAME: &str = "/proc/sys/kernel/hostname";
+
 #[tauri::command]
 fn name_hint() -> String {
-    hint_from(
+    hint_from([
         std::env::var("HOSTNAME").ok(),
+        std::fs::read_to_string(KERNEL_HOSTNAME).ok(),
         std::env::var("COMPUTERNAME").ok(),
-    )
+    ])
 }
 
 #[tauri::command]

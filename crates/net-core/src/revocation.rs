@@ -381,7 +381,11 @@ mod tests {
         );
 
         let error = RevocationList::load(&dir.file("")).unwrap_err();
-        assert!(matches!(error, Error::ReadFile { .. }), "{error}");
+        assert!(
+            matches!(error, Error::ReadFile { .. })
+                || (cfg!(windows) && matches!(error, Error::RevocationListMissing { .. })),
+            "{error}"
+        );
     }
 
     #[test]

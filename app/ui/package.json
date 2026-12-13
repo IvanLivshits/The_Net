@@ -1,7 +1,6 @@
 {
   "name": "the-net-ui",
   "private": true,
-  "version": "0.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,8 +8,10 @@
     "typecheck": "tsc --noEmit",
     "test": "vite build && vitest run",
     "tauri": "tauri",
-    "app": "cd .. && tauri dev",
+    "app": "cd .. && tauri dev --config src-tauri/tauri.dev.conf.json",
     "app:build": "cd .. && tauri build --no-bundle",
+    "app:bundle": "cd .. && tauri build",
+    "check:release": "node scripts/check-release.mjs",
     "check:rust": "cd .. && cargo fmt --all --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked",
     "check:ui": "npm run typecheck && npm test",
     "check": "npm run check:ui && npm run check:rust"

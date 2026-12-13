@@ -2108,7 +2108,8 @@ mod tests {
             store.save_record(&record()).unwrap_err(),
         ] {
             assert!(
-                matches!(error, Error::ReadFile { .. } | Error::WriteFile { .. }),
+                matches!(error, Error::ReadFile { .. } | Error::WriteFile { .. })
+                    || (cfg!(windows) && matches!(error, Error::NoRoot { .. })),
                 "{error}"
             );
             assert!(!error.to_string().contains("key"), "{error}");

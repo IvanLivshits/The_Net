@@ -1,0 +1,95 @@
+# 0010: packages of the app
+
+## Context
+
+The first live tests run on the desktop app ([ADR 0009](0009-desktop-app.md)) on Linux, macOS and Windows. The testers are friends, and they need a file to install. The rule of the project stays: no server of another party is in the path by default. The app and its installers download nothing silently, send no telemetry and have no update check.
+
+Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
+
+## Decision
+
+### CI of the app
+
+- The workflow `app.yml` runs for a change under `app/` or `crates/`. It runs on Ubuntu, macOS and Windows. It runs the one command of the app (`npm run check`), a debug build, a release build and the check of the release.
+- The same workflow runs the tests of the main workspace on macOS and Windows. The workflow `ci.yml` runs them on Ubuntu.
+- The workflows of the app use only actions of GitHub (`actions/checkout`, `setup-node`, `cache`, `upload-artifact`, `download-artifact`). Each one is pinned to a commit hash. A tag can be moved to other code, and a hash cannot. A comment gives the version of each hash.
+- The workflows need no secret. `app.yml` can only read the repository.
+
+### Packages
+
+- The workflow `packages.yml` starts from a tag `app-v<version>` or by hand. It builds with the bundler of Tauri and puts the files into a draft release. A person publishes the release by hand.
+- The tag must name the version of the app: `app-v0.1.0`, or `app-v0.1.0-` and a text for a trial. Another tag fails the build.
+- Only the last job can write to the repository. It makes the release with the `gh` command of the runner and the token of the run.
+- Each package has a file with its SHA-256, in the form that `sha256sum -c` reads. The notes of the release list all the sums.
+- Linux: an AppImage and a `.deb`, for x86-64. The build runs on Ubuntu 22.04, so the AppImage starts on systems with glibc 2.35 or later.
+- macOS: one universal `.dmg` for Apple silicon and Intel. A tester does not have to know the processor of the machine. The cost is the size: the file holds the program two times.
+- Windows: an NSIS installer. It installs for one user and needs no administrator. An `.msi` needs the WiX tools and installs for the machine.
+
+### WebView2 on Windows
+
+- The app needs the WebView2 Runtime of Microsoft. Windows 11 has it. Windows 10 has it on almost every machine, because Microsoft installs it with updates.
+- The installer does not download WebView2 and does not hold it. The offline installer of WebView2 adds about 127 MB to each installer of the app.
+- When WebView2 is missing, the installer says so, says that it downloads nothing, names what to install, and stops. It installs nothing. The hook is `app/src-tauri/windows/hooks.nsh`.
+- If a person removes WebView2 after the installation, the app does not start. The app shows no message of its own then.
+
+### No code signing
+
+- The packages are not signed and not notarised. The app says nothing about this, so `app/README.md` gives the steps.
+- macOS marks a downloaded file. At the first start it refuses the app: it says that Apple could not verify it. On macOS 15 the person opens System Settings, Privacy & Security, and chooses "Open Anyway". On older versions the person opens the app from the context menu.
+- The bundle has an ad-hoc signature (`signingIdentity: "-"`). It names no person and needs no certificate. Apple silicon does not run code without a signature, and without it macOS can say that the app is damaged.
+- Windows shows "Windows protected your PC" from SmartScreen at the first start of the installer. The person chooses "More info" and "Run anyway". A browser can also warn about the download.
+- Linux shows nothing.
+- Signing needs these things later, and none of them is done:
+  - macOS: a membership of the Apple Developer Program (99 USD each year), a "Developer ID Application" certificate, and notarisation. The secrets are the certificate with its password, and an API key of App Store Connect or an app password of the Apple account.
+  - Windows: a code signing certificate (a few hundred USD each year), which is kept on a hardware token or in a cloud HSM, or a signing service such as Azure Trusted Signing with its monthly price. The secrets are the access to that key. SmartScreen can still warn until the certificate has a reputation.
+
+### Tools that the bundler downloads
+
+The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while it builds. This happens on the runner of the CI, and on a machine of a developer who builds a package. It does not happen on the machine of a person who installs a package.
+
+| Tool | For | From | Checked by a hash in the bundler |
+|---|---|---|---|
+| NSIS 3.13 | Windows installer | `github.com/tauri-apps/binary-releases` | Yes, SHA-1 |
+| `nsis_tauri_utils` 0.6.1 | Windows installer | `github.com/tauri-apps/nsis-tauri-utils` | Yes, SHA-256 |
+| `linuxdeploy` | AppImage | `github.com/tauri-apps/binary-releases` | No |
+| `AppRun` | AppImage | `github.com/tauri-apps/binary-releases` | No |
+| `linuxdeploy-plugin-appimage` | AppImage | `github.com/linuxdeploy/linuxdeploy-plugin-appimage`, release `continuous` | No |
+| `libgsttauriasset.so` 0.0.2 | `.deb` | `github.com/tauri-apps/tauri-gstreamer-plugin` | Yes, SHA-256 |
+
+- Most of these tools only build a package. Three parts go into a package and so reach the person: `AppRun` and the runtime of the AppImage are in the AppImage, the plugin `nsis_tauri_utils` is in the Windows installer, and `libgsttauriasset.so` is in the `.deb`.
+- `libgsttauriasset.so` is a GStreamer plugin that plays media from the app. The app plays no media. The bundler adds the file to each `.deb` and has no switch for it.
+- The AppImage tools have no hash check, and the release `continuous` changes. The workflow prints the SHA-256 of each downloaded tool in its log, so a build can be compared with another.
+- The `.dmg` needs no download.
+
+### What is in a package
+
+- The version of the app is in one place: `[workspace.package]` of `app/Cargo.toml`. The configuration of Tauri and `package.json` have no version.
+- The settings for development are in `tauri.dev.conf.json`: the address of the development server and its content security policy. Only `npm run app` reads that file. So the release binary does not hold the address.
+- `npm run check:release` reads the release binary and the built front end. It fails if the binary holds `NET_TEST_SMALL_RECOVERY` or the address of the development server. It fails if the front end holds a source map, a test, a source file or a font licence less. The CI runs it on each system.
+- The licences of the fonts are in the front end and also as files next to the app, in `licenses`.
+- The app has no developer tools: the `devtools` feature of Tauri is off.
+
+### The icon
+
+- The script `app/ui/assets-src/icon/icon.py` draws the icon set from the drawing `roots-03.svg`: the roots under the ground line on the fog colour, with one dot in the accent colour. The icon has no text.
+- The script needs only Python 3. It writes the PNG files, the `.ico` and the `.icns` itself. Two runs give the same bytes, and the CI checks this on each system. On Linux the CI also compares the result with the files in the repository.
+- The icon of macOS has the round shape with a margin. The icons of Windows and Linux fill the square. Sizes up to 48 px show a larger part of the roots, because the whole drawing is not readable there.
+
+### Differences between the systems
+
+- Default directory: `.thenet` in the home directory. That is `HOME`, and `USERPROFILE` when `HOME` is not set, which is the usual case for an app on Windows.
+- Permissions: on Linux and macOS the core makes its directories with mode 0700 and its files with 0600. On Windows the core sets no permission, and the files get the access rules of the profile directory of the user. The check of an open directory finds nothing on Windows: it gives no warning there, so it gives no false warning.
+- Name hint: `HOSTNAME`, then the file `/proc/sys/kernel/hostname` on Linux, then `COMPUTERNAME`. The bridge starts no process. On macOS none of them exists, and the field starts empty.
+- Paths in messages come from the path type of Rust, so they have the separator of the system.
+- Errors of files: on Windows the system answers "not found" when a directory lies in the place of a file, or when a file lies in the place of a directory. So the core says there that the proof, the list or the identity does not exist, and it takes a directory in the place of a rotation bundle as no bundle. On Linux and macOS the core says that it cannot read the file. Four tests of the core accept both answers on Windows.
+- The command line asks for a secret on the terminal of the process, also when standard input is not a terminal. On Windows a process has a console more often. The tests of the command line start `net` without a console there.
+- The dark theme follows the system through `prefers-color-scheme`. The window has sizes in logical pixels, and the fonts are in the bundle.
+- The copy of an invite uses the clipboard of the web view.
+
+## Consequences
+
+- The maintainer tests the app by hand on macOS and Windows. The CI builds and tests there, but it opens no window.
+- A person who installs the app trusts the download, and can only compare the SHA-256 with the release page. A signature would tell more.
+- The packages for Linux are for x86-64 only. The universal `.dmg` is about two times as large as a `.dmg` for one processor.
+- A new version of the Tauri CLI can download other tools. A person who updates it reads the table above again.
+- The repository has no licence file. The packages carry only the licences of the fonts.

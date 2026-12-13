@@ -38,8 +38,16 @@ fn binary() -> Command {
         .env_remove("RUST_LIB_BACKTRACE")
         .env("NET_TEST_SMALL_RECOVERY", "1")
         .env("NET_RECOVERY_PHRASE", PHRASE);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(DETACHED_PROCESS);
+    }
     command
 }
+
+#[cfg(windows)]
+const DETACHED_PROCESS: u32 = 0x0000_0008;
 
 const PHRASE: &str = "abacus abdomen abide ablaze able abnormal abrasive";
 
@@ -540,8 +548,11 @@ fn root_init_prints_a_relative_directory_as_an_absolute_path() {
 
     assert!(output.status.success(), "{}", stderr(&output));
     let expected = dir.file("people").join("me");
+    let resolved = dir.0.canonicalize().unwrap().join("people").join("me");
+    let printed =
+        |dir: &Path| stderr(&output).contains(&format!("Root keys stored in {}", dir.display()));
     assert!(
-        stderr(&output).contains(&format!("Root keys stored in {}", expected.display())),
+        printed(&expected) || printed(&resolved),
         "{}",
         stderr(&output)
     );

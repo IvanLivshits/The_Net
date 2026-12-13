@@ -603,9 +603,9 @@ mod tests {
         NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED, access_line, current_route_text,
         dial_event_line, dial_refusal, ends_the_node, event_line, export_warning, file_exists,
         identity_exists, import_notice, import_prompt, input_refusal, install_notice, issue_notice,
-        list_without_proof, ms, not_replaced, open_directory_warning, passphrase_refusal,
-        peer_line, person_line, ping_line, proof_refusal, proof_text, revocation_refusal,
-        revoked_line, root_refusal, route_text, save_refusal, show_text,
+        list_without_proof, ms, not_replaced, passphrase_refusal, peer_line, person_line,
+        ping_line, proof_refusal, proof_text, revocation_refusal, revoked_line, root_refusal,
+        route_text, save_refusal, show_text,
     };
 
     #[test]
@@ -1601,7 +1601,7 @@ mod tests {
             set(0o775);
             let found = net_core::OpenDirectory::check(&dir).unwrap();
             assert_eq!(
-                open_directory_warning(&found),
+                super::open_directory_warning(&found),
                 format!(
                     "warning: {dir} can be written by other users of this machine (mode 775). \
                      Someone who writes it can replace your keys. Fix it: chmod go-w {dir}",
