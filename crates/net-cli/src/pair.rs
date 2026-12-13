@@ -326,9 +326,9 @@ mod tests {
     use tokio::{sync::mpsc::unbounded_channel, time::Instant};
 
     use super::{
-        Answer, Console, Decision, Own, Question, clean_name, command_output, confirmed, deadline,
-        decide, forward, host, host_name, issuer, name_from, not_revoked, own_proof, parse_answer,
-        recorder, unlocked, verdict,
+        Answer, Console, Decision, Own, Question, clean_name, confirmed, deadline, decide, forward,
+        host, host_name, issuer, name_from, not_revoked, own_proof, parse_answer, recorder,
+        unlocked, verdict,
     };
     use crate::{
         pair_output::{BAD_NAME, TOO_LATE},
@@ -429,9 +429,9 @@ mod tests {
         failing.args(["-c", "echo kitchen; exit 3"]);
         let missing = std::process::Command::new("net-no-such-command-for-the-test");
 
-        assert_eq!(command_output(echo).as_deref(), Some("kitchen\n"));
-        assert_eq!(command_output(failing), None);
-        assert_eq!(command_output(missing), None);
+        assert_eq!(super::command_output(echo).as_deref(), Some("kitchen\n"));
+        assert_eq!(super::command_output(failing), None);
+        assert_eq!(super::command_output(missing), None);
     }
 
     #[test]

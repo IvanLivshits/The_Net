@@ -35,10 +35,11 @@ for file in the-net_*; do
   [ -f "$file" ] || continue
   case "$file" in *.sha256) continue ;; esac
   if command -v sha256sum >/dev/null; then
-    sha256sum "$file" > "$file.sha256"
+    sum=$(sha256sum "$file")
   else
-    shasum -a 256 "$file" > "$file.sha256"
+    sum=$(shasum -a 256 "$file")
   fi
+  printf '%s  %s\n' "${sum%% *}" "$file" > "$file.sha256"
   cat "$file.sha256"
   count=$((count + 1))
 done

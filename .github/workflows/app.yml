@@ -38,6 +38,7 @@ jobs:
   app:
     name: app on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -109,9 +110,10 @@ jobs:
         working-directory: app/ui
         run: npm run check:release
 
-  core:
-    name: core on ${{ matrix.os }}
+  workspace:
+    name: workspace on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -126,7 +128,7 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -136,8 +138,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: core-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: core-${{ matrix.os }}-
+          key: workspace-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: workspace-${{ matrix.os }}-
 
-      - name: Test
-        run: cargo test --workspace --locked
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test the core
+        run: cargo test -p net-core --locked
+
+      - name: Test the command line
+        timeout-minutes: 20
+        run: cargo test -p net-cli --locked
