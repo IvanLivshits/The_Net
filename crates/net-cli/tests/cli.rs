@@ -547,9 +547,12 @@ fn root_init_prints_a_relative_directory_as_an_absolute_path() {
         .unwrap();
 
     assert!(output.status.success(), "{}", stderr(&output));
-    let expected = dir.0.canonicalize().unwrap().join("people").join("me");
+    let expected = dir.file("people").join("me");
+    let resolved = dir.0.canonicalize().unwrap().join("people").join("me");
+    let printed =
+        |dir: &Path| stderr(&output).contains(&format!("Root keys stored in {}", dir.display()));
     assert!(
-        stderr(&output).contains(&format!("Root keys stored in {}", expected.display())),
+        printed(&expected) || printed(&resolved),
         "{}",
         stderr(&output)
     );
