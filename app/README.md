@@ -36,9 +36,91 @@ Build the release binary. It is `app/target/release/the-net` (`the-net.exe` on W
 npm run app:build
 ```
 
-Installers are not built yet.
+Build the packages of your system: an AppImage and a `.deb` on Linux, a `.dmg` on macOS, an installer on Windows. They are in `app/target/release/bundle`. The bundler downloads its tools for this, and [ADR 0010](../docs/adr/0010-app-packages.md) lists them.
+
+```
+npm run app:bundle
+```
 
 To try the app on another identity, set `NET_KEY_FILE` and `NET_ROOT_DIR`, as for the `net` command.
+
+## Install a package
+
+The packages are on the release page of the repository. They are not signed, so macOS and Windows warn at the first start. The app has no update check: a new version is a new download.
+
+| System | File |
+|---|---|
+| Linux, Debian or Ubuntu | `the-net_<version>_linux_amd64.deb` |
+| Linux, other | `the-net_<version>_linux_x86_64.AppImage` |
+| macOS 10.15 or later, Apple silicon or Intel | `the-net_<version>_macos_universal.dmg` |
+| Windows 10 or 11, 64-bit | `the-net_<version>_windows_x64-setup.exe` |
+
+### Check the file
+
+Each package has a file with the same name and `.sha256` at the end. Download both into one directory. The release page also shows the sums.
+
+- Linux: `sha256sum -c the-net_<version>_linux_amd64.deb.sha256`
+- macOS: `shasum -a 256 -c the-net_<version>_macos_universal.dmg.sha256`
+- Windows, in PowerShell: `Get-FileHash the-net_<version>_windows_x64-setup.exe`. Compare the result with the sum in the `.sha256` file. PowerShell shows capital letters, and the file has small letters.
+
+The check must say `OK`, or the two sums must be equal. If not, do not open the file.
+
+### Linux
+
+- `.deb`: `sudo apt install ./the-net_<version>_linux_amd64.deb`. Start "The Net" from the menu, or run `the-net`.
+- AppImage: `chmod +x the-net_<version>_linux_x86_64.AppImage`, then start the file. It needs FUSE 2: on Ubuntu 24.04 that is `sudo apt install libfuse2t64`. Without FUSE, start it with `--appimage-extract-and-run`.
+
+### macOS
+
+1. Open the `.dmg` and move "The Net" to Applications.
+2. Start the app. macOS says that it could not verify the app. Choose "Done".
+3. Open System Settings, then Privacy & Security. Near the end of the page, find "The Net" and choose "Open Anyway". Give your password.
+4. Start the app again and choose "Open Anyway".
+
+On macOS 14 or earlier, steps 2 to 4 are shorter: hold Control, click the app, choose "Open", and choose "Open" again.
+
+If macOS says that the app is damaged, run this command in Terminal and start the app again:
+
+```
+xattr -dr com.apple.quarantine "/Applications/The Net.app"
+```
+
+### Windows
+
+1. Start the installer. Windows shows "Windows protected your PC". Choose "More info", then "Run anyway".
+2. The installer needs no administrator. It installs for your user.
+3. The app needs the WebView2 Runtime of Microsoft. Windows 11 has it, and almost every Windows 10 has it. If it is missing, the installer says so and stops. It downloads nothing. Install the "Evergreen Standalone Installer" of WebView2 from Microsoft, then start the installer again.
+
+### Remove the app and its data
+
+The identity is not in the app. It is in the directory `.thenet` of your home directory: the keys of this device, and the root keys on the root machine. Removing the app keeps that directory.
+
+Before you delete `.thenet`, read this: on the root machine, the directory holds your root keys. Without the recovery phrase you cannot get the identity back.
+
+| System | Remove the app | Remove the data |
+|---|---|---|
+| Linux, `.deb` | `sudo apt remove the-net` | `~/.thenet`, `~/.local/share/net.thenet.app`, `~/.cache/net.thenet.app` |
+| Linux, AppImage | Delete the file | The same |
+| macOS | Move "The Net" from Applications to the Trash | `~/.thenet`, `~/Library/WebKit/net.thenet.app`, `~/Library/Caches/net.thenet.app` |
+| Windows | Settings, Apps, "The Net", Uninstall | `%USERPROFILE%\.thenet`, `%LOCALAPPDATA%\net.thenet.app` |
+
+The directories other than `.thenet` belong to the web view. They hold no key.
+
+## A test for a tester
+
+You need two computers and the internet. The test takes about 10 minutes.
+
+1. On the first computer, start the app and choose "Plant a new identity". Give a passphrase and a name, write down the 7 words, and type them again. The app shows your identity with one device.
+2. On the first computer, choose "Add a device" and give the passphrase. The app shows an invite. Choose the copy button and send the invite to the second computer. The invite works one time, for 10 minutes.
+3. On the second computer, start the app, choose "Join my devices", and paste the invite. Both computers show 6 digits.
+4. Compare the digits. If they are equal, choose "They match" on the first computer. The second computer shows the identity.
+5. On the first computer, the list shows two devices. The second one says "Online", with "direct" or "through a relay" and a time. Its dot on the roots is filled.
+6. Close the app on the second computer. On the first computer, choose "Check again". The second device says "Did not answer.", and its dot is empty.
+7. Start the app on the second computer again, and choose "Check again" on the first one. The device is online again.
+8. On the first computer, choose "Remove…" next to the second device. Type its name and the passphrase, and choose "Remove the device". The device leaves the list.
+9. The second computer says "This device was removed from your identity". Choose "Reset this device" and confirm. The app shows the first screen again.
+
+Tell the maintainer the system and its version, each step that did not do what this list says, and what the screen showed.
 
 ## What the app does
 
@@ -62,6 +144,7 @@ The recovery phrase shows one time, and the app cannot copy it. Write it down.
 
 - `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the invite, the join, the check of the devices, the removal and the reset. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
 - `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Remove.tsx` removes a device and resets this one. `ui/src/Identity.tsx` is the screen of an identity.
+- `src-tauri/tauri.conf.json` has the settings of the app and of its packages, and `src-tauri/tauri.dev.conf.json` has the settings that only `npm run app` uses. The version is in `Cargo.toml` of this directory and nowhere else. `src-tauri/windows/hooks.nsh` is the check for WebView2 in the Windows installer. `scripts` has the scripts of the package workflow.
 - `ui/src/wording.ts` has every text of the app. A warning shows the sentence of the core, and this file adds the action.
 
 ## Checks
@@ -74,6 +157,14 @@ npm run check
 
 From the root of the repository the same command is `npm --prefix app/ui run check`.
 
+After a release build, one more command reads the release binary and the built front end. It fails if they hold a test switch, the address of the development server, a source map or a test.
+
+```
+npm run check:release
+```
+
+The CI runs both commands on Linux, macOS and Windows.
+
 The tests of the Rust side derive keys with small Argon2id parameters, so they are fast. They build the store with `RootStore::with_small_recovery`, which only a debug build has. One test uses the real cost: about 2 seconds and 512 MiB.
 
 ## Fonts
@@ -85,6 +176,16 @@ The fonts are files in `ui/src/fonts`, and the app loads them only from its own 
 | Marcellus | The mark "THE NET" | SIL Open Font License 1.1 |
 | IBM Plex Sans | All other text | SIL Open Font License 1.1 |
 | IBM Plex Mono | Keys and numbers | SIL Open Font License 1.1 |
+
+## Icon
+
+The icons in `src-tauri/icons` come from a script. It needs only Python 3, and two runs give the same files.
+
+```
+python3 ui/assets-src/icon/icon.py
+```
+
+`--check` compares the result with the files in the repository.
 
 ## Root drawings
 

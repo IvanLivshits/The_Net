@@ -63,7 +63,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 - The bridge holds a draft in memory: the passphrase, the name and the phrase. The bridge writes nothing before the last step. Cancel drops the draft. A crash before the last step leaves no file.
 - The commands are `plant_start`, `name_hint`, `plant_name`, `plant_phrase`, `plant_check`, `plant_finish` and `plant_cancel`. `plant_finish` refuses a draft whose phrase the person did not repeat.
 - The core checks the passphrase (`Passphrase::check_new`) and the name (`DeviceName`). The core finds the first wrong word of the repeat (`RecoveryPhrase::first_difference`). The screen shows the position and never a word.
-- The field of the name starts with `HOSTNAME` or `COMPUTERNAME`, if one is set. The bridge reads the variable and starts no process. The person can change the name or leave it empty.
+- The field of the name starts with `HOSTNAME`, the file `/proc/sys/kernel/hostname` or `COMPUTERNAME`, in that order, if one gives a name. The bridge reads them and starts no process. On macOS none of them exists, and the field starts empty. The person can change the name or leave it empty.
 - The last step calls `RootStore::init_with_phrase`, makes the node key and calls `RootStore::own_device`. So this machine is a device of the person at once, with its certificate and its proof. The command line calls the same function of the core.
 - The last step runs off the main thread. The roots grow in while it runs and when the identity shows. The animation is off when the system asks for reduced motion.
 - The app has no way to copy the phrase, and the words are not selectable. Other programs read the clipboard. Clipboard managers keep a history, and some send it to other machines. The cost is real: a person who keeps the phrase in a password manager types 7 words by hand. The repeat step accepts a paste, because the person brings those words from their own store.
@@ -154,7 +154,7 @@ The app uses no plugin of Tauri: no shell, no updater, no opener.
 - The check tells what this machine reached. A device behind a network that blocks the connection shows as not answering, also when it runs.
 - "Add a device" is above the list of devices, so it stays in view when the list grows. The window shows three devices without a scroll. With more devices the list goes below the edge, and the window scrolls.
 - A build on Linux needs the development files of WebKitGTK 4.1. `app/README.md` lists the packages.
-- The app has its own checks. The checks and the CI of the main workspace do not build it. A CI job for the app comes with the installers (6.1.5).
+- The app has its own checks. The checks and the CI of the main workspace do not build it. [ADR 0010](0010-app-packages.md) gives the CI and the packages of the app.
 - The lock file of the app starts as a copy of the main lock file, so the core builds with the same versions of its dependencies in both. A person who updates one lock file checks the other.
 - There are four drawings, so many people share one. The drawing is not a way to check an identity.
 - The default paths are public API of the core: `Locations`.

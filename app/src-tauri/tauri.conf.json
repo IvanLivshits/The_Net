@@ -53,6 +53,10 @@
         "installMode": "currentUser",
         "installerHooks": "windows/hooks.nsh"
       }
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "10.15"
     }
   }
 }

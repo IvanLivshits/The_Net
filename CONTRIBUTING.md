@@ -39,7 +39,7 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 ## Architecture
 
 - The project is a Cargo workspace: `crates/net-core` is the library, `crates/net-cli` is the `net` binary.
-- The desktop app is a separate Cargo workspace in `app/` with its own `Cargo.lock`: `app/src-tauri` is the bridge to `net-core`, `app/ui` is the front end. The checks above do not build it. `npm --prefix app/ui run check` runs its own checks, and they must pass when a change touches `app/`. The app loads nothing from the network, and a slow call of the core runs off its main thread. [ADR 0009](docs/adr/0009-desktop-app.md) gives the rules of the app.
+- The desktop app is a separate Cargo workspace in `app/` with its own `Cargo.lock`: `app/src-tauri` is the bridge to `net-core`, `app/ui` is the front end. The checks above do not build it. `npm --prefix app/ui run check` runs its own checks, and they must pass when a change touches `app/`. A workflow of its own runs them on Linux, macOS and Windows, and it also runs the tests of the main workspace on macOS and Windows. [ADR 0010](docs/adr/0010-app-packages.md) gives the rules of the packages. The app loads nothing from the network, and a slow call of the core runs off its main thread. [ADR 0009](docs/adr/0009-desktop-app.md) gives the rules of the app.
 - iroh does not leak out of `net-core`. `net-cli` has no dependency on iroh, and the core exposes its own types (`NodeId`, `Node`, `NetEvent`).
 - Nodes are addressed only by key. No public API and no command-line flag takes the network address of a peer. Address lookup is a pluggable service: production uses n0, tests use an in-memory directory that nodes register themselves in.
 - Transport, NAT traversal, relays and address lookup come from iroh. The Net configures them and never reimplements them.
@@ -75,6 +75,7 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 
 - A new dependency needs a stated reason in the pull request.
 - Dependency versions are set once, in `[workspace.dependencies]` in the root `Cargo.toml`. The app does the same in `app/Cargo.toml`.
+- An action in a workflow of the app is pinned to a commit hash, with its version in a comment.
 - The app pins exact versions in `app/Cargo.toml` and `app/ui/package.json`. Both lock files of the app are in the repository, and `npm ci` installs the packages.
 
 ## Workflow
