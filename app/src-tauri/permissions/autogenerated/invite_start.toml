@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-invite-start"
+description = "Enables the invite_start command without any pre-configured scope."
+commands.allow = ["invite_start"]
+
+[[permission]]
+identifier = "deny-invite-start"
+description = "Denies the invite_start command without any pre-configured scope."
+commands.deny = ["invite_start"]

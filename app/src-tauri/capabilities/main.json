@@ -4,12 +4,19 @@
   "windows": ["main"],
   "permissions": [
     "allow-identity",
+    "allow-events",
+    "allow-name-hint",
     "allow-plant-start",
-    "allow-plant-name-hint",
     "allow-plant-name",
     "allow-plant-phrase",
     "allow-plant-check",
     "allow-plant-finish",
-    "allow-plant-cancel"
+    "allow-plant-cancel",
+    "allow-device-finish",
+    "allow-invite-start",
+    "allow-invite-answer",
+    "allow-invite-cancel",
+    "allow-join",
+    "allow-join-cancel"
   ]
 }

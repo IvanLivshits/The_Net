@@ -1,4 +1,4 @@
-import type { Protection, Refusal, Severity, Warning } from "./bridge";
+import type { NodeState, Protection, Refusal, Severity, Warning } from "./bridge";
 
 export const TEXT = {
   plant: "Plant a new identity",
@@ -37,7 +37,92 @@ export const TEXT = {
   rotationsLeft: "Rotations left",
   phraseChecked: "Phrase checked",
   noWarnings: "No warnings.",
+  join: "Join my devices",
+  joinNameWhy: "The person on your other device sees this name and can change it.",
+  joinInviteTitle: "Paste the invite",
+  joinInviteWhy:
+    "On the device that holds your identity, choose \"Add a device\". Copy the invite from there and paste it here.",
+  joinInvite: "Invite",
+  joinDone: "Join",
+  joinConnecting: "Looking for your other device",
+  joinCodeTitle: "Check the 6 digits",
+  joinCodeWhy:
+    "Your other device shows 6 digits. If they are the same as these, choose \"They match\" there. This device waits.",
+  joinFailedTitle: "This device did not join",
+  again: "Try again",
+  addDevice: "Add a device",
+  askTitle: "Add a device",
+  askWhy: "Your passphrase unlocks the root key, which signs the certificate of the new device.",
+  role: "What the new device can do",
+  roleFull: "Everything",
+  roleFullWhy: "The device acts for you without a limit.",
+  roleLimited: "Limited",
+  roleLimitedWhy: "The device is yours, and it can do only the actions of a limited device. This version has none.",
+  askDone: "Make an invite",
+  inviteTitle: "Give this invite to the new device",
+  inviteHow: "On the new device, choose \"Join my devices\" and paste the invite, or scan the code.",
+  copy: "Copy the invite",
+  copied: "Copied",
+  notCopied: "Copy failed. Select the text and copy it by hand.",
+  inviteWaiting: "Waiting for the new device.",
+  requestTitle: "Do the 6 digits match?",
+  requestWhy: "The new device shows 6 digits. Approve it only if they are the same as these.",
+  requestName: "Name of the new device",
+  match: "They match",
+  noMatch: "They don't",
+  issuing: "Adding the device",
+  pairedTitle: "The device was added",
+  endedTitle: "No device was added",
+  done: "Done",
+  devices: "Devices",
+  thisDevice: "this device",
+  noName: "(no name)",
+  finishTitle: "Finish this device",
+  finishWhy:
+    "This machine has the root keys of the identity, and it is not yet one of its devices. Your passphrase unlocks the root key, which signs the certificate of this machine.",
+  finishNotice: "This machine is not yet a device of the identity.",
+  finish: "Finish",
+  notRoot:
+    "The root keys of this identity are on another device. Add devices and read the protection status there.",
 } as const;
+
+export function stepText(step: number, of: number): string {
+  return `${step} of ${of}`;
+}
+
+export function inviteLimits(minutes: number): string {
+  return `The invite works one time, for ${minutes} minutes. Anyone who has it in that time can ask to join, so show it only to the new device.`;
+}
+
+export function pairedText(name: string): string {
+  return name === "" ? "The new device is now your device." : `${name} is now your device.`;
+}
+
+export function roleText(role: string): string {
+  return role === "full" ? "full" : role;
+}
+
+export function spacedCode(code: string): string {
+  const half = Math.floor(code.length / 2);
+  return `${code.slice(0, half)} ${code.slice(half)}`;
+}
+
+export function nodeText(state: NodeState, message: string | null): string {
+  switch (state) {
+    case "online":
+      return "Online";
+    case "local":
+      return "Local mode";
+    case "offline":
+      return "Offline: no relay answered";
+    case "starting":
+      return "Starting";
+    case "failed":
+      return message === null ? "The node did not start" : `The node did not start. ${message}`;
+    default:
+      return "The node does not run";
+  }
+}
 
 export function refusalText(refusal: Refusal): string {
   switch (refusal.kind) {

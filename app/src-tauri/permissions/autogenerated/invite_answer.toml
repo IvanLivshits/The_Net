@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-invite-answer"
+description = "Enables the invite_answer command without any pre-configured scope."
+commands.allow = ["invite_answer"]
+
+[[permission]]
+identifier = "deny-invite-answer"
+description = "Denies the invite_answer command without any pre-configured scope."
+commands.deny = ["invite_answer"]

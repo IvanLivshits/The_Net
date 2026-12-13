@@ -15,38 +15,27 @@ use crate::output::{
 
 pub const TEXT_LIMIT: usize = 192 * 1024;
 
-const EXTENSION: &str = "proof";
-const REVOKED_EXTENSION: &str = "revoked";
-const BUNDLE_EXTENSION: &str = "bundle";
-const SHARE_EXTENSION: &str = "share";
-const PENDING_SHARES: &str = "pending-shares";
+fn beside(key_file: &Path) -> Locations {
+    Locations {
+        key_file: key_file.to_path_buf(),
+        root_dir: PathBuf::new(),
+    }
+}
 
 pub fn proof_path(key_file: &Path) -> PathBuf {
-    beside(key_file, EXTENSION)
+    beside(key_file).proof_file()
 }
 
 pub fn revoked_path(key_file: &Path) -> PathBuf {
-    beside(key_file, REVOKED_EXTENSION)
+    beside(key_file).revocation_file()
 }
 
 pub fn bundle_path(key_file: &Path) -> PathBuf {
-    beside(key_file, BUNDLE_EXTENSION)
+    beside(key_file).bundle_file()
 }
 
 pub fn share_path(key_file: &Path) -> PathBuf {
-    beside(key_file, SHARE_EXTENSION)
-}
-
-pub fn pending_shares_path(root_dir: &Path) -> PathBuf {
-    root_dir.join(PENDING_SHARES)
-}
-
-fn beside(key_file: &Path, wanted: &str) -> PathBuf {
-    let locations = Locations {
-        key_file: key_file.to_path_buf(),
-        root_dir: PathBuf::new(),
-    };
-    locations.proof_file().with_extension(wanted)
+    beside(key_file).share_file()
 }
 
 pub fn read_text(input: impl Read) -> Result<String> {
@@ -87,29 +76,29 @@ pub fn node_config(
     relay: Option<RelayAddr>,
     port: Option<u16>,
 ) -> Result<NodeConfig> {
-    let own = identity.id();
-    let proof_file = std::path::absolute(proof_path(key_file))?;
-    let bundle_file = std::path::absolute(bundle_path(key_file))?;
-    let proof = installed(&proof_file, Some(own))?;
-    let bundle = RotationBundle::load(&bundle_file)?;
-    let revocation_file = std::path::absolute(revoked_path(key_file))?;
-    let revocation = revocation(&revocation_file, proof.as_ref())?;
-    if revocation.as_ref().is_some_and(|list| list.contains(&own)) {
-        bail!(THIS_DEVICE_IS_REVOKED);
+    let locations = Locations {
+        key_file: key_file.to_path_buf(),
+        root_dir: root_dir.to_path_buf(),
+    };
+    let mut config = locations
+        .node_config(identity, Discovery::Public { relay })
+        .map_err(refuse_config)?;
+    config.port = port;
+    Ok(config)
+}
+
+fn refuse_config(error: Error) -> anyhow::Error {
+    match error {
+        Error::NodeFile { path, source } => match *source {
+            source if path.extension().is_some_and(|found| found == "revoked") => {
+                refuse_list(&path, source)
+            }
+            source => refuse_file(&path, source),
+        },
+        Error::ListWithoutProof { path } => anyhow!(list_without_proof(&path)),
+        Error::ThisDeviceIsRevoked => anyhow!(THIS_DEVICE_IS_REVOKED),
+        other => other.into(),
     }
-    Ok(NodeConfig {
-        identity,
-        discovery: Discovery::Public { relay },
-        port,
-        proof,
-        revocation,
-        revocation_file: Some(revocation_file),
-        proof_file: Some(proof_file),
-        bundle,
-        bundle_file: Some(bundle_file),
-        share_file: Some(std::path::absolute(share_path(key_file))?),
-        pending_shares: Some(std::path::absolute(pending_shares_path(root_dir))?),
-    })
 }
 
 pub fn revocation(path: &Path, proof: Option<&DeviceProof>) -> Result<Option<RevocationList>> {

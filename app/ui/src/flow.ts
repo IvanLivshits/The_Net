@@ -1,4 +1,4 @@
-import type { Check, Refusal } from "./bridge";
+import type { AppEvent, Check, InviteShown, Refusal } from "./bridge";
 import { differsText, refusalText } from "./wording";
 
 export type Flow =
@@ -67,5 +67,133 @@ export function next(flow: Flow, event: Event): Flow {
       }
     default:
       return flow;
+  }
+}
+
+export const PLANT_STEPS = ["passphrase", "name", "phrase", "repeat"] as const;
+
+export function plantStep(flow: Flow): number | null {
+  const at = (PLANT_STEPS as readonly string[]).indexOf(flow.step);
+  return at < 0 ? null : at + 1;
+}
+
+export type Pairing =
+  | { step: "closed" }
+  | { step: "ask"; refusal?: string }
+  | { step: "shown"; invite: InviteShown }
+  | { step: "request"; name: string; code: string; device: string; refusal?: string }
+  | { step: "issuing" }
+  | { step: "paired"; name: string }
+  | { step: "ended"; text: string };
+
+export type PairingEvent =
+  | { type: "open" }
+  | { type: "cancel" }
+  | { type: "refused"; text: string }
+  | { type: "shown"; invite: InviteShown }
+  | { type: "answered" }
+  | { type: "stream"; event: AppEvent };
+
+export const NO_PAIRING: Pairing = { step: "closed" };
+
+export function pairingNext(pairing: Pairing, event: PairingEvent): Pairing {
+  if (event.type === "cancel") {
+    return NO_PAIRING;
+  }
+  if (event.type === "open") {
+    return pairing.step === "closed" ? { step: "ask" } : pairing;
+  }
+  if (pairing.step === "closed" || pairing.step === "paired" || pairing.step === "ended") {
+    return pairing;
+  }
+  if (event.type === "stream") {
+    const told = event.event;
+    if (pairing.step === "ask") {
+      return pairing;
+    }
+    switch (told.kind) {
+      case "pair_request":
+        return pairing.step === "shown"
+          ? { step: "request", name: told.name, code: told.code, device: told.device }
+          : pairing;
+      case "paired":
+        return { step: "paired", name: told.name };
+      case "pair_ended":
+        return { step: "ended", text: told.text };
+      default:
+        return pairing;
+    }
+  }
+  switch (pairing.step) {
+    case "ask":
+      if (event.type === "shown") {
+        return { step: "shown", invite: event.invite };
+      }
+      return event.type === "refused" ? { step: "ask", refusal: event.text } : pairing;
+    case "request":
+      if (event.type === "answered") {
+        return { step: "issuing" };
+      }
+      return event.type === "refused" ? { ...pairing, refusal: event.text } : pairing;
+    default:
+      return pairing;
+  }
+}
+
+export type Joining =
+  | { step: "closed" }
+  | { step: "name"; hint: string }
+  | { step: "invite"; name: string }
+  | { step: "waiting"; name: string; code?: string }
+  | { step: "failed"; name: string; text: string };
+
+export type JoiningEvent =
+  | { type: "open"; hint: string }
+  | { type: "cancel" }
+  | { type: "named"; name: string }
+  | { type: "sent" }
+  | { type: "failed"; text: string }
+  | { type: "again" }
+  | { type: "stream"; event: AppEvent };
+
+export const NO_JOINING: Joining = { step: "closed" };
+export const JOIN_STEPS = 3;
+
+export function joinStep(joining: Joining): number | null {
+  switch (joining.step) {
+    case "name":
+      return 1;
+    case "invite":
+      return 2;
+    case "waiting":
+      return 3;
+    default:
+      return null;
+  }
+}
+
+export function joiningNext(joining: Joining, event: JoiningEvent): Joining {
+  if (event.type === "cancel") {
+    return NO_JOINING;
+  }
+  if (event.type === "open") {
+    return joining.step === "closed" ? { step: "name", hint: event.hint } : joining;
+  }
+  switch (joining.step) {
+    case "name":
+      return event.type === "named" ? { step: "invite", name: event.name } : joining;
+    case "invite":
+      return event.type === "sent" ? { step: "waiting", name: joining.name } : joining;
+    case "waiting":
+      if (event.type === "stream" && event.event.kind === "join_code") {
+        return { ...joining, code: event.event.code };
+      }
+      return event.type === "failed"
+        ? { step: "failed", name: joining.name, text: event.text }
+        : joining;
+    case "failed":
+      return event.type === "again" ? { step: "invite", name: joining.name } : joining;
+    default:
+      return joining;
   }
 }

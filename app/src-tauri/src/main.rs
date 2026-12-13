@@ -2,59 +2,54 @@
 
 mod bridge;
 mod plant;
+mod qr;
+mod session;
 #[cfg(test)]
 mod tests;
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
-use net_core::{Locations, RootStore};
-use tauri::State;
+use net_core::{Discovery, Locations, RootStore};
+use tauri::{Manager, State, ipc::Channel};
 use zeroize::Zeroizing;
 
 use crate::{
-    bridge::{IdentityState, read_identity},
-    plant::{Check, Planting, Refusal, finish, name_hint},
+    bridge::IdentityState,
+    plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
+    session::{AppEvent, InviteShown, Session, now},
 };
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_secs())
-        .unwrap_or(0)
-}
+type Shared<'a> = State<'a, Arc<Session>>;
 
-fn store(locations: &Locations) -> RootStore {
-    RootStore::new(&locations.root_dir)
+#[tauri::command]
+async fn identity(session: Shared<'_>) -> Result<IdentityState, ()> {
+    Ok(session.identity().await)
 }
 
 #[tauri::command]
-async fn identity() -> IdentityState {
-    tauri::async_runtime::spawn_blocking(|| {
-        let locations = Locations::from_env();
-        read_identity(&store(&locations), &locations, now())
-    })
-    .await
-    .unwrap_or_else(|error| IdentityState::Unreadable {
-        message: error.to_string(),
-    })
+fn events(session: Shared<'_>, channel: Channel<AppEvent>) {
+    session.listen(Arc::new(move |event| {
+        let _ = channel.send(event);
+    }));
+}
+
+#[tauri::command]
+fn name_hint() -> String {
+    hint_from(
+        std::env::var("HOSTNAME").ok(),
+        std::env::var("COMPUTERNAME").ok(),
+    )
 }
 
 #[tauri::command]
 fn plant_start(
+    session: Shared<'_>,
     planting: State<'_, Planting>,
     passphrase: String,
     repeat: String,
 ) -> Result<(), Refusal> {
     let (passphrase, repeat) = (Zeroizing::new(passphrase), Zeroizing::new(repeat));
-    planting.start(&store(&Locations::from_env()), passphrase, repeat)
-}
-
-#[tauri::command]
-fn plant_name_hint() -> String {
-    name_hint(
-        std::env::var("HOSTNAME").ok(),
-        std::env::var("COMPUTERNAME").ok(),
-    )
+    planting.start(session.store(), passphrase, repeat)
 }
 
 #[tauri::command]
@@ -73,18 +68,22 @@ fn plant_check(planting: State<'_, Planting>, typed: String) -> Result<Check, Re
 }
 
 #[tauri::command]
-async fn plant_finish(planting: State<'_, Planting>) -> Result<IdentityState, Refusal> {
+async fn plant_finish(
+    session: Shared<'_>,
+    planting: State<'_, Planting>,
+) -> Result<IdentityState, Refusal> {
     let draft = planting.take_checked()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let locations = Locations::from_env();
-        finish(&store(&locations), &locations, draft, now())
-    })
-    .await
-    .unwrap_or_else(|error| {
-        Err(Refusal::Core {
-            message: error.to_string(),
-        })
-    })
+    let (store, locations) = (session.store().clone(), session.locations().clone());
+    let planted =
+        tauri::async_runtime::spawn_blocking(move || finish(&store, &locations, draft, now()))
+            .await
+            .unwrap_or_else(|error| {
+                Err(Refusal::Core {
+                    message: error.to_string(),
+                })
+            })?;
+    session.start().await;
+    Ok(planted)
 }
 
 #[tauri::command]
@@ -92,18 +91,77 @@ fn plant_cancel(planting: State<'_, Planting>) {
     planting.cancel();
 }
 
+#[tauri::command]
+async fn device_finish(
+    session: Shared<'_>,
+    passphrase: String,
+    name: String,
+) -> Result<IdentityState, String> {
+    session
+        .device_finish(Zeroizing::new(passphrase), name)
+        .await
+}
+
+#[tauri::command]
+async fn invite_start(
+    session: Shared<'_>,
+    passphrase: String,
+    role: String,
+) -> Result<InviteShown, String> {
+    session
+        .invite_start(Zeroizing::new(passphrase), &role)
+        .await
+}
+
+#[tauri::command]
+fn invite_answer(session: Shared<'_>, approve: bool, name: String) -> Result<(), String> {
+    session.invite_answer(approve, name)
+}
+
+#[tauri::command]
+async fn invite_cancel(session: Shared<'_>) -> Result<(), ()> {
+    session.invite_cancel().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn join(session: Shared<'_>, name: String, invite: String) -> Result<IdentityState, String> {
+    session.join(name, Zeroizing::new(invite)).await
+}
+
+#[tauri::command]
+fn join_cancel(session: Shared<'_>) {
+    session.join_cancel();
+}
+
 fn main() -> tauri::Result<()> {
+    let locations = Locations::from_env();
+    let store = RootStore::new(&locations.root_dir);
+    let session = Session::new(locations, store, Discovery::Public { relay: None });
     tauri::Builder::default()
         .manage(Planting::default())
+        .manage(session)
+        .setup(|app| {
+            let session = Arc::clone(app.state::<Arc<Session>>().inner());
+            tauri::async_runtime::spawn(async move { session.start().await });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             identity,
+            events,
+            name_hint,
             plant_start,
-            plant_name_hint,
             plant_name,
             plant_phrase,
             plant_check,
             plant_finish,
-            plant_cancel
+            plant_cancel,
+            device_finish,
+            invite_start,
+            invite_answer,
+            invite_cancel,
+            join,
+            join_cancel
         ])
         .run(tauri::generate_context!())
 }

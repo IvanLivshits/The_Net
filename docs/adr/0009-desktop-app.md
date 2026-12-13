@@ -40,8 +40,11 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 ### How the app talks to the core
 
 - The core runs in the process of the app. There is no local daemon in version 1.
-- The app has one node. It binds the node when a task first needs the network. The first window needs no network: it reads the files of the identity.
-- The bridge is thin. It is a list of commands and one stream of events. A command calls the core and returns typed data. The stream carries `NetEvent` values to the screens. The bridge decides no fact and no severity. It copies no logic of the core: a rule that the app and the command line both need is a function of the core.
+- The app has one node. The node starts with the app when this machine is a device of an identity, and it runs until the window closes. A machine with no identity starts a node only when the person joins their devices. The start never blocks the window.
+- The node uses the default relays and the default address lookup for now. An own relay comes with part 4.
+- The app builds the node from `Locations::node_config`, which the command line also uses.
+- The bridge is thin. It is a list of commands and one stream of events. A command calls the core and returns typed data.
+- The stream is one Tauri channel that the window gives to the command `events`. So the window needs no permission of the event system. The stream carries the state of the node, which the bridge reads from `NetEvent` values (`LocalMode`, `Online`, `RelayUnreachable`), and the steps of a pairing. A window that opens the stream gets the current state at once. The bridge decides no fact and no severity. It copies no logic of the core: a rule that the app and the command line both need is a function of the core.
 - The build names each command, and a capability file gives the window its commands. The window can call nothing else.
 - A slow call of the core runs off the main thread, with `spawn_blocking`. The derivation of a key from the recovery phrase (Argon2id) takes about 2 seconds and 512 MiB.
 - When the window closes, the app quits and the node closes with it. Version 1 has no tray icon. A tray icon does not show on GNOME without an extension, and it needs one more system library. A hidden process that holds keys is a surprise for the person.
@@ -66,9 +69,23 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 - The app has no way to copy the phrase, and the words are not selectable. Other programs read the clipboard. Clipboard managers keep a history, and some send it to other machines. The cost is real: a person who keeps the phrase in a password manager types 7 words by hand. The repeat step accepts a paste, because the person brings those words from their own store.
 - "Grow from seed" has no action. Restoring an identity comes with pairing, in a later task.
 
+### Pairing a device
+
+- The first run has a third action, "Join my devices". "Grow from seed" stays for recovery.
+- On the root machine, "Add a device" asks for the passphrase and the role. The passphrase is checked at once. Rust holds it for the life of the invite, as the command line does, because the certificate is signed when the person approves. Rust clears it on success, on cancel and when the invite expires.
+- The invite shows as text with a copy button and as a QR code. The copy uses the clipboard of the web view and needs no permission. The invite is a secret for one use and 10 minutes, and the screen says so. This is different from the recovery phrase, which the app never copies.
+- The bridge makes the QR code with `qrcode`, the library of the command line. It gives the window the size and one SVG path, and the window draws black modules on white in both themes. A test draws that path into a bitmap and reads the invite back.
+- The new device proposes its name. The root machine shows it next to the 6 digits, and the person can change it there. This is the protocol of the core.
+- Both machines show the same 6 digits. "They match" approves. "They don't", cancel and a closed window reject, and the invite is burned as the core does.
+- The new device makes its node key when the join starts, as `net pair join` does. A refusal leaves that key and nothing else: no proof and no identity. After a join the app starts the node again with the proof.
+- The root machine lists the devices of its registry that are not revoked: this device first, then the order of issue. Each has a dot on the roots, on the next tip of the drawing. Each drawing has seven tips, so a device after the seventh is in the list without a dot.
+- A device without the root keys shows the person, its own name, role and key, and the state of the node. One sentence says that the root keys are on another device. It has no "Add a device" and no protection status. It has one dot, because it does not know the other devices.
+- An identity without a proof of this machine can come from a crash between the two writes of the planting. The identity screen says so and offers "Finish this device", which asks for the passphrase and the name and calls `RootStore::own_device`.
+- The planting flow shows the number of its step, and all steps of a flow have one left edge.
+
 ### Texts
 
-- A refusal of the core shows with the error text of the core.
+- A refusal of the core shows with the error text of the core. A pairing that fails shows `PairFailure::explain` for the side of this machine: one or two sentences with no command.
 - A warning of the protection status has one neutral sentence in the core: the `Display` of `RecoveryWarning`. The sentence says what is wrong and names the devices and the numbers. It names no command and no button.
 - The command line prints that sentence and adds its own hint with a command. The app shows the same sentence and adds its own action text. All texts of the app are in one file, `app/ui/src/wording.ts`.
 
@@ -87,13 +104,16 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 ### Dependencies
 
-The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-cli` gets nothing. `net-core` gets no dependency. It gets the functions that the app and the command line share: `Locations`, `Passphrase::check_new`, `RecoveryPhrase::first_difference`, `RootStore::own_device` and the sentences of the warnings.
+The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-cli` gets nothing. `net-core` gets no dependency. It gets the functions that the app and the command line share: `Locations` with `node_config`, `Passphrase::check_new`, `RecoveryPhrase::first_difference`, `RootStore::own_device`, `RootStore::admits`, the sentences of the warnings and `PairFailure::explain`.
 
 | Dependency | Version | Licence | Why |
 |---|---|---|---|
 | `tauri` | 2.13.0 | Apache-2.0 or MIT | The window and the bridge. |
 | `tauri-build` | 2.8.0 | Apache-2.0 or MIT | The build step of Tauri. It also limits the commands of the window. |
 | `serde` | 1.0.230 | MIT or Apache-2.0 | The types that cross the bridge. |
+| `qrcode` | 0.15.0 | MIT or Apache-2.0 | The QR code of an invite. The command line uses the same version. |
+| `tokio` | 1.54.1 | MIT | The tasks and timers of the node in the bridge. The core already uses this version. |
+| `rqrr` | 0.11.0 | MIT or Apache-2.0, with ISC | Tests only: it reads the drawn QR code back. |
 | `zeroize` | 1.9.2 | Apache-2.0 or MIT | The bridge clears each secret string that it receives. The core uses the same version. |
 | `serde_json` | 1.0.157 | MIT or Apache-2.0 | Tests only: the form of the types that cross the bridge. |
 | `react`, `react-dom` | 19.3.1 | MIT | The screens. |
@@ -114,6 +134,8 @@ The app uses no plugin of Tauri: no shell, no updater, no opener.
 
 - Other devices reach this one only while the window is open. Share requests, the catch-up after a rotation and the delivery of shares wait for the next start of the app. A person who needs a device that always answers runs `net listen` there.
 - A tray icon or a local daemon needs its own record.
+- The `net` command brings the files of the root machine up to date when it starts a node: the proof, the revocation list and the rotation bundle. The app does not do this yet. The app has no rotation and no revocation yet, and this step comes with them.
+- The core writes a new device into the registry before the device confirms its proof. A device that goes away at that moment stays in the list and gets a dot. This is a property of the core and of the command line too.
 - A build on Linux needs the development files of WebKitGTK 4.1. `app/README.md` lists the packages.
 - The app has its own checks. The checks and the CI of the main workspace do not build it. A CI job for the app comes with the installers (6.1.5).
 - The lock file of the app starts as a copy of the main lock file, so the core builds with the same versions of its dependencies in both. A person who updates one lock file checks the other.

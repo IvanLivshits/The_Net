@@ -4,16 +4,16 @@ import { TEXT } from "./wording";
 
 const WORDS = 7;
 
-function Step({
+export function Step({
   title,
   why,
-  wide,
+  count,
   children,
   onSubmit,
 }: {
   title: string;
   why?: string;
-  wide?: boolean;
+  count?: string;
   children: ReactNode;
   onSubmit?: () => void;
 }) {
@@ -22,7 +22,8 @@ function Step({
     onSubmit?.();
   };
   return (
-    <form className={wide === true ? "step wide" : "step"} onSubmit={submit} autoComplete="off">
+    <form className="step" onSubmit={submit} autoComplete="off">
+      {count === undefined ? null : <p className="step-count">{count}</p>}
       <h2 className="step-title">{title}</h2>
       {why === undefined ? null : <p className="step-why">{why}</p>}
       {children}
@@ -30,7 +31,7 @@ function Step({
   );
 }
 
-function Refused({ text }: { text?: string }) {
+export function Refused({ text }: { text?: string }) {
   return text === undefined ? null : (
     <p className="refusal" role="alert">
       {text}
@@ -38,13 +39,15 @@ function Refused({ text }: { text?: string }) {
   );
 }
 
-function Buttons({
+export function Buttons({
   done,
   busy,
+  cancel,
   onCancel,
 }: {
   done: string;
   busy?: boolean;
+  cancel?: string;
   onCancel: () => void;
 }) {
   return (
@@ -53,18 +56,20 @@ function Buttons({
         {done}
       </button>
       <button type="button" className="button outlined" onClick={onCancel}>
-        {TEXT.cancel}
+        {cancel ?? TEXT.cancel}
       </button>
     </div>
   );
 }
 
 export function PassphraseStep({
+  count,
   refusal,
   busy,
   onDone,
   onCancel,
 }: {
+  count?: string;
   refusal?: string;
   busy?: boolean;
   onDone: (passphrase: string, repeat: string) => void;
@@ -77,6 +82,7 @@ export function PassphraseStep({
     <Step
       title={TEXT.passphraseTitle}
       why={TEXT.passphraseWhy}
+      count={count}
       onSubmit={() => onDone(passphrase, repeat)}
     >
       <label className="field">
@@ -107,12 +113,16 @@ export function PassphraseStep({
 }
 
 export function NameStep({
+  count,
+  why,
   hint,
   refusal,
   busy,
   onDone,
   onCancel,
 }: {
+  count?: string;
+  why?: string;
   hint: string;
   refusal?: string;
   busy?: boolean;
@@ -122,7 +132,12 @@ export function NameStep({
   const [name, setName] = useState(hint);
 
   return (
-    <Step title={TEXT.nameTitle} why={TEXT.nameWhy} onSubmit={() => onDone(name)}>
+    <Step
+      title={TEXT.nameTitle}
+      why={why ?? TEXT.nameWhy}
+      count={count}
+      onSubmit={() => onDone(name)}
+    >
       <label className="field">
         <span>{TEXT.name}</span>
         <input
@@ -141,18 +156,20 @@ export function NameStep({
 }
 
 export function PhraseStep({
+  count,
   words,
   notice,
   onDone,
   onCancel,
 }: {
+  count?: string;
   words: string[] | null;
   notice?: string;
   onDone: () => void;
   onCancel: () => void;
 }) {
   return (
-    <Step title={TEXT.phraseTitle} wide onSubmit={onDone}>
+    <Step title={TEXT.phraseTitle} count={count} onSubmit={onDone}>
       <Refused text={notice} />
       <ol className="phrase" aria-label={TEXT.phraseTitle}>
         {(words ?? []).map((word, i) => (
@@ -192,11 +209,13 @@ function toNextWord(field: HTMLInputElement) {
 }
 
 export function RepeatStep({
+  count,
   busy,
   onDone,
   onBack,
   onCancel,
 }: {
+  count?: string;
   busy?: boolean;
   onDone: (typed: string) => void;
   onBack: () => void;
@@ -205,7 +224,12 @@ export function RepeatStep({
   const [typed, setTyped] = useState<string[]>(() => Array.from({ length: WORDS }, () => ""));
 
   return (
-    <Step title={TEXT.repeatTitle} why={TEXT.repeatWhy} wide onSubmit={() => onDone(typed.join(" "))}>
+    <Step
+      title={TEXT.repeatTitle}
+      why={TEXT.repeatWhy}
+      count={count}
+      onSubmit={() => onDone(typed.join(" "))}
+    >
       <ol className="phrase typed">
         {typed.map((word, i) => (
           <li key={i}>
@@ -249,14 +273,31 @@ export function PlantingStep() {
   );
 }
 
-export function FailedStep({ message, onClose }: { message: string; onClose: () => void }) {
+export function FailedStep({
+  title,
+  message,
+  again,
+  onAgain,
+  onClose,
+}: {
+  title?: string;
+  message: string;
+  again?: string;
+  onAgain?: () => void;
+  onClose: () => void;
+}) {
   return (
     <div className="step">
-      <h2 className="step-title">{TEXT.failedTitle}</h2>
+      <h2 className="step-title">{title ?? TEXT.failedTitle}</h2>
       <p className="refusal" role="alert">
         {message}
       </p>
       <div className="step-buttons">
+        {onAgain === undefined ? null : (
+          <button type="button" className="button filled" onClick={onAgain}>
+            {again ?? TEXT.again}
+          </button>
+        )}
         <button type="button" className="button outlined" onClick={onClose}>
           {TEXT.close}
         </button>

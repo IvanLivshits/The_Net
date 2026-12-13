@@ -24,6 +24,13 @@ The app plants a new identity with the functions that the command line uses:
 and `RootStore::own_device`. `Locations::proof_file` gives both programs the path of the
 proof of the machine.
 
+The app runs one node in its process. `Locations::node_config` builds the configuration
+of that node from the files next to the key, for the app and for the command line. The
+app pairs devices with `Node::host_invite` and `Node::join`. `RootStore::admits` is the
+check of a new device against the revocation list. `PairFailure::explain` gives each
+failure in plain sentences for the root machine (`PairSide::Root`) or the new device
+(`PairSide::Device`). The command line adds its hints with commands to the same sentences.
+
 `Locations::from_env` in `net-core` gives the default key file and root directory. The
 command line and the app both call it, so they work on one identity.
 

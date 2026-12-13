@@ -29,6 +29,9 @@ pub struct Invite {
 }
 
 impl Invite {
+    /// How long an invite works. It also ends after one use.
+    pub const LIFETIME: std::time::Duration = crate::pair::LIFETIME;
+
     /// Makes an invite of the node `root` with a new random secret from the operating system.
     pub fn generate(root: NodeId) -> Result<Self> {
         let mut secret = Zeroizing::new([0u8; SECRET_LENGTH]);

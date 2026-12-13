@@ -142,6 +142,88 @@ impl fmt::Display for PairFailure {
     }
 }
 
+/// The machine that a text about a pairing is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairSide {
+    /// The machine that made the invite and issues the certificate.
+    Root,
+    /// The new device that used the invite.
+    Device,
+}
+
+impl PairFailure {
+    /// One or two plain sentences for the person at the machine `side`: what happened, and
+    /// what it did to the invite and the device. The text names no command and no button.
+    pub fn explain(self, side: PairSide) -> String {
+        match side {
+            PairSide::Root => self.for_root(),
+            PairSide::Device => self.for_device(),
+        }
+    }
+
+    fn for_root(self) -> String {
+        match self {
+            Self::WrongSecret => "Someone used a wrong code. The invite is cancelled.".into(),
+            Self::Expired => "No device used the invite in 10 minutes.".into(),
+            Self::Ended => "The invite ended before you answered.".into(),
+            Self::Rejected => "The device was not added.".into(),
+            Self::NotIssued => {
+                "The certificate could not be issued. The device was not added.".into()
+            }
+            Self::DeviceRevoked => "A revoked device used the invite. The device was not added. The invite is cancelled."
+                .into(),
+            Self::NoInvite => "The invite is not hosted any more.".into(),
+            Self::AlreadyHosting => "This machine already hosts an invite.".into(),
+            Self::NoOwnProof => {
+                "This machine has no device proof of its own, so it cannot invite a device.".into()
+            }
+            Self::Closed | Self::NoRequest => "The new device went away before the pairing ended. The device was not added."
+                .into(),
+            other => format!("The device was not added: {other}."),
+        }
+    }
+
+    fn for_device(self) -> String {
+        match self {
+            Self::WrongSecret => "The root machine did not accept the invite: its secret is wrong. That invite is now cancelled."
+                .into(),
+            Self::Rejected => "The person on the root machine did not approve this device.".into(),
+            Self::Ended => {
+                "The invite ended before the person on the root machine answered.".into()
+            }
+            Self::NoInvite | Self::NotWaiting => "The root machine is not waiting for an invite. It may have been used or have expired."
+                .into(),
+            Self::NotIssued => "The root machine could not issue the certificate.".into(),
+            Self::DeviceRevoked => {
+                "This device is revoked, so it cannot join the person again.".into()
+            }
+            Self::BadRequest => "The root machine did not understand the request. Both machines need the same version of The Net."
+                .into(),
+            Self::UnknownRefusal => "The root machine refused for a reason that this version does not know. Both machines need the same version of The Net."
+                .into(),
+            Self::NoConnection => "The root machine cannot be reached. Check that it still waits for a device and that both machines are online."
+                .into(),
+            Self::HasProof => {
+                "This device already has a device proof. Nothing was changed.".into()
+            }
+            Self::NoAnswer => "The root machine did not answer in time.".into(),
+            Self::Closed | Self::BadAnswer => {
+                "The root machine closed the connection before it gave an answer.".into()
+            }
+            Self::NotAProof
+            | Self::NotValid
+            | Self::RootForeign
+            | Self::NewForeign
+            | Self::TwoPersons
+            | Self::NotChecked => format!(
+                "The root machine sent a device proof that this device does not accept: {self}. \
+                 Nothing was stored."
+            ),
+            other => format!("Pairing failed: {other}."),
+        }
+    }
+}
+
 fn refusal(code: u8) -> PairFailure {
     match code {
         NO_INVITE => PairFailure::NoInvite,
@@ -1125,6 +1207,106 @@ mod tests {
         assert!(
             matches!(error, Error::PairFailed(reason) if *reason == wanted),
             "{error}"
+        );
+    }
+
+    const REASONS: [PairFailure; 24] = [
+        PairFailure::NoInvite,
+        PairFailure::WrongSecret,
+        PairFailure::Rejected,
+        PairFailure::Ended,
+        PairFailure::BadRequest,
+        PairFailure::NotIssued,
+        PairFailure::DeviceRevoked,
+        PairFailure::UnknownRefusal,
+        PairFailure::Expired,
+        PairFailure::HasProof,
+        PairFailure::NoOwnProof,
+        PairFailure::AlreadyHosting,
+        PairFailure::NotWaiting,
+        PairFailure::NoConnection,
+        PairFailure::Closed,
+        PairFailure::NoRequest,
+        PairFailure::NoAnswer,
+        PairFailure::BadAnswer,
+        PairFailure::NotAProof,
+        PairFailure::NotValid,
+        PairFailure::RootForeign,
+        PairFailure::NewForeign,
+        PairFailure::TwoPersons,
+        PairFailure::NotChecked,
+    ];
+
+    #[test]
+    fn each_failure_has_whole_sentences_for_both_sides_without_a_command() {
+        for reason in REASONS {
+            for side in [super::PairSide::Root, super::PairSide::Device] {
+                let text = reason.explain(side);
+
+                assert!(text.ends_with('.'), "{text}");
+                assert!(text.starts_with(char::is_uppercase), "{text}");
+                assert!(!text.contains('`') && !text.contains("net pair"), "{text}");
+                assert!(!text.contains("  "), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_root_machine_and_the_new_device_read_the_same_failure_in_their_own_words() {
+        use super::PairSide::{Device, Root};
+
+        assert_eq!(
+            PairFailure::WrongSecret.explain(Root),
+            "Someone used a wrong code. The invite is cancelled."
+        );
+        assert_eq!(
+            PairFailure::WrongSecret.explain(Device),
+            "The root machine did not accept the invite: its secret is wrong. \
+             That invite is now cancelled."
+        );
+        assert_eq!(
+            PairFailure::Rejected.explain(Root),
+            "The device was not added."
+        );
+        assert_eq!(
+            PairFailure::Rejected.explain(Device),
+            "The person on the root machine did not approve this device."
+        );
+        assert_eq!(
+            PairFailure::DeviceRevoked.explain(Device),
+            "This device is revoked, so it cannot join the person again."
+        );
+        assert_eq!(
+            PairFailure::Expired.explain(Root),
+            "No device used the invite in 10 minutes."
+        );
+        assert_eq!(super::LIFETIME, Duration::from_secs(600));
+        assert_eq!(Invite::LIFETIME, super::LIFETIME);
+        for reason in [PairFailure::NoInvite, PairFailure::NotWaiting] {
+            assert_eq!(
+                reason.explain(Device),
+                "The root machine is not waiting for an invite. It may have been used or have \
+                 expired."
+            );
+        }
+        for reason in [PairFailure::Closed, PairFailure::NoRequest] {
+            assert_eq!(
+                reason.explain(Root),
+                "The new device went away before the pairing ended. The device was not added."
+            );
+        }
+        assert_eq!(
+            PairFailure::NotValid.explain(Device),
+            "The root machine sent a device proof that this device does not accept: the root \
+             machine sent a device proof that is not valid. Nothing was stored."
+        );
+        assert_eq!(
+            PairFailure::BadRequest.explain(Root),
+            "The device was not added: the request is not well formed."
+        );
+        assert_eq!(
+            PairFailure::Expired.explain(Device),
+            "Pairing failed: the invite was not used in time."
         );
     }
 

@@ -16,9 +16,12 @@ tauri-build.workspace = true
 [dependencies]
 net-core.workspace = true
 
+qrcode.workspace = true
 serde.workspace = true
 tauri.workspace = true
+tokio.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rqrr.workspace = true
 serde_json.workspace = true

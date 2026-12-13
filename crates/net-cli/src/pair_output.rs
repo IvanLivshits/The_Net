@@ -1,6 +1,6 @@
 use std::{fmt::Display, path::Path};
 
-use net_core::{DeviceName, DeviceProof, Error, NodeId, PairFailure, PersonId};
+use net_core::{DeviceName, DeviceProof, Error, NodeId, PairFailure, PairSide, PersonId};
 
 pub const INVITE_HINT: &str = "On the new device run: net pair join <invite>\n\
                                The invite works once, for 10 minutes.";
@@ -15,8 +15,6 @@ pub const HAS_PROOF: &str = "This device already has a device proof. See it with
 pub const HAS_PROOF_HERE: &str = "This device already has a device proof. See it with `net device show`. \
                                   Nothing was changed.\n\
                                   To give this device to the person of the invite, add `--reset`.";
-pub const NOT_WAITING: &str =
-    "The root machine is not waiting for an invite. It may have been used or have expired.";
 pub const CLOCK: &str = "the system clock is before 1970. Nothing was issued.";
 
 const AGAIN: &str = "Run `net pair invite` again.";
@@ -78,33 +76,15 @@ pub fn paired_notice(name: &DeviceName) -> String {
 }
 
 pub fn host_refusal(reason: PairFailure) -> String {
+    let told = reason.explain(PairSide::Root);
     match reason {
         PairFailure::WrongSecret => {
             "Someone used a wrong code. The invite is cancelled; run net pair invite again."
                 .to_string()
         }
-        PairFailure::Expired => format!("No device used the invite in 10 minutes. {AGAIN}"),
-        PairFailure::Ended => format!("The invite ended before you answered. {AGAIN}"),
-        PairFailure::Rejected => "The device was not added.".to_string(),
-        PairFailure::NotIssued => {
-            format!("The certificate could not be issued. The device was not added. {AGAIN}")
-        }
-        PairFailure::DeviceRevoked => {
-            "A revoked device used the invite. The device was not added. \
-                                       The invite is cancelled."
-                .to_string()
-        }
-        PairFailure::NoInvite => format!("The invite is not hosted any more. {AGAIN}"),
-        PairFailure::AlreadyHosting => {
-            "This machine already hosts an invite. Use that one, or stop it first.".to_string()
-        }
-        PairFailure::NoOwnProof => {
-            "This machine has no device proof of its own, so it cannot invite a device.".to_string()
-        }
-        PairFailure::Closed | PairFailure::NoRequest => format!(
-            "The new device went away before the pairing ended. The device was not added. {AGAIN}"
-        ),
-        other => format!("The device was not added: {other}. {AGAIN}"),
+        PairFailure::AlreadyHosting => format!("{told} Use that one, or stop it first."),
+        PairFailure::Rejected | PairFailure::DeviceRevoked | PairFailure::NoOwnProof => told,
+        _ => format!("{told} {AGAIN}"),
     }
 }
 
@@ -124,24 +104,15 @@ pub fn pair_refusal(error: &Error) -> Option<String> {
 }
 
 fn root_refusal(reason: PairFailure) -> String {
+    let told = reason.explain(PairSide::Device);
     match reason {
-        PairFailure::WrongSecret => format!(
-            "The root machine did not accept the invite: its secret is wrong. \
-             That invite is now cancelled. {NEW_INVITE}"
-        ),
-        PairFailure::Rejected => {
-            "The person on the root machine did not approve this device.".to_string()
+        PairFailure::WrongSecret | PairFailure::Ended | PairFailure::NotIssued => {
+            format!("{told} {NEW_INVITE}")
         }
-        PairFailure::Ended => format!(
-            "The invite ended before the person on the root machine answered. {NEW_INVITE}"
+        PairFailure::Rejected | PairFailure::NoInvite => told,
+        PairFailure::DeviceRevoked => format!(
+            "{told} Remove its node key to get a new one, and then ask for a new invite."
         ),
-        PairFailure::NoInvite => NOT_WAITING.to_string(),
-        PairFailure::NotIssued => {
-            format!("The root machine could not issue the certificate. {NEW_INVITE}")
-        }
-        PairFailure::DeviceRevoked => "This device is revoked, so it cannot join the person again. \
-                                       Remove its node key to get a new one, and then ask for a new invite."
-            .to_string(),
         PairFailure::BadRequest => "The root machine did not understand the request. \
                                     Both machines need the same version of net."
             .to_string(),
@@ -153,26 +124,16 @@ fn root_refusal(reason: PairFailure) -> String {
 }
 
 fn join_failure(reason: PairFailure) -> String {
+    let told = reason.explain(PairSide::Device);
     match reason {
-        PairFailure::NotWaiting => NOT_WAITING.to_string(),
         PairFailure::NoConnection => "The root machine cannot be reached. Check that \
                                       `net pair invite` still runs there and that both machines are online."
             .to_string(),
         PairFailure::HasProof => HAS_PROOF.to_string(),
-        PairFailure::NoAnswer => format!("The root machine did not answer in time. {NEW_INVITE}"),
-        PairFailure::Closed | PairFailure::BadAnswer => format!(
-            "The root machine closed the connection before it gave an answer. {NEW_INVITE}"
-        ),
-        PairFailure::NotAProof
-        | PairFailure::NotValid
-        | PairFailure::RootForeign
-        | PairFailure::NewForeign
-        | PairFailure::TwoPersons
-        | PairFailure::NotChecked => format!(
-            "The root machine sent a device proof that this device does not accept: {reason}. \
-             Nothing was stored."
-        ),
-        other => format!("Pairing failed: {other}."),
+        PairFailure::NoAnswer | PairFailure::Closed | PairFailure::BadAnswer => {
+            format!("{told} {NEW_INVITE}")
+        }
+        _ => told,
     }
 }
 
@@ -183,9 +144,8 @@ mod tests {
     use net_core::{DeviceName, DeviceRole, Error, NodeId, PairFailure, PersonId};
 
     use super::{
-        HAS_PROOF, INVITE_HINT, NOT_WAITING, code_notice, host_refusal, match_question,
-        other_person, pair_refusal, paired_notice, rename_question, request_text, self_notice,
-        spaced,
+        HAS_PROOF, INVITE_HINT, code_notice, host_refusal, match_question, other_person,
+        pair_refusal, paired_notice, rename_question, request_text, self_notice, spaced,
     };
     use crate::testing::{OLD_PERSON, proof_for};
 
@@ -318,6 +278,8 @@ mod tests {
     }
 
     const NEW_INVITE: &str = "Ask for a new invite: run `net pair invite` on the root machine.";
+    const NOT_WAITING: &str =
+        "The root machine is not waiting for an invite. It may have been used or have expired.";
 
     #[test]
     fn the_new_device_explains_every_refusal_of_the_root_machine() {

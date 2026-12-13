@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { IdentityState } from "./bridge";
-import { Identity } from "./Identity";
+import { Identity, type NodeLine } from "./Identity";
 import { Roots } from "./Roots";
 import { TEXT } from "./wording";
 
@@ -27,18 +27,36 @@ export function StepScreen({ children, growing }: { children: ReactNode; growing
   );
 }
 
-function Below({ identity, onPlant }: { identity: IdentityState | null; onPlant?: () => void }) {
+export type Actions = {
+  onPlant?: () => void;
+  onJoin?: () => void;
+  onAdd?: () => void;
+  onFinish?: () => void;
+};
+
+function Below({
+  identity,
+  node,
+  actions,
+}: {
+  identity: IdentityState | null;
+  node?: NodeLine;
+  actions: Actions;
+}) {
   if (identity === null) {
     return null;
   }
   if (identity.state === "none") {
     return (
       <div className="actions">
-        <button type="button" className="button filled" onClick={onPlant}>
+        <button type="button" className="button filled" onClick={actions.onPlant}>
           {TEXT.plant}
         </button>
         <button type="button" className="button outlined" aria-describedby="grow-later">
           {TEXT.grow}
+        </button>
+        <button type="button" className="button outlined" onClick={actions.onJoin}>
+          {TEXT.join}
         </button>
         <p className="quiet later" id="grow-later">
           {TEXT.growLater}
@@ -53,25 +71,28 @@ function Below({ identity, onPlant }: { identity: IdentityState | null; onPlant?
       </p>
     );
   }
-  return <Identity identity={identity} />;
+  return (
+    <Identity identity={identity} node={node} onAdd={actions.onAdd} onFinish={actions.onFinish} />
+  );
 }
 
 export function Screen({
   identity,
+  node,
   grown,
-  onPlant,
+  ...actions
 }: {
   identity: IdentityState | null;
+  node?: NodeLine;
   grown?: boolean;
-  onPlant?: () => void;
-}) {
-  const person = identity?.state === "present" ? identity.person : undefined;
+} & Actions) {
+  const present = identity?.state === "present" ? identity : undefined;
 
   return (
     <Frame>
-      <Roots person={person} growing={grown} />
+      <Roots person={present?.person} devices={present?.devices.length} growing={grown} />
       <section className="below">
-        <Below identity={identity} onPlant={onPlant} />
+        <Below identity={identity} node={node} actions={actions} />
       </section>
     </Frame>
   );
