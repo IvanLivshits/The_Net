@@ -155,18 +155,74 @@ The fix is in our code, in two layers:
 - A hook, `EndpointHooks::before_connect`, refuses an address with a relay that is not in the list. The spike shows it. The hook sees only the address that our code passes, and not the answer of a lookup. So it guards against our own mistakes, and the first layer is the real one.
 - With consent for the n0 lookup (task 4.1.3), a lookup of ours wraps it and drops each relay address that is not in the list of public relays.
 
-### 10. The tasks
+### 10. Pairing through an own relay
+
+A new device has no certificate. So the relay does not admit it (point 7), and it knows neither the address of the relay nor its key. The invite and the relay each get one change.
+
+What the invite carries:
+
+- Today an invite is 55 bytes: a version, the `NodeId` of the root machine, a secret and a checksum ([ADR 0005](0005-pairing.md)). The text has 113 characters. The QR code holds 92 bytes and is version 6 at level M, 41 modules on each side.
+- Version 2 of the invite adds three things:
+  - The hash of the relay key, 16 bytes. The new device pins the relay with it, by the same TLS check as each other device. The full relay list comes after the pairing.
+  - One address of the relay: 7 bytes for IPv4 and a port, 19 bytes for IPv6 and a port. A relay with a domain name puts the address that the name gives at that moment.
+  - One local address of the root machine, 7 bytes. The last part of this point uses it.
+- An invite holds at most one relay address and one local address.
+- The sizes:
+
+| Invite | Bytes | Text | In the QR code | QR code at level M |
+| --- | --- | --- | --- | --- |
+| Today | 55 | 113 characters | 92 bytes | version 6, 41 modules |
+| Relay on IPv4, local address | 85 | 173 characters | 140 bytes | version 8, 49 modules |
+| Relay on IPv6, local address | 97 | 198 characters | 160 bytes | version 9, 53 modules |
+
+- Version 8 holds 152 bytes and version 9 holds 180. The code grows from 41 to 49 or 53 modules on each side. A phone still reads it from a screen. A person who types the invite types 60 or 85 more characters. Not checked: these versions with the `qrcode` crate, and a scan from a terminal. The task that changes the invite tests both.
+- An invite without a relay stays version 1.
+
+How the relay admits the new device:
+
+- A node can send a token to a relay (`RelayConfig::with_auth_token`), and the access check of the relay reads it (`ClientRequest::auth_token`). The token goes inside TLS.
+- The new device sends `hash("thenet/relay-admit/v1", secret of the invite)`. It never sends the secret. A relay cannot compute the secret from the token.
+- While an invite is live, the root machine gives the same token to the relay, with the end time of the invite. The relay admits one unknown key that shows this token. The relay refuses a second key with the same token. When the invite ends, the relay forgets the token and cuts off that key, unless the registry holds it now.
+- The relay cannot limit where an admitted key sends: the access check has no hook for a packet. So the guest can send packets to each connected device of the person whose `NodeId` it knows. Each of those devices refuses it in the hello, as it refuses each stranger today.
+- An attacker without the invite cannot compute the token. The relay refuses them as before. The opening adds nothing for them.
+- An attacker who read the invite can take the one place before the new device does. For at most 10 minutes they use the relay as a guest. They see no traffic of other devices: a relay sends a node only the packets that are for it. The relay then refuses the new device of the person, and the person sees that the pairing fails. The 6 digits and the approval still protect the certificate, as today.
+- The token is a secret for the same 10 minutes. It appears in no log and no error.
+
+When the relay does not run on the root machine:
+
+- The root machine is a device, and so it has a connection to the relay. It sends the token and the end time to the relay machine over a connection of The Net. The relay machine accepts this message only from a device with a full role of the same person.
+- If the root machine cannot reach the relay machine, the invite names no relay. The person reads: "Your relay does not answer. Pair the device on the same local network." The pairing then uses the local address only.
+
+Pairing on the same local network without the relay:
+
+- It must work. A person pairs a new phone at home, next to the root machine, also when the relay is down or does not exist.
+- The local address of the root machine in the invite makes this possible without mDNS. The new device dials the `NodeId` at that address. The key in the invite still proves the root machine, so a wrong address only fails.
+- The new device tries the local address and the relay at the same time. iroh does this for an address with several parts.
+- This does not break the rule of key-only addressing: no person types or sees an address. The core writes it into the invite and reads it there.
+- Not checked: a dial with a local address and no relay between two machines.
+
+The work goes to two tasks. Task 4.1.2a gets version 2 of the invite, the local address and the join side. Task 4.1.2b gets the token on the relay and the message from the root machine.
+
+### 11. The tasks
 
 The task list is not in the repository, so this is a proposal.
 
 | Task | Content | Size |
 | --- | --- | --- |
 | 4.1.1 | This ADR and the spike | done |
-| 4.1.2a | The relay list, the address record, their sync, a node that runs on own relays with no lookup, the pinned TLS check, the hook | large: public API and a new file format |
-| 4.1.2b | The relay in `net-core` behind a feature, the access check, the port mapping, the status texts, the command of `net` and the button of the app | large |
-| 4.1.3 | Consent for the public relays and the n0 lookup, the order "own first", the delivery of an address record through a public relay | medium |
+| 4.1.2a | The relay list, the address record, their sync, a node that runs on own relays with no lookup, the pinned TLS check, the hook, version 2 of the invite | large: public API and two file formats |
+| 4.1.2b | The relay in `net-core` behind a feature, the access check, the token of an invite, the port mapping, the status texts, the command of `net` and the button of the app | large |
+| 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | small |
+| 4.1.3b | The order "own first", and the delivery of an address record through a public relay | medium |
 
-The order is 4.1.2a, 4.1.2b, 4.1.3. The relay of the spike is enough to test the first. A live test with friends needs 4.1.2a and 4.1.2b and one relay with a stable address. A tester behind carrier NAT can use such a relay. A tester cannot host one.
+A relay serves only the devices of its person, and grants to other people come with part 5. So a tester cannot use the relay of another tester. For a live test, each tester needs a reachable relay of their own, or consent to the public relays. A tester behind carrier NAT without IPv6 has only the second way, or a VPS.
+
+What this means for the order:
+
+- If the goal is a live test with friends soon, task 4.1.3a comes first. It is small. Each tester turns the public relays on and knows what n0 then sees ([threat model](../threat-model.md)). The test runs on the path that works today, and the default is honest: nothing of another party without consent.
+- Tasks 4.1.2a and 4.1.2b follow. The relay of the spike is enough to test the first. After them, a tester with a reachable machine moves to an own relay and turns the consent off.
+- Task 4.1.3b is last. It needs both the own relays and the consent.
+- A live test with no server of another party waits for 4.1.2a and 4.1.2b. Each tester then needs a VPS or a home line that others can reach.
 
 ## Consequences
 
@@ -175,5 +231,7 @@ The order is 4.1.2a, 4.1.2b, 4.1.3. The relay of the spike is enough to test the
 - The feature `server` brings `serde_json` into the build of the tests of `net-core`. Four older tests compared bytes with `[]`, and the compiler could no longer find the type. They now compare with `[0u8; 0]`.
 - The flag `--relay` and `Discovery::Public { relay }` keep the n0 lookup. Task 4.1.2a replaces them or says what they mean.
 - The first version finds only the devices of the same person.
+- With the own relay down, two devices on the same local network cannot open a new connection. They have no way to learn the local address of each other. mDNS (`iroh-mdns-address-lookup`) fixes this. It is a new dependency and a later decision. Pairing is the one exception, because the invite carries a local address.
+- The invite grows, and its QR code grows from version 6 to version 8 or 9.
 - A relay machine holds a relay key without a passphrase.
 - The relay list is one more signed file that a rotation of the root key must sign again.
