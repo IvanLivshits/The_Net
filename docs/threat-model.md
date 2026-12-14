@@ -140,7 +140,22 @@ Network:
 - A revoked device cannot stop the list: it is not admitted in the hello, and a list is taken only with a valid signature of the root key and a higher version. A device of the person that is not yet revoked can refuse to pass the list on. It cannot make another device take an older list.
 - Each device of the person can make another device of the person read and verify one list of at most 41009 bytes for each stream that it opens.
 - The file `root/revoked.list` is public and signed. An attacker who can write to the root directory can damage it or put an older list back. A damaged list is an error and is never read as "no device is revoked". An older list is not detected on the root machine itself.
-- The relays and the n0 lookup servers see which `NodeId` connects to which, when, and from which IP address. They do not see the content. A node that has a direct connection to you sees your IP address.
+- A node that has a direct connection to you sees your IP address.
+
+The servers of n0 that a node uses today ([ADR 0011](adr/0011-own-relay.md)):
+
+- Each node uses the four public relays of n0 and the lookup service of n0 at `dns.iroh.link`. This is the default of iroh, and The Net has no switch for it yet.
+- A node keeps one connection to its home relay. That relay sees the IP address of the node, its `NodeId`, and the times when it is online. The node proves its key to the relay, so the relay knows that the `NodeId` is real.
+- A relay sees the `NodeId` of the sender and of the receiver of each packet that it forwards, with the size and the time. So it sees which of your devices talk to each other, and when. It does not see the content, the `PersonId`, the name of a device or a certificate: these travel inside the encrypted connection.
+- A node measures each of the four relays again and again, to pick the nearest one and to learn its own public address. So each of the four sees the public IP address and the UDP port of the node, also the relays that it does not use.
+- After two nodes find a direct path, the content goes on that path. The path through the relay stays as a spare, and the connection of each node to its home relay stays.
+- Each node publishes a record to the lookup service every 5 minutes: its `NodeId` and the address of its home relay, signed with the node key. The record holds no IP address. The service sees the IP address of the node that publishes.
+- Anyone who knows a `NodeId` can ask the lookup service for that record. So anyone who knows your `NodeId` learns which relay your device uses.
+- A node that dials a `NodeId` asks the lookup service for it, over HTTPS and over DNS. The service sees the IP address of the asker and the `NodeId` that it asks for. The DNS question goes through the resolver of your system and your provider, in plain text, so they see the `NodeId` too.
+- The record names a relay that the other node chose, and your node connects to that relay. So a node that you dial by key can make your node show its IP address and its `NodeId` to a server of its choice.
+- The flag `--relay` replaces only the relays. The node still publishes to the lookup service of n0 and asks it.
+- A relay or the lookup service can refuse to serve a node. Devices then do not find each other. They cannot read or change the content, and they cannot make a node accept a wrong key.
+- An own relay with no lookup service removes these servers from the path. ADR 0011 gives the plan. It is not built.
 
 Cryptography:
 

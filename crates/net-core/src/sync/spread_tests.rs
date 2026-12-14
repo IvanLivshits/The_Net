@@ -241,9 +241,9 @@ async fn a_node_gives_its_bundle_to_a_peer_that_names_a_lower_number() {
     assert_eq!(given.version, 1);
     assert_eq!(given.rest.unwrap(), bundle.encode());
     assert_eq!(same.version, 1);
-    assert_eq!(same.rest.unwrap(), []);
+    assert_eq!(same.rest.unwrap(), [0u8; 0]);
     assert_eq!(nothing.version, 0);
-    assert_eq!(nothing.rest.unwrap(), []);
+    assert_eq!(nothing.rest.unwrap(), [0u8; 0]);
 }
 
 #[tokio::test]
@@ -367,7 +367,7 @@ async fn a_list_of_an_older_root_key_is_not_offered_after_a_catch_up() {
     assert_eq!(before.version, 3);
     assert_eq!(before.rest.unwrap(), old.to_canonical_bytes());
     assert_eq!(after.version, 0);
-    assert_eq!(after.rest.unwrap(), []);
+    assert_eq!(after.rest.unwrap(), [0u8; 0]);
     assert!(node.revocation_list().unwrap().contains(&revoked));
 
     let new = list_with(ALICE, &[ROTATED], 4, &[revoked]);
