@@ -28,6 +28,18 @@ Print the key of this node. The key file is created on first use.
 net id
 ```
 
+Choose if this device uses the public relays.
+
+```
+net services
+net services on [--yes]
+net services off
+```
+
+Another party, n0, runs the public relays and the public lookup service. A device uses them only after you turn them on, and the choice is off at the start. `net services` shows the choice, and what these servers see and do not see. `net services on` prints the same text and asks for your answer. `--yes` skips the question. Without a terminal and without `--yes`, the command changes nothing. `net services off` turns them off. A node that runs takes the new choice when it starts again.
+
+With the choice off, a device contacts no server of another party, and it cannot reach another device: an own relay is not possible yet ([ADR 0011](docs/adr/0011-own-relay.md)). Each command that needs another device then stops with one line that names `net services on`, before it asks for a passphrase or changes a file: `listen`, `dial`, `pair invite`, `pair join`, `device help-recover`, `root recover`, `root quorum start`, `root quorum renew` and `root rotate` in quorum mode. `net devices` prints the local table and a note. The [threat model](docs/threat-model.md) has the full list of what the servers see.
+
 Wait for connections and answer pings. Stop with Ctrl-C.
 
 ```
@@ -340,10 +352,16 @@ You need this command only for a device that cannot reach another device of your
 |---|---|---|
 | `--key-file <KEY_FILE>` | `NET_KEY_FILE` | Where the secret key of this node is stored. Default: `~/.thenet/node.key` |
 | `--root-dir <ROOT_DIR>` | `NET_ROOT_DIR` | Where the root keys of the person are stored. Default: `~/.thenet/root` |
-| `--relay <RELAY>` | `NET_RELAY` | The URL of a relay to use instead of the default ones |
+| `--relay <RELAY>` | `NET_RELAY` | The URL of a relay to use instead of the public ones. It works only while the public relays are on, because the node still uses the public lookup service |
 | `--port <PORT>` | | The UDP port to bind. A free one is picked when not set |
 
 ### Example
+
+On each machine, one time:
+
+```
+net services on
+```
 
 On the first machine:
 

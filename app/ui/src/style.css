@@ -756,3 +756,37 @@ body {
 .identity-main {
   gap: 8px;
 }
+
+.notice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.step.consent {
+  gap: 10px;
+}
+
+.step.consent > .step-why {
+  max-width: none;
+}
+
+.step.consent > .step-buttons {
+  margin-top: 2px;
+}
+
+.notice-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.notice-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+.step.consent > .link {
+  align-self: flex-start;
+}

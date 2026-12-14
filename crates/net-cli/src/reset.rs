@@ -119,6 +119,7 @@ pub struct Moved {
 
 pub fn reset_for_join(
     files: &Files<'_>,
+    ready: impl FnOnce() -> Result<()>,
     yes: bool,
     terminal: bool,
     ask: impl FnOnce(Owner) -> Option<String>,
@@ -126,6 +127,7 @@ pub fn reset_for_join(
     if files.root.try_exists()? {
         bail!(HOLDS_ROOT_KEYS);
     }
+    ready()?;
     if !files.proof.try_exists()? {
         return Ok(None);
     }
@@ -414,9 +416,31 @@ mod tests {
                 root: &root,
             };
             let mut asked = None;
-            let result = reset_for_join(&files, yes, terminal, |owner| {
-                asked = Some(owner);
-                typed.map(str::to_string)
+            let result = reset_for_join(
+                &files,
+                || Ok(()),
+                yes,
+                terminal,
+                |owner| {
+                    asked = Some(owner);
+                    typed.map(str::to_string)
+                },
+            );
+            (result, asked)
+        }
+
+        fn join_that_is_not_ready(&self) -> (anyhow::Result<Option<Moved>>, bool) {
+            let (key, proof, root) = (self.key(), proof_path(&self.key()), self.dir.file("root"));
+            let files = Files {
+                key: &key,
+                proof: &proof,
+                root: &root,
+            };
+            let mut asked = false;
+            let not_ready = || Err(anyhow::anyhow!("not ready"));
+            let result = reset_for_join(&files, not_ready, true, true, |_| {
+                asked = true;
+                Some("reset\n".to_string())
             });
             (result, asked)
         }
@@ -449,6 +473,19 @@ mod tests {
             assert!(!proof_path(&machine.key()).exists());
             assert!(!revoked_path(&machine.key()).exists());
         }
+    }
+
+    #[test]
+    fn a_join_with_reset_that_cannot_go_on_asks_nothing_and_changes_nothing() {
+        let machine = Machine::device();
+        let old = machine.pair();
+
+        let (result, asked) = machine.join_that_is_not_ready();
+
+        assert_eq!(result.unwrap_err().to_string(), "not ready");
+        assert!(!asked);
+        assert_eq!(machine.id(), old);
+        assert!(proof_path(&machine.key()).exists());
     }
 
     #[test]

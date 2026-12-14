@@ -105,6 +105,16 @@ export const TEXT = {
   resetStillListed:
     "Your other devices still list this device. Remove it on the device that holds the root keys.",
   resetDone: "Reset",
+  relaysTitle: "Public relays",
+  relaysSee: "They see",
+  relaysCannotSee: "They do not see",
+  relaysUse: "Use the public relays",
+  relaysNotNow: "Not now",
+  relaysStop: "Stop using the public relays",
+  relaysStopDone: "Stop using them",
+  relaysNoRead: "The choice for the public relays was not read",
+  joinBlockedTitle: "This device cannot join yet",
+  joinBlockedWhy: "To join, this device must reach the device that holds your identity.",
 } as const;
 
 export function removeTitle(name: string): string {
@@ -141,7 +151,9 @@ export function spacedCode(code: string): string {
 export function nodeText(state: NodeState, message: string | null): string {
   switch (state) {
     case "online":
-      return "Online";
+      return "Online through public relays";
+    case "norelay":
+      return (message ?? "No relay: your devices cannot reach each other.").replace(/\.$/, "");
     case "local":
       return "Local mode";
     case "offline":

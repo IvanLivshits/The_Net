@@ -12,6 +12,7 @@ use crate::{
     identity::{DeviceReset, Identity},
     revocation::RevocationList,
     root_store::RootStore,
+    services::PublicServices,
 };
 
 const KEY_FILE: &str = "NET_KEY_FILE";
@@ -22,7 +23,8 @@ const REVOKED: &str = "revoked";
 const BUNDLE: &str = "bundle";
 const SHARE: &str = "share";
 const PENDING_SHARES: &str = "pending-shares";
-const BESIDE: [&str; 4] = [PROOF, REVOKED, BUNDLE, SHARE];
+const SERVICES: &str = "services";
+const BESIDE: [&str; 5] = [PROOF, REVOKED, BUNDLE, SHARE, SERVICES];
 
 /// Where The Net keeps the files of this machine when nobody names another place.
 ///
@@ -55,7 +57,7 @@ impl Locations {
     /// its name with the extension `proof`: `node.key` gives `node.proof`.
     ///
     /// The files that a node keeps next to its key have the extensions `proof`, `revoked`,
-    /// `bundle` and `share`. A key file that has one of them keeps its whole name, so
+    /// `bundle`, `share` and `services`. A key file that has one of them keeps its whole name, so
     /// `node.proof` gives `node.proof.proof` and no file takes the place of another.
     pub fn proof_file(&self) -> PathBuf {
         let taken = self
@@ -90,6 +92,27 @@ impl Locations {
         self.proof_file().with_extension(SHARE)
     }
 
+    /// The file of the choice for the public services on this device: the name of
+    /// [`Locations::proof_file`] with the extension `services`.
+    pub fn services_file(&self) -> PathBuf {
+        self.proof_file().with_extension(SERVICES)
+    }
+
+    /// The choice of the person for the public relays and the public lookup service on this
+    /// device. `None` means that nobody asked the person yet.
+    ///
+    /// A damaged file is an [`Error::ServicesFile`] and never a choice. The call reads a
+    /// file: do not make it on an async thread.
+    pub fn public_services(&self) -> Result<Option<PublicServices>> {
+        PublicServices::load(&self.services_file())
+    }
+
+    /// Stores the choice of the person for the public services on this device. A node that
+    /// runs keeps its old choice until it starts again.
+    pub fn set_public_services(&self, choice: PublicServices) -> Result<()> {
+        choice.store(&self.services_file())
+    }
+
     /// The directory of the root machine with the shares that wait for their devices.
     pub fn pending_shares(&self) -> PathBuf {
         self.root_dir.join(PENDING_SHARES)
@@ -103,7 +126,19 @@ impl Locations {
     /// [`Error::ListWithoutProof`]. If the list names this node, the result is
     /// [`Error::ThisDeviceIsRevoked`]. The port is not set. The call reads files: do not
     /// make it on an async thread.
+    ///
+    /// It also reads the choice for the public services. A [`Discovery::Public`] becomes
+    /// [`Discovery::Off`] unless the person turned the public services on for this device.
+    /// A damaged file of the choice is an [`Error::ServicesFile`]. Another discovery stays
+    /// as it is.
     pub fn node_config(&self, identity: Identity, discovery: Discovery) -> Result<NodeConfig> {
+        let discovery = match discovery {
+            Discovery::Public { relay } => match self.public_services()? {
+                Some(PublicServices::On) => Discovery::Public { relay },
+                Some(PublicServices::Off) | None => Discovery::Off,
+            },
+            other => other,
+        };
         let own = identity.id();
         let proof_file = absolute(&self.proof_file())?;
         let bundle_file = absolute(&self.bundle_file())?;
@@ -386,6 +421,19 @@ mod tests {
     }
 
     #[test]
+    fn the_services_file_lies_next_to_the_key_file() {
+        let at = |key: &str| {
+            Locations::from(None, None, Some(key.into()), None)
+                .services_file()
+                .to_string_lossy()
+                .into_owned()
+        };
+
+        assert_eq!(at("/k/node.key"), "/k/node.services");
+        assert_eq!(at("/k/node.services"), "/k/node.services.services");
+    }
+
+    #[test]
     fn a_key_file_with_an_extension_of_its_own_files_keeps_its_name() {
         let at = |key: &str| {
             Locations::from(None, None, Some(key.into()), None)
@@ -394,7 +442,7 @@ mod tests {
                 .into_owned()
         };
 
-        for taken in ["proof", "revoked", "bundle", "share"] {
+        for taken in ["proof", "revoked", "bundle", "share", "services"] {
             assert_eq!(
                 at(&format!("/k/node.{taken}")),
                 format!("/k/node.{taken}.proof")

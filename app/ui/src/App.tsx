@@ -3,18 +3,24 @@ import { useCallback, useEffect, useReducer, useState } from "react";
 import {
   type Device,
   type IdentityState,
+  type Services,
   devicesProbe,
   listen,
   loadIdentity,
+  loadServices,
   nameHint,
+  setServices,
 } from "./bridge";
+import { Consent, Relays } from "./Consent";
 import {
   CLOSED,
   type Checking,
+  askOnce,
   NOT_CHECKED,
   NO_JOINING,
   NO_PAIRING,
   joiningNext,
+  keepsChecks,
   next,
   pairingNext,
   probeKey,
@@ -24,7 +30,7 @@ import { Finish, Join } from "./Join";
 import { Pair } from "./Pair";
 import { Plant } from "./Plant";
 import { Remove, Reset } from "./Remove";
-import { Screen } from "./Screen";
+import { Screen, StepScreen } from "./Screen";
 
 export function App() {
   const [identity, setIdentity] = useState<IdentityState | null>(null);
@@ -33,6 +39,9 @@ export function App() {
   const [finishing, setFinishing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<Device | null>(null);
   const [resetting, setResetting] = useState(false);
+  const [relaying, setRelaying] = useState(false);
+  const [services, setShownServices] = useState<Services | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const [checking, setChecking] = useState<Checking>(NOT_CHECKED);
   const [flow, send] = useReducer(next, CLOSED);
   const [pairing, sendPairing] = useReducer(pairingNext, NO_PAIRING);
@@ -40,6 +49,25 @@ export function App() {
 
   const reload = useCallback(() => {
     void loadIdentity().then(setIdentity);
+  }, []);
+
+  const choose = useCallback(async (on: boolean) => {
+    const chosen = await setServices(on);
+    if (chosen.ok) {
+      setShownServices(chosen.value);
+      setProblem(null);
+    }
+    return chosen;
+  }, []);
+
+  useEffect(() => {
+    void loadServices().then((loaded) => {
+      if (loaded.ok) {
+        setShownServices(loaded.value);
+      } else {
+        setProblem(loaded.text);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -63,13 +91,20 @@ export function App() {
     });
   }, []);
 
+  useEffect(() => {
+    if (!keepsChecks(node.state)) {
+      setChecking(NOT_CHECKED);
+    }
+  }, [node.state]);
+
   const open =
     flow.step === "closed" &&
     joining.step === "closed" &&
     pairing.step === "closed" &&
     finishing === null &&
     removing === null &&
-    !resetting;
+    !resetting &&
+    !relaying;
   const key = open ? probeKey(identity, node.state) : null;
 
   useEffect(() => {
@@ -91,10 +126,28 @@ export function App() {
   };
 
   if (flow.step !== "closed") {
-    return <Plant flow={flow} send={send} onPlanted={shown} />;
+    return (
+      <Plant
+        flow={flow}
+        send={send}
+        services={services}
+        problem={problem}
+        choose={choose}
+        onPlanted={shown}
+      />
+    );
   }
   if (joining.step !== "closed") {
-    return <Join joining={joining} send={sendJoining} onJoined={shown} />;
+    return (
+      <Join
+        joining={joining}
+        send={sendJoining}
+        services={services}
+        problem={problem}
+        choose={choose}
+        onJoined={shown}
+      />
+    );
   }
   if (pairing.step !== "closed") {
     return <Pair pairing={pairing} send={sendPairing} onDone={reload} />;
@@ -129,10 +182,26 @@ export function App() {
       />
     );
   }
+  if (relaying && services !== null) {
+    return (
+      <StepScreen>
+        <Relays services={services} choose={choose} onClose={() => setRelaying(false)} />
+      </StepScreen>
+    );
+  }
+  if (askOnce(identity, services)) {
+    return (
+      <StepScreen>
+        <Consent services={services} problem={problem} choose={choose} onAnswered={() => {}} />
+      </StepScreen>
+    );
+  }
   return (
     <Screen
       identity={identity}
       node={node}
+      services={services}
+      onRelays={() => setRelaying(true)}
       grown={grown}
       checking={checking}
       onPlant={() => send({ type: "open" })}

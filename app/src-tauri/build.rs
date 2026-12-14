@@ -2,6 +2,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manifest = tauri_build::AppManifest::new().commands(&[
         "identity",
         "events",
+        "services",
+        "services_set",
         "name_hint",
         "plant_start",
         "plant_name",

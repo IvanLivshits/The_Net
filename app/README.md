@@ -110,9 +110,9 @@ The directories other than `.thenet` belong to the web view. They hold no key.
 
 You need two computers and the internet. The test takes about 10 minutes.
 
-1. On the first computer, start the app and choose "Plant a new identity". Give a passphrase and a name, write down the 7 words, and type them again. The app shows your identity with one device.
+1. On the first computer, start the app and choose "Plant a new identity". The first step is "Public relays". Read what the servers of n0 see, and choose "Use the public relays": the two computers find each other through them. Then give a passphrase and a name, write down the 7 words, and type them again. The app shows your identity with one device, and the line "Online through public relays".
 2. On the first computer, choose "Add a device" and give the passphrase. The app shows an invite. Choose the copy button and send the invite to the second computer. The invite works one time, for 10 minutes.
-3. On the second computer, start the app, choose "Join my devices", and paste the invite. Both computers show 6 digits.
+3. On the second computer, start the app and choose "Join my devices". Choose "Use the public relays" there too, give a name, and paste the invite. Both computers show 6 digits.
 4. Compare the digits. If they are equal, choose "They match" on the first computer. The second computer shows the identity.
 5. On the first computer, the list shows two devices. The second one says "Online", with "direct" or "through a relay" and a time. Its dot on the roots is filled.
 6. Close the app on the second computer. On the first computer, choose "Check again". The second device says "Did not answer.", and its dot is empty.
@@ -126,7 +126,11 @@ Tell the maintainer the system and its version, each step that did not do what t
 
 - With no identity on the machine, "Plant a new identity" makes one. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase and the planting. Nothing is written before the last step. Cancel writes nothing.
 - The new identity is in phrase mode, and this machine is its first device. The `net` command works on it at once.
+- "Plant a new identity" and "Join my devices" start with the step "Public relays". It says who runs the public relays and the lookup service, what they see and what they do not see. The texts come from `net-core`. "Use the public relays" turns them on for this device. "Not now" leaves them off. The app writes the answer before a node starts.
+- With "Not now", the planting goes on, and the device then reaches no other device. A join cannot go on: the step says that this device must reach the device that holds the identity, and offers "Use the public relays" or "Close".
+- An identity from a version before this step has no answer. The app asks one time when it starts.
 - With an identity, the window shows the person, the devices, the state of the node, the protection status and its warnings.
+- The state line says "Online through public relays" or "No relay: your devices cannot reach each other". The link under it changes the choice, and the node starts again. With no relay, "Add a device" makes no invite and says why.
 - "Add a device" on the machine with the root keys makes an invite: text, a copy button and a QR code. The invite works one time, for 10 minutes.
 - "Join my devices" on a new machine takes the invite. Both machines show the same 6 digits, and the person approves on the machine with the root keys.
 - On the machine with the root keys, the list of devices shows which devices answer: online or not, direct or through a relay, and the time of the answer. The check runs when the screen opens and on "Check again". On the roots, a filled dot is a device that answered.
@@ -136,14 +140,14 @@ Tell the maintainer the system and its version, each step that did not do what t
 - When the node starts, the app brings the files of the machine up to date. This is necessary after a rotation or a revocation that the `net` command made.
 - "Grow from seed" has no action yet. It stays for recovery.
 
-The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the default relays, so a pairing between two machines needs the internet. The tests do not: they use a directory in memory.
+The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the public relays only after the person turned them on, and a pairing between two machines needs them and the internet. The tests do not: they use a directory in memory.
 
 The recovery phrase shows one time, and the app cannot copy it. Write it down.
 
 ## Where the code is
 
-- `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the invite, the join, the check of the devices, the removal and the reset. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
-- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Remove.tsx` removes a device and resets this one. `ui/src/Identity.tsx` is the screen of an identity.
+- `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the choice for the public relays, the invite, the join, the check of the devices, the removal and the reset. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
+- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Consent.tsx` has the screens of the choice for the public relays. `ui/src/Remove.tsx` removes a device and resets this one. `ui/src/Identity.tsx` is the screen of an identity.
 - `src-tauri/tauri.conf.json` has the settings of the app and of its packages, and `src-tauri/tauri.dev.conf.json` has the settings that only `npm run app` uses. The version is in `Cargo.toml` of this directory and nowhere else. `src-tauri/windows/hooks.nsh` is the check for WebView2 in the Windows installer. `scripts` has the scripts of the package workflow.
 - `ui/src/wording.ts` has every text of the app. A warning shows the sentence of the core, and this file adds the action.
 

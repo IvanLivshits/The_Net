@@ -104,12 +104,18 @@ describe("the texts of the app", () => {
       "online",
       "local",
       "offline",
+      "norelay",
       "failed",
       "removed",
     ] as const;
     const texts = states.map((state) => nodeText(state, null));
 
     expect(new Set(texts).size).toBe(states.length);
+    expect(nodeText("online", null)).toBe("Online through public relays");
+    expect(nodeText("norelay", null)).toBe("No relay: your devices cannot reach each other");
+    expect(nodeText("norelay", "No relay: a sentence of the core.")).toBe(
+      "No relay: a sentence of the core",
+    );
     expect(nodeText("failed", "This device is revoked.")).toBe(
       "The node did not start. This device is revoked.",
     );

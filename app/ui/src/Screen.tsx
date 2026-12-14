@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { Device, IdentityState } from "./bridge";
+import type { Device, IdentityState, Services } from "./bridge";
 import { type Checking, NOT_CHECKED, dotsOf } from "./flow";
 import { Identity, type NodeLine } from "./Identity";
 import { Roots } from "./Roots";
@@ -36,16 +36,19 @@ export type Actions = {
   onCheck?: () => void;
   onRemove?: (device: Device) => void;
   onReset?: () => void;
+  onRelays?: () => void;
 };
 
 function Below({
   identity,
   node,
+  services,
   checking,
   actions,
 }: {
   identity: IdentityState | null;
   node?: NodeLine;
+  services?: Services | null;
   checking?: Checking;
   actions: Actions;
 }) {
@@ -81,7 +84,9 @@ function Below({
     <Identity
       identity={identity}
       node={node}
+      services={services}
       checking={checking}
+      onRelays={actions.onRelays}
       onAdd={actions.onAdd}
       onFinish={actions.onFinish}
       onCheck={actions.onCheck}
@@ -94,12 +99,14 @@ function Below({
 export function Screen({
   identity,
   node,
+  services,
   grown,
   checking,
   ...actions
 }: {
   identity: IdentityState | null;
   node?: NodeLine;
+  services?: Services | null;
   grown?: boolean;
   checking?: Checking;
 } & Actions) {
@@ -110,7 +117,13 @@ export function Screen({
     <Frame>
       <Roots person={present?.person} dots={dots} growing={grown} />
       <section className="below">
-        <Below identity={identity} node={node} checking={checking} actions={actions} />
+        <Below
+          identity={identity}
+          node={node}
+          services={services}
+          checking={checking}
+          actions={actions}
+        />
       </section>
     </Frame>
   );

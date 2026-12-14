@@ -8,11 +8,13 @@ import type {
   Probed,
   Reach,
   Refusal,
+  Services,
 } from "./bridge";
 import { differsText, refusalText } from "./wording";
 
 export type Flow =
   | { step: "closed" }
+  | { step: "relays" }
   | { step: "passphrase"; refusal?: string }
   | { step: "name"; hint: string; refusal?: string }
   | { step: "phrase"; notice?: string }
@@ -23,6 +25,7 @@ export type Flow =
 export type Event =
   | { type: "open" }
   | { type: "cancel" }
+  | { type: "relays_answered" }
   | { type: "passphrase_accepted"; hint: string }
   | { type: "name_accepted" }
   | { type: "wrote_down" }
@@ -38,7 +41,7 @@ export function next(flow: Flow, event: Event): Flow {
     return CLOSED;
   }
   if (event.type === "open") {
-    return flow.step === "closed" ? { step: "passphrase" } : flow;
+    return flow.step === "closed" ? { step: "relays" } : flow;
   }
   if (event.type === "refused") {
     const text = refusalText(event.refusal);
@@ -54,6 +57,8 @@ export function next(flow: Flow, event: Event): Flow {
     }
   }
   switch (flow.step) {
+    case "relays":
+      return event.type === "relays_answered" ? { step: "passphrase" } : flow;
     case "passphrase":
       return event.type === "passphrase_accepted" ? { step: "name", hint: event.hint } : flow;
     case "name":
@@ -80,7 +85,7 @@ export function next(flow: Flow, event: Event): Flow {
   }
 }
 
-export const PLANT_STEPS = ["passphrase", "name", "phrase", "repeat"] as const;
+export const PLANT_STEPS = ["relays", "passphrase", "name", "phrase", "repeat"] as const;
 
 export function plantStep(flow: Flow): number | null {
   const at = (PLANT_STEPS as readonly string[]).indexOf(flow.step);
@@ -152,6 +157,8 @@ export function pairingNext(pairing: Pairing, event: PairingEvent): Pairing {
 
 export type Joining =
   | { step: "closed" }
+  | { step: "relays"; hint: string }
+  | { step: "blocked"; hint: string }
   | { step: "name"; hint: string }
   | { step: "invite"; name: string }
   | { step: "waiting"; name: string; code?: string }
@@ -160,6 +167,7 @@ export type Joining =
 export type JoiningEvent =
   | { type: "open"; hint: string }
   | { type: "cancel" }
+  | { type: "relays_answered"; on: boolean }
   | { type: "named"; name: string }
   | { type: "sent" }
   | { type: "failed"; text: string }
@@ -195,6 +203,14 @@ export function probeKey(identity: IdentityState | null, node: NodeState): strin
   return others.length === 0 ? null : others.map((device) => device.node).join(" ");
 }
 
+export function keepsChecks(node: NodeState): boolean {
+  return node !== "norelay";
+}
+
+export function askOnce(identity: IdentityState | null, services: Services | null): boolean {
+  return identity?.state === "present" && identity.proved && services?.choice === "unset";
+}
+
 export function withLeaving(shown: Dot[], next: Dot[]): { dots: Dot[]; leaving: string[] } {
   const kept = new Set(next.map((dot) => dot.key));
   const leaving = shown.filter((dot) => !kept.has(dot.key)).map((dot) => dot.key);
@@ -206,16 +222,18 @@ export function withLeaving(shown: Dot[], next: Dot[]): { dots: Dot[]; leaving: 
 }
 
 export const NO_JOINING: Joining = { step: "closed" };
-export const JOIN_STEPS = 3;
+export const JOIN_STEPS = 4;
 
 export function joinStep(joining: Joining): number | null {
   switch (joining.step) {
-    case "name":
+    case "relays":
       return 1;
-    case "invite":
+    case "name":
       return 2;
-    case "waiting":
+    case "invite":
       return 3;
+    case "waiting":
+      return 4;
     default:
       return null;
   }
@@ -226,9 +244,15 @@ export function joiningNext(joining: Joining, event: JoiningEvent): Joining {
     return NO_JOINING;
   }
   if (event.type === "open") {
-    return joining.step === "closed" ? { step: "name", hint: event.hint } : joining;
+    return joining.step === "closed" ? { step: "relays", hint: event.hint } : joining;
   }
   switch (joining.step) {
+    case "relays":
+    case "blocked":
+      if (event.type !== "relays_answered") {
+        return joining;
+      }
+      return { step: event.on ? "name" : "blocked", hint: joining.hint };
     case "name":
       return event.type === "named" ? { step: "invite", name: event.name } : joining;
     case "invite":

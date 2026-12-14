@@ -6,7 +6,7 @@ use std::{
 
 use net_core::{
     DeviceActions, DeviceName, DeviceRole, Discovery, Error, Events, Identity, Invite, Locations,
-    NetEvent, Node, NodeId, PairSide, Passphrase, ProbeStatus, RootStore, Route,
+    NetEvent, Node, NodeId, PairSide, Passphrase, ProbeStatus, PublicServices, RootStore, Route,
 };
 use serde::Serialize;
 use tokio::{
@@ -17,7 +17,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    bridge::{IdentityState, read_identity},
+    bridge::{IdentityState, Services, read_identity, services_of},
     qr::{Qr, of_invite},
 };
 
@@ -47,6 +47,7 @@ pub enum NodeState {
     Online,
     Local,
     Offline,
+    NoRelay,
     Failed,
     Removed,
 }
@@ -160,6 +161,7 @@ fn state_of(event: &NetEvent) -> Option<NodeState> {
         NetEvent::LocalMode => Some(NodeState::Local),
         NetEvent::Online { .. } => Some(NodeState::Online),
         NetEvent::RelayUnreachable => Some(NodeState::Offline),
+        NetEvent::PublicServicesOff => Some(NodeState::NoRelay),
         NetEvent::ThisDeviceRevoked { .. } => Some(NodeState::Removed),
         _ => None,
     }
@@ -262,6 +264,52 @@ impl Session {
             })
     }
 
+    pub async fn services(&self) -> Result<Services, String> {
+        let locations = self.locations.clone();
+        blocking(move || {
+            locations
+                .public_services()
+                .map(services_of)
+                .map_err(|error| sentence(&error.to_string()))
+        })
+        .await
+    }
+
+    pub async fn services_set(self: &Arc<Self>, on: bool) -> Result<Services, String> {
+        let choice = if on {
+            PublicServices::On
+        } else {
+            PublicServices::Off
+        };
+        let locations = self.locations.clone();
+        blocking(move || {
+            let write = || {
+                if let Some(dir) = locations.services_file().parent() {
+                    std::fs::create_dir_all(dir).map_err(|source| Error::WriteFile {
+                        path: dir.to_path_buf(),
+                        source,
+                    })?;
+                }
+                if locations.public_services()? != Some(choice) {
+                    locations.set_public_services(choice)?;
+                }
+                Ok(())
+            };
+            write().map_err(|error: Error| sentence(&error.to_string()))
+        })
+        .await?;
+        self.stop().await;
+        self.start().await;
+        Ok(services_of(Some(choice)))
+    }
+
+    fn off(&self) -> Result<(), String> {
+        match self.inner().state.0 {
+            NodeState::NoRelay => Err(sentence(&Error::PublicServicesOff.to_string())),
+            _ => Ok(()),
+        }
+    }
+
     pub async fn start(self: &Arc<Self>) {
         if self.node().is_some() {
             return;
@@ -342,6 +390,7 @@ impl Session {
     ) -> Result<InviteShown, String> {
         let role = role_of(role).ok_or_else(|| "This role is not known.".to_string())?;
         let node = self.node().ok_or_else(|| NO_NODE.to_string())?;
+        self.off()?;
         self.invite_cancel().await;
         let mut passphrase = passphrase;
         let passphrase = Passphrase::new(std::mem::take(&mut *passphrase));
@@ -440,9 +489,13 @@ impl Session {
             }
             let identity = Identity::load_or_create(&locations.key_file)
                 .map_err(|error| sentence(&error.to_string()))?;
-            locations
+            let config = locations
                 .node_config(identity, discovery)
-                .map_err(|error| sentence(&error.to_string()))
+                .map_err(|error| sentence(&error.to_string()))?;
+            match config.discovery {
+                Discovery::Off => Err(sentence(&Error::PublicServicesOff.to_string())),
+                _ => Ok(config),
+            }
         })
         .await?;
         if config.proof.is_some() {
@@ -619,7 +672,9 @@ async fn watch(mut events: Events, session: Weak<Session>) {
             return;
         };
         if let Some(state) = state_of(&event) {
-            session.set_state(state, None);
+            let message = matches!(state, NodeState::NoRelay)
+                .then(|| PublicServices::explain(Some(PublicServices::Off)).to_string());
+            session.set_state(state, message);
         }
         if matches!(event, NetEvent::DeviceRecorded { .. }) {
             session.emit(AppEvent::Devices);

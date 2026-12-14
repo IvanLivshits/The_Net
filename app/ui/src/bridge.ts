@@ -21,6 +21,7 @@ export type NodeState =
   | "online"
   | "local"
   | "offline"
+  | "norelay"
   | "failed"
   | "removed";
 
@@ -41,6 +42,10 @@ export type AppEvent =
   | { kind: "pair_ended"; text: string }
   | { kind: "join_code"; code: string }
   | { kind: "devices" };
+
+export type Notice = { operator: string; sees: string[]; cannot_see: string[]; without: string };
+
+export type Services = { choice: "on" | "off" | "unset"; line: string; notice: Notice };
 
 export type Qr = { size: number; path: string };
 
@@ -121,6 +126,8 @@ export function listen(onEvent: (event: AppEvent) => void): void {
   void invoke("events", { channel });
 }
 
+export const loadServices = () => tell<Services>("services");
+export const setServices = (on: boolean) => tell<Services>("services_set", { on });
 export const deviceFinish = (passphrase: string, name: string) =>
   tell<IdentityState>("device_finish", { passphrase, name });
 export const inviteStart = (passphrase: string, role: string) =>

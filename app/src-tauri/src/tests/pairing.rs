@@ -27,12 +27,12 @@ pub(super) struct Machine {
 
 impl Machine {
     pub(super) fn new(name: &str, directory: &LocalDirectory) -> Self {
+        Self::with(name, Discovery::Local(directory.clone()))
+    }
+
+    pub(super) fn with(name: &str, discovery: Discovery) -> Self {
         let dir = TempDir::new(name);
-        let session = Session::new(
-            dir.locations(),
-            dir.small(),
-            Discovery::Local(directory.clone()),
-        );
+        let session = Session::new(dir.locations(), dir.small(), discovery);
         let (sender, events) = unbounded_channel();
         session.listen(Arc::new(move |event| {
             let _ = sender.send(event);
@@ -45,7 +45,11 @@ impl Machine {
     }
 
     pub(super) async fn root(name: &str, directory: &LocalDirectory) -> Self {
-        let machine = Self::new(name, directory);
+        Self::new(name, directory).rooted().await
+    }
+
+    pub(super) async fn rooted(self) -> Self {
+        let machine = self;
         let (store, locations) = (machine.dir.small(), machine.dir.locations());
         store.init(&Passphrase::new(PASSPHRASE.into())).unwrap();
         let node = Identity::load_or_create(&locations.key_file).unwrap().id();

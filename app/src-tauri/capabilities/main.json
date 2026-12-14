@@ -5,6 +5,8 @@
   "permissions": [
     "allow-identity",
     "allow-events",
+    "allow-services",
+    "allow-services-set",
     "allow-name-hint",
     "allow-plant-start",
     "allow-plant-name",

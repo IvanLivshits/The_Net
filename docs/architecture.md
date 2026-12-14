@@ -200,15 +200,47 @@ A node is dialed by key only. No public API and no command-line flag takes the
 network address of a peer. `Discovery` decides how a key is turned into a way
 to reach the node:
 
-- `Discovery::Public { relay }` uses the n0 lookup servers and relays. This is
-  the default and what the `net` binary uses. `relay` replaces the default
-  relays with your own.
+- `Discovery::Public { relay }` uses the n0 lookup servers and relays. `relay`
+  replaces the public relays with your own, and the lookup servers stay.
+- `Discovery::Off` uses no server of another party: no relay, no lookup
+  service and no port mapping. The node makes no connection and no DNS query
+  to a server of n0. Today such a node reaches no other device, also on the
+  same local network, because it has no mDNS and an invite holds no address.
+  `dial`, `join`, `recover`, `host_invite` and `host_recovery` return
+  `Error::PublicServicesOff` at once.
 - `Discovery::Local(LocalDirectory)` is a directory in memory. Nodes of one
   process that share it register themselves at start and find each other
   without relays and without the internet. The tests use it.
 
-Planned: lookup through the Mainline DHT (phase 1b) and mDNS for nodes on the
-same LAN.
+The `net` binary and the app ask for `Discovery::Public`, and
+`Locations::node_config` decides. It reads the choice of the person for this
+device from the file `node.services` next to the node key
+(`Locations::services_file`). Only `public: on` keeps `Discovery::Public`. A
+missing file and `public: off` give `Discovery::Off`. A file with any other
+content is the error `ServicesFile`, and no node starts. `node_config` passes
+`Discovery::Local` on and does not read the file, so the tests need no choice.
+
+`PublicServices` is the choice: `On` or `Off`. `Locations::public_services`
+returns it, or `None` when nobody asked the person yet, and
+`Locations::set_public_services` stores it. `PublicServices::notice` returns a
+`PublicServicesNotice`: who runs the servers, what they see, what they cannot
+see, and what the device can do without them. `PublicServices::explain` gives
+one sentence for each choice. The command line and the app show these texts
+and add none of their own about the servers. A reset of the device keeps the
+choice: it belongs to the machine.
+
+On the command line, `net services` shows the choice and the notice.
+`net services on` prints the notice and asks, and `net services off` turns the
+choice off. Each command that needs another device checks the choice before it
+asks for a passphrase or changes a file, and refuses with one line that names
+`net services on`. `net devices` prints the local table and a note. In the app,
+"Plant a new identity" and "Join my devices" start with the question, an
+identity from an older version is asked one time at start, and the identity
+screen has the state and a way to change it. The bridge stops the node and
+starts it again after a change.
+
+Planned: own relays ([ADR 0011](adr/0011-own-relay.md)), lookup through the
+Mainline DHT (phase 1b) and mDNS for nodes on the same LAN.
 
 ## Events
 
@@ -217,6 +249,7 @@ into lines of text:
 
 - `LocalMode`: the node runs with a local directory, and only nodes of that directory find it.
 - `Online`, `RelayUnreachable`: if the node reached its relays. `Online` with no relay means online without a relay. It never means local mode.
+- `PublicServicesOff`: the person did not turn the public relays and the public lookup service on, so the node uses no server of another party and reaches no other device. It is not `RelayUnreachable`: no relay was tried. It is not `LocalMode`: there is no directory.
 - `OpenDirectory::check(dir)` is not an event. It tells if the group or other users can write a directory of secrets, and gives the path and the mode. The CLI prints the warning.
 - `Connected`, `Disconnected`: a connection with a peer opened or closed.
 - `PeerIdentified`: the hello was good and this node admits the peer.
