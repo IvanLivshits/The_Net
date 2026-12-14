@@ -32,7 +32,7 @@ pub struct Cli {
         long,
         global = true,
         env = "NET_RELAY",
-        help = "URL of a relay to use instead of the default ones"
+        help = "URL of a relay to use instead of the public ones. It works only while the public relays are on: see `net services`"
     )]
     pub relay: Option<RelayAddr>,
 
@@ -77,11 +77,31 @@ pub enum Cmd {
         #[arg(long, help = "Do not use the network: print the local table only")]
         offline: bool,
     },
+    #[command(
+        about = "Show or change the choice for the public relays and the public lookup service on this device"
+    )]
+    Services {
+        #[command(subcommand)]
+        cmd: Option<ServicesCmd>,
+    },
     #[command(about = "Add a device to the person with an invite")]
     Pair {
         #[command(subcommand)]
         cmd: PairCmd,
     },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServicesCmd {
+    #[command(
+        about = "Use the public relays and the public lookup service: say what they see, then ask"
+    )]
+    On {
+        #[arg(long, help = "Do not ask for the confirmation")]
+        yes: bool,
+    },
+    #[command(about = "Use no server of another party on this device")]
+    Off,
 }
 
 #[derive(Subcommand, Debug)]
@@ -460,7 +480,8 @@ mod tests {
     use net_core::{DeviceActions, DeviceRole, RootSlot};
 
     use super::{
-        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, device_role, export_slot,
+        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, ServicesCmd, device_role,
+        export_slot,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -856,6 +877,29 @@ mod tests {
             assert!(!reset && !yes);
             assert_eq!(name.as_ref().map(|name| name.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn services_shows_the_choice_or_changes_it() {
+        let parsed = |args: &[&str]| match Cli::try_parse_from(args).unwrap().cmd {
+            Cmd::Services { cmd } => cmd,
+            other => panic!("{other:?}"),
+        };
+
+        assert!(parsed(&["net", "services"]).is_none());
+        assert!(matches!(
+            parsed(&["net", "services", "on"]),
+            Some(ServicesCmd::On { yes: false })
+        ));
+        assert!(matches!(
+            parsed(&["net", "services", "on", "--yes"]),
+            Some(ServicesCmd::On { yes: true })
+        ));
+        assert!(matches!(
+            parsed(&["net", "services", "off"]),
+            Some(ServicesCmd::Off)
+        ));
+        assert!(Cli::try_parse_from(["net", "services", "off", "--yes"]).is_err());
     }
 
     #[test]

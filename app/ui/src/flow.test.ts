@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { IdentityState } from "./bridge";
+import type { IdentityState, Services } from "./bridge";
 import {
   CLOSED,
   type Checking,
@@ -10,10 +10,12 @@ import {
   NO_JOINING,
   NO_PAIRING,
   type Pairing,
+  askOnce,
   type PairingEvent,
   dotsOf,
   joinStep,
   joiningNext,
+  keepsChecks,
   next,
   pairingNext,
   plantStep,
@@ -26,18 +28,29 @@ function run(events: Event[], from: Flow = CLOSED): Flow {
   return events.reduce(next, from);
 }
 
+const OPENED: Event[] = [{ type: "open" }, { type: "relays_answered" }];
+
 const TO_REPEAT: Event[] = [
-  { type: "open" },
+  ...OPENED,
   { type: "passphrase_accepted", hint: "desk" },
   { type: "name_accepted" },
   { type: "wrote_down" },
 ];
 
 describe("the steps of planting", () => {
+  it("start with the question about the public relays, and go on after either answer", () => {
+    const asked = run([{ type: "open" }]);
+
+    expect(asked).toEqual({ step: "relays" });
+    expect(next(asked, { type: "passphrase_accepted", hint: "desk" })).toBe(asked);
+    expect(next(asked, { type: "relays_answered" })).toEqual({ step: "passphrase" });
+    expect(next(asked, { type: "cancel" })).toEqual(CLOSED);
+  });
+
   it("go from the passphrase to the name, the phrase, the repeat and the planting", () => {
-    expect(run([{ type: "open" }])).toEqual({ step: "passphrase" });
-    expect(run(TO_REPEAT.slice(0, 2))).toEqual({ step: "name", hint: "desk" });
-    expect(run(TO_REPEAT.slice(0, 3))).toEqual({ step: "phrase" });
+    expect(run(OPENED)).toEqual({ step: "passphrase" });
+    expect(run(TO_REPEAT.slice(0, 3))).toEqual({ step: "name", hint: "desk" });
+    expect(run(TO_REPEAT.slice(0, 4))).toEqual({ step: "phrase" });
     expect(run(TO_REPEAT)).toEqual({ step: "repeat" });
     expect(run([...TO_REPEAT, { type: "checked", check: { kind: "matches" } }])).toEqual({
       step: "planting",
@@ -71,11 +84,11 @@ describe("the steps of planting", () => {
   it("stay on the passphrase and on the name with the text of a refusal", () => {
     const refused: Event = { type: "refused", refusal: { kind: "core", message: "too short" } };
 
-    expect(run([{ type: "open" }, refused])).toEqual({ step: "passphrase", refusal: "too short" });
+    expect(run([...OPENED, refused])).toEqual({ step: "passphrase", refusal: "too short" });
     expect(
-      run([{ type: "open" }, { type: "refused", refusal: { kind: "mismatch" } }]),
+      run([...OPENED, { type: "refused", refusal: { kind: "mismatch" } }]),
     ).toMatchObject({ step: "passphrase", refusal: expect.stringContaining("not the same") });
-    expect(run([...TO_REPEAT.slice(0, 2), refused])).toEqual({
+    expect(run([...TO_REPEAT.slice(0, 3), refused])).toEqual({
       step: "name",
       hint: "desk",
       refusal: "too short",
@@ -93,7 +106,7 @@ describe("the steps of planting", () => {
   });
 
   it("close on cancel from every step", () => {
-    const steps = [1, 2, 3, 4].map((count) => run(TO_REPEAT.slice(0, count)));
+    const steps = [1, 2, 3, 4, 5].map((count) => run(TO_REPEAT.slice(0, count)));
     steps.push(run([...TO_REPEAT, { type: "checked", check: { kind: "matches" } }]));
     steps.push({ step: "failed", message: "no" });
 
@@ -103,7 +116,7 @@ describe("the steps of planting", () => {
   });
 
   it("ignore an event that does not belong to the step", () => {
-    const passphrase = run([{ type: "open" }]);
+    const passphrase = run(OPENED);
 
     expect(next(passphrase, { type: "wrote_down" })).toBe(passphrase);
     expect(next(passphrase, { type: "checked", check: { kind: "matches" } })).toBe(passphrase);
@@ -113,7 +126,7 @@ describe("the steps of planting", () => {
   });
 
   it("keep no secret in their state", () => {
-    const states = [1, 2, 3, 4].map((count) => run(TO_REPEAT.slice(0, count)));
+    const states = [1, 2, 3, 4, 5].map((count) => run(TO_REPEAT.slice(0, count)));
 
     for (const flow of states) {
       expect(Object.keys(flow).filter((key) => !["step", "hint", "refusal", "notice"].includes(key))).toEqual(
@@ -134,17 +147,48 @@ function pair(events: PairingEvent[], from: Pairing = NO_PAIRING): Pairing {
 }
 
 describe("the numbers of the planting steps", () => {
-  it("count the four steps that the person works through", () => {
+  it("count the five steps that the person works through", () => {
     const steps: Flow[] = [
+      { step: "relays" },
       { step: "passphrase" },
       { step: "name", hint: "" },
       { step: "phrase" },
       { step: "repeat" },
     ];
 
-    expect(steps.map(plantStep)).toEqual([1, 2, 3, 4]);
+    expect(steps.map(plantStep)).toEqual([1, 2, 3, 4, 5]);
     expect(plantStep({ step: "planting" })).toBeNull();
     expect(plantStep({ step: "failed", message: "no" })).toBeNull();
+  });
+});
+
+describe("the question for an identity from before the choice", () => {
+  const services = (choice: Services["choice"]): Services => ({
+    choice,
+    line: "",
+    notice: { operator: "", sees: [], cannot_see: [], without: "" },
+  });
+  const device: IdentityState = {
+    state: "present",
+    person: "tnp_a",
+    node: "aa",
+    name: "desk",
+    role: "full",
+    root: true,
+    proved: true,
+    devices: [],
+    protection: null,
+    after_removal: null,
+  };
+
+  it("is asked one time: only while a device of an identity has no answer", () => {
+    expect(askOnce(device, services("unset"))).toBe(true);
+    expect(askOnce(device, services("on"))).toBe(false);
+    expect(askOnce(device, services("off"))).toBe(false);
+    expect(askOnce(device, null)).toBe(false);
+    expect(askOnce({ ...device, proved: false }, services("unset"))).toBe(false);
+    expect(askOnce({ state: "none" }, services("unset"))).toBe(false);
+    expect(askOnce(null, services("unset"))).toBe(false);
   });
 });
 
@@ -259,6 +303,15 @@ describe("the dots and the check of the devices", () => {
     expect(probeKey(root, "local")).toBe("bb cc");
     expect(probeKey(root, "starting")).toBeNull();
     expect(probeKey(root, "offline")).toBeNull();
+    expect(probeKey(root, "norelay")).toBeNull();
+    expect(keepsChecks("norelay")).toBe(false);
+    expect((["online", "local", "offline", "starting", "stopped"] as const).map(keepsChecks)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
     expect(probeKey({ ...root, devices: [own] }, "online")).toBeNull();
     expect(probeKey({ ...root, root: false }, "online")).toBeNull();
     expect(probeKey({ ...root, proved: false }, "online")).toBeNull();
@@ -285,14 +338,33 @@ describe("the dots and the check of the devices", () => {
 });
 
 describe("the steps of joining", () => {
-  const named = joiningNext(joiningNext(NO_JOINING, { type: "open", hint: "tablet" }), {
-    type: "named",
-    name: "tablet",
-  });
+  const asked = joiningNext(NO_JOINING, { type: "open", hint: "tablet" });
+  const agreed = joiningNext(asked, { type: "relays_answered", on: true });
+  const named = joiningNext(agreed, { type: "named", name: "tablet" });
   const waiting = joiningNext(named, { type: "sent" });
 
+  it("start with the question about the public relays", () => {
+    expect(asked).toEqual({ step: "relays", hint: "tablet" });
+    expect(joiningNext(asked, { type: "named", name: "tablet" })).toBe(asked);
+    expect(joinStep(asked)).toBe(1);
+  });
+
+  it("stop with the reason when the person answers not now, and go on when they agree", () => {
+    const blocked = joiningNext(asked, { type: "relays_answered", on: false });
+
+    expect(blocked).toEqual({ step: "blocked", hint: "tablet" });
+    expect(joinStep(blocked)).toBeNull();
+    expect(joiningNext(blocked, { type: "named", name: "tablet" })).toBe(blocked);
+    expect(joiningNext(blocked, { type: "sent" })).toBe(blocked);
+    expect(joiningNext(blocked, { type: "relays_answered", on: true })).toEqual({
+      step: "name",
+      hint: "tablet",
+    });
+    expect(joiningNext(blocked, { type: "cancel" })).toBe(NO_JOINING);
+  });
+
   it("go from the name to the invite and to the digits", () => {
-    expect(joiningNext(NO_JOINING, { type: "open", hint: "tablet" })).toEqual({
+    expect(agreed).toEqual({
       step: "name",
       hint: "tablet",
     });
@@ -301,7 +373,7 @@ describe("the steps of joining", () => {
     expect(
       joiningNext(waiting, { type: "stream", event: { kind: "join_code", code: "042917" } }),
     ).toEqual({ step: "waiting", name: "tablet", code: "042917" });
-    expect([NO_JOINING, named, waiting].map(joinStep)).toEqual([null, 2, 3]);
+    expect([NO_JOINING, agreed, named, waiting].map(joinStep)).toEqual([null, 2, 3, 4]);
   });
 
   it("show a failure and go back to the invite with the same name", () => {

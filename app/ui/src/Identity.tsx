@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import type { Device, IdentityState, NodeState, Protection } from "./bridge";
+import type { Device, IdentityState, NodeState, Protection, Services } from "./bridge";
 import { type Checking, NOT_CHECKED, reachOf } from "./flow";
 import { shortKey } from "./person";
 import {
@@ -171,7 +171,9 @@ function Removed({ onReset }: { onReset?: () => void }) {
 export function Identity({
   identity,
   node,
+  services,
   checking,
+  onRelays,
   onAdd,
   onFinish,
   onCheck,
@@ -180,7 +182,9 @@ export function Identity({
 }: {
   identity: Present;
   node?: NodeLine;
+  services?: Services | null;
   checking?: Checking;
+  onRelays?: () => void;
   onAdd?: () => void;
   onFinish?: () => void;
   onCheck?: () => void;
@@ -244,6 +248,11 @@ export function Identity({
           />
         ) : null}
         {node === undefined || !identity.proved ? null : <StateLine node={node} />}
+        {services === undefined || services === null || !identity.proved ? null : (
+          <button type="button" className="link" onClick={onRelays}>
+            {services.choice === "on" ? TEXT.relaysStop : TEXT.relaysUse}…
+          </button>
+        )}
         {identity.root ? null : <p className="quiet not-root">{TEXT.notRoot}</p>}
         {identity.root || !identity.proved ? null : (
           <button type="button" className="link" onClick={onReset}>

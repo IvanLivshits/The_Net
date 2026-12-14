@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import type { Device, IdentityState, Probed, Protection } from "./bridge";
+import type { Device, IdentityState, Probed, Protection, Services } from "./bridge";
+import { BlockedStep, Consent, ConsentStep, Relays, StopStep } from "./Consent";
 import { Key, StateLine } from "./Identity";
 import { CodeStep, FinishStep, InviteFieldStep, Join } from "./Join";
 import { AskStep, InviteStep, Pair, PairedStep, QrCode, RequestStep } from "./Pair";
@@ -32,6 +33,17 @@ const PROTECTION: Protection = {
   warnings: [],
 };
 const nothing = () => undefined;
+const SERVICES: Services = {
+  choice: "unset",
+  line: "No relay: your devices cannot reach each other.",
+  notice: {
+    operator: "The public relays and the lookup service belong to n0, another party.",
+    sees: ["The key of this device.", "Which of your devices talk to each other, and when."],
+    cannot_see: ["The content. Your devices encrypt it from end to end."],
+    without: "Without these servers your devices cannot reach each other.",
+  },
+};
+const choose = async () => ({ ok: true as const, value: SERVICES });
 
 const OTHER = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";
 const OWN: Device = { node: NODE, name: "desk", role: "full", own: true };
@@ -293,6 +305,10 @@ describe("the screen of an identity", () => {
       renderToStaticMarkup(<StateLine node={{ state, message }} />);
 
     expect(line("online")).toContain('class="node-state online"');
+    expect(line("online")).toContain("Online through public relays");
+    expect(line("norelay", SERVICES.line)).toContain(
+      "No relay: your devices cannot reach each other<",
+    );
     expect(line("offline")).toContain("Offline: no relay answered");
     expect(line("starting")).toContain("Starting");
     expect(line("failed", "This device is revoked.")).toContain(
@@ -534,13 +550,30 @@ describe("the steps of joining", () => {
 
   it("render each step in the frame with its number, and a failure with a way to try again", () => {
     const frame = (joining: Parameters<typeof Join>[0]["joining"]) =>
-      renderToStaticMarkup(<Join joining={joining} send={nothing} onJoined={nothing} />);
+      renderToStaticMarkup(
+        <Join
+          joining={joining}
+          send={nothing}
+          services={SERVICES}
+          problem={null}
+          choose={choose}
+          onJoined={nothing}
+        />,
+      );
 
     expect(frame({ step: "closed" })).toBe("");
-    expect(frame({ step: "name", hint: "tablet" })).toContain("1 of 3");
+    expect(frame({ step: "relays", hint: "tablet" })).toContain("1 of 4");
+    expect(frame({ step: "relays", hint: "tablet" })).toContain(`>${TEXT.relaysUse}</button>`);
+    expect(frame({ step: "name", hint: "tablet" })).toContain("2 of 4");
     expect(frame({ step: "name", hint: "tablet" })).toContain(TEXT.joinNameWhy);
-    expect(frame({ step: "invite", name: "tablet" })).toContain("2 of 3");
-    expect(frame({ step: "waiting", name: "tablet", code: "042917" })).toContain("3 of 3");
+    expect(frame({ step: "invite", name: "tablet" })).toContain("3 of 4");
+    expect(frame({ step: "waiting", name: "tablet", code: "042917" })).toContain("4 of 4");
+    const blocked = frame({ step: "blocked", hint: "tablet" });
+    expect(blocked).toContain(TEXT.joinBlockedTitle);
+    expect(blocked).toContain(TEXT.joinBlockedWhy);
+    expect(blocked).toContain(SERVICES.notice.without);
+    expect(blocked).not.toContain("step-count");
+    expect(blocked).not.toContain("<textarea");
     const failed = frame({
       step: "failed",
       name: "tablet",
@@ -639,10 +672,20 @@ describe("the removal and the reset of a device", () => {
 
 describe("the frame of a step", () => {
   const frame = (flow: Parameters<typeof Plant>[0]["flow"]) =>
-    renderToStaticMarkup(<Plant flow={flow} send={nothing} onPlanted={nothing} />);
+    renderToStaticMarkup(
+      <Plant
+        flow={flow}
+        send={nothing}
+        services={SERVICES}
+        problem={null}
+        choose={choose}
+        onPlanted={nothing}
+      />,
+    );
 
   it("keeps the mark and the ground line in each step", () => {
     const flows = [
+      { step: "relays" },
       { step: "passphrase" },
       { step: "name", hint: "desk" },
       { step: "phrase" },
@@ -658,11 +701,12 @@ describe("the frame of a step", () => {
       expect(html).toContain('class="ground"');
     }
     expect(frame({ step: "closed" })).toBe("");
-    expect(flows.slice(0, 4).map((flow) => /class="step-count">(\d) of 4</.exec(frame(flow))?.[1])).toEqual([
+    expect(flows.slice(0, 5).map((flow) => /class="step-count">(\d) of 5</.exec(frame(flow))?.[1])).toEqual([
       "1",
       "2",
       "3",
       "4",
+      "5",
     ]);
     expect(frame({ step: "planting" })).not.toContain("step-count");
   });
@@ -671,5 +715,107 @@ describe("the frame of a step", () => {
     expect(frame({ step: "passphrase" })).not.toContain("<svg");
     expect(frame({ step: "repeat" })).not.toContain("<svg");
     expect(frame({ step: "planting" })).toContain('class="roots growing"');
+  });
+});
+
+describe("the choice for the public relays", () => {
+  it("says who runs the servers, what they see and what they do not see, with two answers", () => {
+    const html = renderToStaticMarkup(
+      <ConsentStep services={SERVICES} count="1 of 5" onUse={nothing} onOther={nothing} onCancel={nothing} />,
+    );
+
+    expect(html).toContain("1 of 5");
+    expect(html).toContain(SERVICES.notice.operator);
+    for (const sentence of [...SERVICES.notice.sees, ...SERVICES.notice.cannot_see]) {
+      expect(html).toContain(`<li>${sentence}</li>`);
+    }
+    expect(html.indexOf(TEXT.relaysSee)).toBeLessThan(html.indexOf(TEXT.relaysCannotSee));
+    expect(html).toContain(SERVICES.notice.without);
+    expect(html).toContain(`>${TEXT.relaysUse}</button>`);
+    expect(html).toContain(`>${TEXT.relaysNotNow}</button>`);
+    expect(html).toContain(`>${TEXT.cancel}</button>`);
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it("shows why a choice was not stored, and locks the answers while it is stored", () => {
+    const html = renderToStaticMarkup(
+      <ConsentStep services={SERVICES} refusal="The disk is full." busy onUse={nothing} onOther={nothing} />,
+    );
+
+    expect(html).toContain('role="alert">The disk is full.</p>');
+    expect(html.match(/disabled=""/g)).toHaveLength(2);
+    expect(html).not.toContain(`>${TEXT.cancel}</button>`);
+  });
+
+  it("shows the error of a choice that was not read, and no answer", () => {
+    const html = renderToStaticMarkup(
+      <Consent
+        services={null}
+        problem="node.services is not a file of the choice for the public services."
+        choose={choose}
+        onAnswered={nothing}
+        onCancel={nothing}
+      />,
+    );
+
+    expect(html).toContain(TEXT.relaysNoRead);
+    expect(html).toContain("node.services is not a file");
+    expect(html).not.toContain(TEXT.relaysUse);
+  });
+
+  it("says what stops when the person turns the relays off", () => {
+    const html = renderToStaticMarkup(<StopStep services={SERVICES} onStop={nothing} onCancel={nothing} />);
+
+    expect(html).toContain(TEXT.relaysStop);
+    expect(html).toContain(SERVICES.notice.without);
+    expect(html).toContain(`>${TEXT.relaysStopDone}</button>`);
+    expect(html).toContain(`>${TEXT.cancel}</button>`);
+  });
+
+  it("offers the change that fits the current choice", () => {
+    const shown = (choice: Services["choice"]) =>
+      renderToStaticMarkup(<Relays services={{ ...SERVICES, choice }} choose={choose} onClose={nothing} />);
+
+    expect(shown("on")).toContain(`>${TEXT.relaysStopDone}</button>`);
+    expect(shown("on")).not.toContain(`>${TEXT.relaysUse}</button>`);
+    expect(shown("off")).toContain(`>${TEXT.relaysUse}</button>`);
+    expect(shown("off")).toContain(`>${TEXT.cancel}</button>`);
+    expect(shown("off")).not.toContain(TEXT.relaysNotNow);
+  });
+
+  it("tells a device that cannot join why, with a way to agree and a way out", () => {
+    const html = renderToStaticMarkup(<BlockedStep services={SERVICES} onUse={nothing} onClose={nothing} />);
+
+    expect(html).toContain(TEXT.joinBlockedTitle);
+    expect(html).toContain(`>${TEXT.relaysUse}</button>`);
+    expect(html).toContain(`>${TEXT.close}</button>`);
+  });
+
+  it("is in the state line of the identity, with a way to change it", () => {
+    const screen = (choice: Services["choice"], state: "online" | "norelay") =>
+      renderToStaticMarkup(
+        <Screen
+          identity={present()}
+          node={{ state, message: state === "norelay" ? SERVICES.line : null }}
+          services={{ ...SERVICES, choice }}
+        />,
+      );
+
+    expect(screen("on", "online")).toContain("Online through public relays");
+    expect(screen("on", "online")).toContain(`>${TEXT.relaysStop}…</button>`);
+    expect(screen("off", "norelay")).toContain("No relay: your devices cannot reach each other<");
+    expect(screen("off", "norelay")).toContain(`>${TEXT.relaysUse}…</button>`);
+    expect(
+      renderToStaticMarkup(<Screen identity={present()} node={{ state: "online", message: null }} />),
+    ).not.toContain(TEXT.relaysStop);
+    expect(
+      renderToStaticMarkup(
+        <Screen
+          identity={present({ proved: false })}
+          node={{ state: "stopped", message: null }}
+          services={SERVICES}
+        />,
+      ),
+    ).not.toContain(TEXT.relaysUse);
   });
 });

@@ -6,7 +6,7 @@ use std::{
 
 use iroh::{
     Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr,
-    endpoint::{ConnectingError, presets},
+    endpoint::{ConnectingError, PortmapperConfig, presets},
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 
@@ -48,6 +48,7 @@ const EVENT_BUFFER: usize = 256;
 pub struct Node {
     endpoint: Endpoint,
     directory: Option<LocalDirectory>,
+    off: bool,
     events: broadcast::Sender<NetEvent>,
     backlog: Mutex<Option<broadcast::Receiver<NetEvent>>>,
     accepting: JoinHandle<()>,
@@ -99,7 +100,16 @@ impl Node {
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
+        let off = matches!(config.discovery, Discovery::Off);
         let (endpoint, directory, announcing) = match config.discovery {
+            Discovery::Off => {
+                let endpoint = off_builder(secret, config.port)?
+                    .bind()
+                    .await
+                    .map_err(Error::bind)?;
+                let _ = events.send(NetEvent::PublicServicesOff);
+                (endpoint, None, None)
+            }
             Discovery::Public { relay } => {
                 let endpoint = bind_public(secret, relay, config.port).await?;
                 let announcing = tokio::spawn(announce(endpoint.clone(), events.clone()));
@@ -138,6 +148,7 @@ impl Node {
             announcing,
             backlog: Mutex::new(Some(backlog)),
             directory,
+            off,
             endpoint,
             events,
             own,
@@ -214,7 +225,9 @@ impl Node {
     /// the new rotation records and its new certificate, and the connection closes. This
     /// node then connects one more time. A peer whose key log conflicts with the key log of
     /// this node gives [`Error::KeyLogConflict`]. If this node missed a rotation and the
-    /// peer has no new certificate for it, the error is [`Error::NotReissued`].
+    /// peer has no new certificate for it, the error is [`Error::NotReissued`]. A node whose
+    /// public services are off gives [`Error::PublicServicesOff`] at once, as [`Node::join`]
+    /// and [`Node::recover`] do.
     pub async fn dial(&self, id: NodeId) -> Result<Connection> {
         let mut outcome = self.attempt(id).await?;
         if outcome.as_ref().is_err_and(Refusal::is_catch_up) {
@@ -392,6 +405,7 @@ impl Node {
         issuer: Arc<Issuer>,
         record: Arc<Record>,
     ) -> Result<Hosting> {
+        self.reachable()?;
         let own = self
             .own
             .proof()
@@ -420,6 +434,7 @@ impl Node {
         if self.own.person().is_some() {
             return Err(Error::PairFailed(PairFailure::HasProof));
         }
+        self.reachable()?;
         let file = self.own.files().proof.clone();
         join(&self.endpoint, invite, name, file, on_code).await
     }
@@ -438,6 +453,7 @@ impl Node {
     }
 
     pub(crate) fn host_recovery_for(&self, lifetime: Duration) -> Result<RecoveryHosting> {
+        self.reachable()?;
         let proof = self
             .own
             .proof()
@@ -465,6 +481,7 @@ impl Node {
         if self.own.person().is_some() {
             return Err(Error::PairFailed(PairFailure::HasProof));
         }
+        self.reachable()?;
         let (bytes, session) = fetch_kit(&self.endpoint, invite, on_code).await?;
         let (helper, secret) = (invite.root(), self.endpoint.secret_key().clone());
         tokio::task::spawn_blocking(move || {
@@ -498,7 +515,15 @@ impl Node {
         self.syncer.halt().await;
     }
 
+    fn reachable(&self) -> Result<()> {
+        if self.off {
+            return Err(Error::PublicServicesOff);
+        }
+        Ok(())
+    }
+
     pub(crate) async fn connect(&self, id: NodeId) -> Result<iroh::endpoint::Connection> {
+        self.reachable()?;
         tokio::time::timeout(
             CONNECT_TIMEOUT,
             self.endpoint.connect(id.endpoint_id(), ALPN),
@@ -529,6 +554,21 @@ async fn bind_public(
     }
 
     builder.bind().await.map_err(Error::bind)
+}
+
+pub(crate) fn off_builder(secret: SecretKey, port: Option<u16>) -> Result<iroh::endpoint::Builder> {
+    let builder = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_address_lookup()
+        .portmapper_config(PortmapperConfig::Disabled)
+        .secret_key(secret)
+        .alpns(vec![ALPN.to_vec()]);
+    match port {
+        Some(port) => builder
+            .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+            .map_err(Error::bind),
+        None => Ok(builder),
+    }
 }
 
 pub(crate) async fn bind_local(

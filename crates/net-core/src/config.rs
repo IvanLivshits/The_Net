@@ -58,6 +58,10 @@ pub enum Discovery {
         /// A relay to use instead of the default ones.
         relay: Option<RelayAddr>,
     },
+    /// No service at all: no relay, no lookup and no port mapping. The node contacts no
+    /// server. It cannot find another node and no node can find it. This is the state of a
+    /// device whose person did not turn the public services on.
+    Off,
     /// A directory shared by nodes of one process. No internet is used.
     Local(LocalDirectory),
 }

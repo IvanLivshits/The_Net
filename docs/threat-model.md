@@ -144,7 +144,10 @@ Network:
 
 The servers of n0 that a node uses today ([ADR 0011](adr/0011-own-relay.md)):
 
-- Each node uses the four public relays of n0 and the lookup service of n0 at `dns.iroh.link`. This is the default of iroh, and The Net has no switch for it yet.
+- A node uses these servers only after the person turned them on for that device: in the app, or with `net services on`. The choice is off at the start. The app and the command show a short form of this section before the person answers.
+- With the choice off, a node has no relay, no lookup service and no port mapping. It sends nothing to a server of n0 and asks no name server for a node key. It also reaches no other device, on the internet or on the same local network, until own relays exist. The rest of this section is about a node with the choice on.
+- The choice is in the file `node.services`. It is not a secret. Someone who can write that file can turn the public servers on for the device, and that person can also read the node key next to it.
+- Such a node uses the four public relays of n0 and the lookup service of n0 at `dns.iroh.link`. This is the default of iroh.
 - A node keeps one connection to its home relay. That relay sees the IP address of the node, its `NodeId`, and the times when it is online. The node proves its key to the relay, so the relay knows that the `NodeId` is real.
 - A relay sees the `NodeId` of the sender and of the receiver of each packet that it forwards, with the size and the time. So it sees which of your devices talk to each other, and when. It does not see the content, the `PersonId`, the name of a device or a certificate: these travel inside the encrypted connection.
 - A node measures each of the four relays again and again, to pick the nearest one and to learn its own public address. So each of the four sees the public IP address and the UDP port of the node, also the relays that it does not use.
@@ -153,7 +156,7 @@ The servers of n0 that a node uses today ([ADR 0011](adr/0011-own-relay.md)):
 - Anyone who knows a `NodeId` can ask the lookup service for that record. So anyone who knows your `NodeId` learns which relay your device uses.
 - A node that dials a `NodeId` asks the lookup service for it, over HTTPS and over DNS. The service sees the IP address of the asker and the `NodeId` that it asks for. The DNS question goes through the resolver of your system and your provider, in plain text, so they see the `NodeId` too.
 - The record names a relay that the other node chose, and your node connects to that relay. So a node that you dial by key can make your node show its IP address and its `NodeId` to a server of its choice.
-- The flag `--relay` replaces only the relays. The node still publishes to the lookup service of n0 and asks it.
+- The flag `--relay` replaces only the relays. The node still publishes to the lookup service of n0 and asks it. So the flag works only while the choice is on.
 - A relay or the lookup service can refuse to serve a node. Devices then do not find each other. They cannot read or change the content, and they cannot make a node accept a wrong key.
 - An own relay with no lookup service removes these servers from the path. ADR 0011 gives the plan. It is not built.
 

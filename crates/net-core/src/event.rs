@@ -69,6 +69,10 @@ pub enum NetEvent {
     },
     /// No relay answered in time. Other nodes cannot find this one by key.
     RelayUnreachable,
+    /// The public services are off for this device, so the node uses no relay and no
+    /// lookup service. It contacts no server, it cannot find another node, and no node can
+    /// find it. This is a choice of the person and not a failure of the network.
+    PublicServicesOff,
     /// A connection with a peer opened. The hello comes next.
     Connected {
         /// The key of the peer.

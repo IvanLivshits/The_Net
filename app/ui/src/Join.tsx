@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-import { type IdentityState, deviceFinish, join, joinCancel } from "./bridge";
+import { type IdentityState, type Services, deviceFinish, join, joinCancel } from "./bridge";
+import { Blocked, type Choose, Consent } from "./Consent";
 import { JOIN_STEPS, type Joining, type JoiningEvent, joinStep } from "./flow";
 import { Code } from "./Pair";
 import { StepScreen } from "./Screen";
@@ -74,10 +75,16 @@ export function CodeStep({
 export function Join({
   joining,
   send,
+  services,
+  problem,
+  choose,
   onJoined,
 }: {
   joining: Joining;
   send: (event: JoiningEvent) => void;
+  services: Services | null;
+  problem: string | null;
+  choose: Choose;
   onJoined: (identity: IdentityState) => void;
 }) {
   const at = joinStep(joining);
@@ -90,6 +97,30 @@ export function Join({
   switch (joining.step) {
     case "closed":
       return null;
+    case "relays":
+      return (
+        <StepScreen>
+          <Consent
+            services={services}
+            problem={problem}
+            count={count}
+            choose={choose}
+            onAnswered={(on) => send({ type: "relays_answered", on })}
+            onCancel={cancel}
+          />
+        </StepScreen>
+      );
+    case "blocked":
+      return services === null ? null : (
+        <StepScreen>
+          <Blocked
+            services={services}
+            choose={choose}
+            onUse={() => send({ type: "relays_answered", on: true })}
+            onClose={cancel}
+          />
+        </StepScreen>
+      );
     case "name":
       return (
         <StepScreen>

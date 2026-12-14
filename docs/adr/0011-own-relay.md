@@ -104,6 +104,9 @@ An own relay does not find a device. Today `bind_public` in `net-core` uses `pre
 ### 6. Fallback and consent
 
 - The relay map of a device holds only own relays. The public relays come in only when the person turns them on (task 4.1.3).
+- Task 4.1.3a made this choice. It is one setting for each device, in the file `node.services` next to the node key. Without the file, or with `public: off`, a node binds with no relay, no lookup service and no port mapping. It makes no connection and no DNS query to a server of n0. Until 4.1.2a, such a node reaches no other device, also on the same local network. It says so with `NetEvent::PublicServicesOff`, and a dial fails at once with `Error::PublicServicesOff`.
+- The person answers one time for each device: in the app before the node starts, and with `net services on` on the command line. `PublicServices::notice` in `net-core` holds what the person reads before the answer. It is a short form of the section of the [threat model](../threat-model.md) on the servers of n0.
+- The flag `--relay` did not change its meaning. It replaces the public relays and keeps the lookup service of n0, so it works only while the choice is on. Task 4.1.2a decides if the flag stays, because an own relay then comes from the relay list.
 - One relay map cannot express "own first". `RelayConfig` has no priority, and the home relay is the one with the lowest latency (`net_report.rs`, `add_report_history_and_set_preferred_relay`). So with consent the software adds the public relays only while no own relay answers, with `Endpoint::insert_relay`, and removes them with `Endpoint::remove_relay`.
 - When the own relay is down (`socket/transports/relay/actor.rs`):
   - A device dials it again and again, with a pause that grows to 16 seconds (`build_backoff`).
@@ -212,7 +215,7 @@ The task list is not in the repository, so this is a proposal.
 | 4.1.1 | This ADR and the spike | done |
 | 4.1.2a | The relay list, the address record, their sync, a node that runs on own relays with no lookup, the pinned TLS check, the hook, version 2 of the invite | large: public API and two file formats |
 | 4.1.2b | The relay in `net-core` behind a feature, the access check, the token of an invite, the port mapping, the status texts, the command of `net` and the button of the app | large |
-| 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | small |
+| 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | done |
 | 4.1.3b | The order "own first", and the delivery of an address record through a public relay | medium |
 
 A relay serves only the devices of its person, and grants to other people come with part 5. So a tester cannot use the relay of another tester. For a live test, each tester needs a reachable relay of their own, or consent to the public relays. A tester behind carrier NAT without IPv6 has only the second way, or a VPS.

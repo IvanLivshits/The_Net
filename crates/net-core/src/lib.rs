@@ -21,6 +21,8 @@ mod invite;
 mod issued;
 mod locations;
 mod node;
+#[cfg(test)]
+mod off_tests;
 mod open_dir;
 mod own;
 mod pair;
@@ -43,6 +45,7 @@ mod root_store;
 mod rotation;
 mod sealed;
 mod service;
+mod services;
 mod shamir;
 mod share;
 mod sync;
@@ -80,4 +83,5 @@ pub use root_store::{
     Restores, RootMode, RootStatus, RootStore, RotationReport, Severity, ShareHolder,
 };
 pub use rotation::{KeyLog, RotationRecord};
+pub use services::{PublicServices, PublicServicesNotice};
 pub use sync::lend::{ShareRequest, ShareRequests};

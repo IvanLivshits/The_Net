@@ -14,7 +14,7 @@ use tauri::{Manager, State, ipc::Channel};
 use zeroize::Zeroizing;
 
 use crate::{
-    bridge::IdentityState,
+    bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{AppEvent, InviteShown, Probed, Session, now},
 };
@@ -31,6 +31,16 @@ fn events(session: Shared<'_>, channel: Channel<AppEvent>) {
     session.listen(Arc::new(move |event| {
         let _ = channel.send(event);
     }));
+}
+
+#[tauri::command]
+async fn services(session: Shared<'_>) -> Result<Services, String> {
+    session.services().await
+}
+
+#[tauri::command]
+async fn services_set(session: Shared<'_>, on: bool) -> Result<Services, String> {
+    session.services_set(on).await
 }
 
 const KERNEL_HOSTNAME: &str = "/proc/sys/kernel/hostname";
@@ -174,6 +184,8 @@ fn main() -> tauri::Result<()> {
         .invoke_handler(tauri::generate_handler![
             identity,
             events,
+            services,
+            services_set,
             name_hint,
             plant_start,
             plant_name,

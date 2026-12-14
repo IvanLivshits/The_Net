@@ -74,6 +74,17 @@ fn net_env(key_file: &Path, root_dir: &Path) -> Command {
     command
 }
 
+fn services_on(key_file: &Path) {
+    std::fs::write(
+        key_file.with_extension("services"),
+        "thenet-services v1\npublic: on\n",
+    )
+    .unwrap();
+}
+
+const SERVICES_OFF: &str = "Error: the public relays are off for this device, so this command cannot reach another device. \
+     Turn them on with `net services on`.\n";
+
 const PASSPHRASE: &str = "correct horse battery";
 const STORED_PERSON: &str = "tnp_zzemkof36pn2a6mktrnrfi4x5exkeygjug22wkhcuzzfrpajddyq";
 const STORED_CURRENT: &str = "tnk_aeaq-cax4-x3y3-v7xp-w3rw-6zmi-cpcu-tbdu-ywmk-rgm4-exy7-d2jk-7bwv-uyh7-w4o6-k2wr-c5hp-5ofb-b4xs-7eql-r6jx-ehnt-kwng-mebr-44wm-cuwi-rjlv-neln-a4pa";
@@ -337,7 +348,8 @@ fn help_describes_every_command_and_flag() {
         "Wait for connections and answer pings until Ctrl-C",
         "Connect to a node by its key and send it pings",
         "File with the secret key of this node",
-        "URL of a relay to use instead of the default ones",
+        "URL of a relay to use instead of the public ones",
+        "Show or change the choice for the public relays and the public lookup service",
         "UDP port to bind",
         "Manage the identity of a person",
         "Directory with the root keys of the person",
@@ -2523,6 +2535,7 @@ fn pair_join_with_reset_and_a_mistyped_invite_resets_nothing() {
 fn pair_join_with_reset_refuses_without_a_change_before_it_dials() {
     let issued = issued("join-reset-refused");
     let key_file = issued.dir.file("device.key");
+    services_on(&key_file);
     let installed = device(&key_file, &["install", &issued.proof]);
     assert!(installed.status.success(), "{}", stderr(&installed));
     let kept = |name: &str| std::fs::read(issued.dir.file(name)).unwrap();
@@ -2635,6 +2648,7 @@ fn pair_join_with_text_that_is_not_an_invite_says_so() {
 fn pair_invite_with_a_wrong_passphrase_prints_no_invite_and_issues_nothing() {
     let dir = TempDir::new("invite-wrong");
     person(&dir);
+    services_on(&dir.file("node.key"));
 
     let output = net_env(&dir.file("node.key"), &dir.file("root"))
         .env("NET_ROOT_PASSPHRASE", "another horse battery")
@@ -3278,6 +3292,7 @@ fn root_quorum_start_from_phrase_mode_needs_the_phrase_of_the_identity() {
     let paired = paired("quorum-from-phrase");
     let dir = &paired.machine.dir;
     paired.machine.issue("tablet", &[]);
+    services_on(&dir.file("node.key"));
     let before = (plain_files(&dir.file("root")), plain_files(&dir.0));
 
     let output = net_env(&dir.file("node.key"), &dir.file("root"))
@@ -3346,6 +3361,7 @@ fn rotate_with_a_lost_phrase_stops_before_the_network_without_enough_delivered_s
     let paired = paired("lost-phrase-quorum");
     let dir = &paired.machine.dir;
     paired.machine.issue("tablet", &[]);
+    services_on(&dir.file("node.key"));
     test_store(&dir.file("root"))
         .quorum_start(
             paired.machine.own.parse().unwrap(),
@@ -4133,4 +4149,203 @@ fn a_quorum_has_no_backup_file_and_the_refusal_names_the_backup() {
     );
     assert!(err.contains("net root recover"), "{err}");
     assert!(!file.exists());
+}
+
+fn services(key_file: &Path, args: &[&str]) -> Output {
+    net(key_file)
+        .arg("services")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn services_shows_the_choice_and_what_the_public_servers_see() {
+    let dir = TempDir::new("services-show");
+    let key_file = dir.file("node.key");
+
+    let unset = services(&key_file, &[]);
+
+    assert!(unset.status.success(), "{}", stderr(&unset));
+    assert!(stderr(&unset).is_empty(), "{}", stderr(&unset));
+    let text = stdout(&unset);
+    assert!(
+        text.starts_with(
+            "public relays and lookup: off (not chosen yet)\n\
+             No relay: your devices cannot reach each other.\n"
+        ),
+        "{text}"
+    );
+    for part in [
+        "belong to n0, another party",
+        "They see:",
+        "  - The internet address of this device, and the times when it is online.",
+        "  - Which of your devices talk to each other, and when.",
+        "They do not see:",
+        "  - The content. Your devices encrypt it from end to end.",
+        "  - The names of your devices.",
+    ] {
+        assert!(text.contains(part), "missing `{part}` in:\n{text}");
+    }
+    assert!(!key_file.exists());
+    assert!(!dir.file("node.services").exists());
+}
+
+#[test]
+fn services_on_tells_what_the_servers_see_and_needs_an_answer_or_yes() {
+    let dir = TempDir::new("services-on");
+    let key_file = dir.file("node.key");
+    let stored = dir.file("node.services");
+
+    let unanswered = services(&key_file, &["on"]);
+
+    assert_eq!(unanswered.status.code(), Some(1));
+    assert!(stdout(&unanswered).is_empty());
+    let err = stderr(&unanswered);
+    assert!(err.contains("belong to n0, another party"), "{err}");
+    assert!(err.contains("They do not see:"), "{err}");
+    assert!(
+        err.ends_with(
+            "Error: this choice needs your answer, and standard input is not a terminal. \
+             Nothing was changed. Use `--yes` to turn the public relays on without the question.\n"
+        ),
+        "{err}"
+    );
+    assert!(!stored.exists());
+
+    let on = services(&key_file, &["on", "--yes"]);
+
+    assert!(on.status.success(), "{}", stderr(&on));
+    assert_eq!(
+        stdout(&on),
+        "public relays and lookup: on\nThis device uses the public relays.\n"
+    );
+    assert!(stderr(&on).contains("They see:"), "{}", stderr(&on));
+    assert_eq!(
+        std::fs::read_to_string(&stored).unwrap(),
+        "thenet-services v1\npublic: on\n"
+    );
+    assert!(stdout(&services(&key_file, &[])).starts_with("public relays and lookup: on\n"));
+
+    let off = services(&key_file, &["off"]);
+
+    assert!(off.status.success(), "{}", stderr(&off));
+    assert_eq!(
+        stdout(&off),
+        "public relays and lookup: off\nNo relay: your devices cannot reach each other.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&stored).unwrap(),
+        "thenet-services v1\npublic: off\n"
+    );
+    assert!(!key_file.exists());
+}
+
+#[test]
+fn a_damaged_choice_stops_services_and_the_commands_of_the_network() {
+    let dir = TempDir::new("services-damaged");
+    let key_file = dir.file("node.key");
+    std::fs::write(dir.file("node.services"), "public: on\n").unwrap();
+
+    for output in [
+        services(&key_file, &[]),
+        services(&key_file, &["on", "--yes"]),
+        services(&key_file, &["off"]),
+        net(&key_file).arg("listen").output().unwrap(),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        let err = stderr(&output);
+        assert!(
+            err.contains("node.services does not hold a choice for the public relays."),
+            "{err}"
+        );
+        assert!(err.contains("Remove the file"), "{err}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.file("node.services")).unwrap(),
+        "public: on\n"
+    );
+}
+
+#[test]
+fn the_commands_of_the_network_refuse_while_the_public_relays_are_off() {
+    let machine = root_machine("services-refusals");
+    let key_file = machine.dir.file("node.key");
+    let other = node_id(&machine.dir.file("other.key"));
+    let fresh = TempDir::new("services-refusals-fresh");
+    let fresh_key = fresh.file("node.key");
+
+    for choice in [None, Some("off")] {
+        if let Some(choice) = choice {
+            assert!(services(&key_file, &[choice]).status.success());
+            assert!(services(&fresh_key, &[choice]).status.success());
+        }
+        let refused = [
+            machine.run(&["listen"]),
+            machine.run(&["dial", &other]),
+            machine.run(&["--relay", "https://relay.example", "listen"]),
+            machine.run(&["pair", "invite"]),
+            machine.run(&["device", "help-recover"]),
+            net(&fresh_key).arg("listen").output().unwrap(),
+            net_env(&fresh_key, &fresh.file("root"))
+                .args(["pair", "join", INVITE])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap(),
+            net_env(&fresh_key, &fresh.file("root"))
+                .args(["root", "recover", INVITE, "--keep-all"])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap(),
+        ];
+        for output in &refused {
+            assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
+            assert!(stdout(output).is_empty(), "{}", stdout(output));
+            assert_eq!(stderr(output), SERVICES_OFF);
+        }
+        assert!(!fresh_key.exists());
+        assert!(!fresh.file("root").exists());
+    }
+}
+
+#[test]
+fn devices_shows_the_local_table_while_the_public_relays_are_off() {
+    let machine = root_machine("services-devices");
+    let laptop = machine.issue("laptop", &[]);
+
+    let output = machine.run(&["devices"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "note: the public relays are off for this device, so the devices are not checked. \
+         Turn them on with `net services on`.\n"
+    );
+    let lines: Vec<String> = stdout(&output).lines().map(str::to_string).collect();
+    assert_eq!(
+        lines[0].split_whitespace().collect::<Vec<_>>(),
+        ["NAME", "ID", "ROLE", "ISSUED", "STATUS"]
+    );
+    assert!(lines[2].starts_with(&format!("laptop   {}  full", &laptop[..10])));
+    assert_eq!(lines.len(), 3);
+}
+
+#[test]
+fn the_quorum_commands_refuse_before_any_question_while_the_public_relays_are_off() {
+    let paired = paired("services-quorum");
+    let dir = &paired.machine.dir;
+    paired.machine.issue("tablet", &[]);
+    let before = (plain_files(&dir.file("root")), plain_files(&dir.0));
+
+    let start = paired.machine.run(&["root", "quorum", "start", "--yes"]);
+
+    assert_eq!(start.status.code(), Some(1));
+    assert!(stdout(&start).is_empty());
+    assert_eq!(stderr(&start), SERVICES_OFF);
+    assert_eq!(
+        (plain_files(&dir.file("root")), plain_files(&dir.0)),
+        before
+    );
 }

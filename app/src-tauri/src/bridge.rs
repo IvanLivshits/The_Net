@@ -1,8 +1,8 @@
 use std::path::Path;
 
 use net_core::{
-    DeviceProof, Error, Identity, Locations, NodeId, RecoveryStatus, RecoveryWarning, Restores,
-    RootMode, RootStore, Severity,
+    DeviceProof, Error, Identity, Locations, NodeId, PublicServices, RecoveryStatus,
+    RecoveryWarning, Restores, RootMode, RootStore, Severity,
 };
 use serde::Serialize;
 
@@ -51,6 +51,39 @@ pub struct Warning {
     pub severity: &'static str,
     pub kind: &'static str,
     pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    pub operator: &'static str,
+    pub sees: &'static [&'static str],
+    pub cannot_see: &'static [&'static str],
+    pub without: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Services {
+    pub choice: &'static str,
+    pub line: &'static str,
+    pub notice: Notice,
+}
+
+pub fn services_of(choice: Option<PublicServices>) -> Services {
+    let notice = PublicServices::notice();
+    Services {
+        choice: match choice {
+            Some(PublicServices::On) => "on",
+            Some(PublicServices::Off) => "off",
+            None => "unset",
+        },
+        line: PublicServices::explain(choice),
+        notice: Notice {
+            operator: notice.operator,
+            sees: notice.sees,
+            cannot_see: notice.cannot_see,
+            without: notice.without,
+        },
+    }
 }
 
 pub fn read_identity(store: &RootStore, locations: &Locations, now: u64) -> IdentityState {

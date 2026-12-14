@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import {
   type IdentityState,
+  type Services,
   plantCancel,
   plantCheck,
   plantFinish,
@@ -10,6 +11,7 @@ import {
   plantPhrase,
   plantStart,
 } from "./bridge";
+import { type Choose, Consent } from "./Consent";
 import { type Event, type Flow, PLANT_STEPS, plantStep } from "./flow";
 import { StepScreen } from "./Screen";
 import {
@@ -90,10 +92,16 @@ function Planting({ send, onPlanted }: { send: Send; onPlanted: (identity: Ident
 export function Plant({
   flow,
   send,
+  services,
+  problem,
+  choose,
   onPlanted,
 }: {
   flow: Flow;
   send: Send;
+  services: Services | null;
+  problem: string | null;
+  choose: Choose;
   onPlanted: (identity: IdentityState) => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -115,6 +123,19 @@ export function Plant({
   switch (flow.step) {
     case "closed":
       return null;
+    case "relays":
+      return (
+        <StepScreen>
+          <Consent
+            services={services}
+            problem={problem}
+            count={count}
+            choose={choose}
+            onAnswered={() => send({ type: "relays_answered" })}
+            onCancel={cancel}
+          />
+        </StepScreen>
+      );
     case "passphrase":
       return (
         <StepScreen>

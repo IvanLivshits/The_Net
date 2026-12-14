@@ -13,6 +13,7 @@ mod quorum;
 mod recover;
 mod reset;
 mod rotate;
+mod services;
 mod status;
 #[cfg(test)]
 mod testing;
@@ -28,15 +29,16 @@ use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
     CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Invite,
-    NetEvent, Node, NodeId, OpenDirectory, PairFailure, Passphrase, PersonId, RecoveryKit,
-    RecoveryPhrase, RelayAddr, RootMode, RootSlot, RootStore, RotationReport, ShareRequests,
+    NetEvent, Node, NodeId, OpenDirectory, PairFailure, Passphrase, PersonId, PublicServices,
+    RecoveryKit, RecoveryPhrase, RelayAddr, RootMode, RootSlot, RootStore, RotationReport,
+    ShareRequests,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
 
 use crate::{
     cli::{
-        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, default_key_file,
+        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, ServicesCmd, default_key_file,
         default_root_dir, device_role, export_slot,
     },
     clock::seconds_since_epoch,
@@ -65,8 +67,9 @@ use crate::{
     passphrase::{PassphraseError, choose, choose_backup, unlock, unlock_backup},
     phrase::{init_notice, new_phrase, no_next_file, phrase_refusal, root_store},
     proof::{
-        beside, catch_up, drop_outdated_list, installed, node_config, own_copy, proof_path,
-        read_text, refresh_own, refuse_proof, revocation, revoked_path, seed_bundle, seed_list,
+        beside, catch_up, choose_services, chosen_services, drop_outdated_list, installed,
+        node_config, own_copy, proof_path, read_text, refresh_own, refuse_proof, require_services,
+        revocation, revoked_path, seed_bundle, seed_list,
     },
     qr::Matrix,
     quorum::{
@@ -109,6 +112,7 @@ async fn main() -> Result<()> {
             println!("{}", load_identity(&key_file(cli.key_file))?.id());
             Ok(())
         }
+        Cmd::Services { cmd } => services(key_file(cli.key_file), cmd).await,
         Cmd::Listen => {
             let node = bind(node_args(cli.root_dir, cli.key_file, cli.relay, cli.port)).await?;
             let result = listen(&node).await;
@@ -753,6 +757,7 @@ fn start(dir: &Path, key_file: &Path, issued_at: u64, threshold: u8, yes: bool) 
     if let Some(refusal) = too_few(threshold, members.len()) {
         bail!(refusal);
     }
+    require_services(key_file)?;
     let terminal = stdin().is_terminal();
     start_permitted(yes, terminal, || {
         eprint!("{}", start_question());
@@ -783,6 +788,7 @@ fn start(dir: &Path, key_file: &Path, issued_at: u64, threshold: u8, yes: bool) 
 }
 
 async fn quorum_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: bool) -> Result<()> {
+    online(&args).await?;
     let asked = tokio::task::spawn_blocking(move || {
         rotate::permitted(yes, stdin().is_terminal(), || {
             eprint!("{}", rotate::question());
@@ -808,6 +814,7 @@ async fn quorum_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: bool) 
 }
 
 async fn lost_phrase_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: bool) -> Result<()> {
+    online(&args).await?;
     let early = (dir.clone(), args.key_file.clone());
     let asked = tokio::task::spawn_blocking(move || {
         rotate::permitted(yes, stdin().is_terminal(), || {
@@ -840,12 +847,13 @@ async fn lost_phrase_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: b
 
 async fn quorum_renew(args: NodeArgs) -> Result<()> {
     let dir = std::path::absolute(&args.root_dir)?;
-    let root = dir.clone();
+    let (root, key_file) = (dir.clone(), args.key_file.clone());
     let asked = tokio::task::spawn_blocking(move || {
         let store = root_store(&root);
         if store.quorum().map_err(refuse)?.is_none() {
             bail!(quorum::RENEW_NEEDS_QUORUM);
         }
+        require_services(&key_file)?;
         let passphrase = unlock().map_err(ask_failed)?;
         Ok::<_, anyhow::Error>((Arc::new(passphrase), typed_phrase()?))
     });
@@ -1167,6 +1175,13 @@ async fn devices(root_dir: Option<PathBuf>, args: NodeArgs, offline: bool) -> Re
     let nodes = to_probe(&devices, list.as_ref(), own);
     let mut probes = Vec::new();
     if !nodes.is_empty() {
+        if online(&args).await.is_err() {
+            let key_file = args.key_file.clone();
+            tokio::task::spawn_blocking(move || chosen_services(&key_file)).await??;
+            eprintln!("{}", services::DEVICES_NOTE);
+            println!("{}", table(&rows(&devices, list.as_ref(), own)));
+            return Ok(());
+        }
         eprintln!("{}", checking_notice(nodes.len()));
         let node = bind(args).await?;
         let found = node.probe(&nodes, PROBE_LIMIT).await;
@@ -1293,6 +1308,7 @@ async fn pair_invite(
 fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Passphrase>> {
     let store = root_store(dir);
     store.status().map_err(refuse)?;
+    require_services(key_file)?;
     let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
     let identity = load_identity(key_file)?;
     own_files(dir, key_file, identity.id());
@@ -1426,14 +1442,18 @@ async fn root_recover(
             bail!(KEEP_NEEDS_TERMINAL);
         }
         vacant(&root_store(&root), &root)?;
-        let identity = load_identity(&key)?;
-        if installed(&target, Some(identity.id()))?.is_some() {
-            bail!(recover::HAS_PROOF);
-        }
         let invites = texts
             .iter()
             .map(|text| Invite::parse(text).map_err(refuse_recover))
             .collect::<Result<Vec<Invite>>>()?;
+        if !key.try_exists()? {
+            require_services(&key)?;
+        }
+        let identity = load_identity(&key)?;
+        if installed(&target, Some(identity.id()))?.is_some() {
+            bail!(recover::HAS_PROOF);
+        }
+        require_services(&key)?;
         let name = match name {
             Some(name) => name,
             None => host_name(ROOT_FALLBACK)?,
@@ -1585,6 +1605,9 @@ fn join_inputs(
     };
     let invite = Invite::parse(&text).map_err(refuse_pair)?;
 
+    if !key_file.try_exists()? {
+        require_services(key_file)?;
+    }
     let identity = load_identity(key_file)?;
     let moved = match reset {
         Some(ResetFirst { yes, root }) => {
@@ -1593,7 +1616,8 @@ fn join_inputs(
                 proof: path,
                 root: &root,
             };
-            let moved = reset_for_join(&files, yes, stdin().is_terminal(), |owner| {
+            let ready = || require_services(key_file);
+            let moved = reset_for_join(&files, ready, yes, stdin().is_terminal(), |owner| {
                 eprint!("{}", question(owner));
                 read_line(stdin().lock())
             })?;
@@ -1607,6 +1631,7 @@ fn join_inputs(
             if installed(path, Some(identity.id()))?.is_some() {
                 bail!(HAS_PROOF_HERE);
             }
+            require_services(key_file)?;
             None
         }
     };
@@ -1654,7 +1679,47 @@ fn refuse(error: Error) -> anyhow::Error {
     }
 }
 
+async fn services(key_file: PathBuf, cmd: Option<ServicesCmd>) -> Result<()> {
+    let reading = key_file.clone();
+    let before = tokio::task::spawn_blocking(move || chosen_services(&reading)).await??;
+    let choice = match cmd {
+        None => {
+            println!("{}", services::status_text(before));
+            println!();
+            println!("{}", services::notice_text(&PublicServices::notice()));
+            return Ok(());
+        }
+        Some(ServicesCmd::Off) => PublicServices::Off,
+        Some(ServicesCmd::On { yes }) => {
+            eprintln!("{}", services::notice_text(&PublicServices::notice()));
+            eprintln!();
+            let agreed = services::permitted(yes, stdin().is_terminal(), || {
+                eprint!("{}", services::QUESTION);
+                read_line(stdin().lock())
+            })
+            .map_err(|refusal| anyhow!(refusal))?;
+            if !agreed {
+                eprintln!("{}", services::NOT_CHANGED);
+                return Ok(());
+            }
+            PublicServices::On
+        }
+    };
+    tokio::task::spawn_blocking(move || choose_services(&key_file, choice)).await??;
+    println!("{}", services::status_text(Some(choice)));
+    if before != Some(choice) {
+        eprintln!("{}", services::RESTART);
+    }
+    Ok(())
+}
+
+async fn online(args: &NodeArgs) -> Result<()> {
+    let key_file = args.key_file.clone();
+    tokio::task::spawn_blocking(move || require_services(&key_file)).await?
+}
+
 async fn bind(args: NodeArgs) -> Result<Node> {
+    online(&args).await?;
     let identity = load_identity(&args.key_file)?;
     let config = tokio::task::spawn_blocking(move || {
         own_files(&args.root_dir, &args.key_file, identity.id());

@@ -672,6 +672,18 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The file of the choice for the public services holds something other than a choice.
+    #[error("{} is not a file of the choice for the public services", .path.display())]
+    ServicesFile {
+        /// The file.
+        path: PathBuf,
+    },
+
+    /// The person did not turn the public services on for this device, so the node has no
+    /// way to reach another node.
+    #[error("the public relays and the lookup service are off for this device")]
+    PublicServicesOff,
+
     /// The text is not an invite.
     #[error("the text is not an invite")]
     InvalidInvite,

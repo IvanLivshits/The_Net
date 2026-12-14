@@ -5,12 +5,13 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
-    DeviceProof, Discovery, Error, Identity, Locations, NodeConfig, NodeId, RelayAddr,
-    RevocationList, RootStore,
+    DeviceProof, Discovery, Error, Identity, Locations, NodeConfig, NodeId, PublicServices,
+    RelayAddr, RevocationList, RootStore,
 };
 
-use crate::output::{
-    THIS_DEVICE_IS_REVOKED, list_without_proof, proof_refusal, revocation_refusal,
+use crate::{
+    output::{THIS_DEVICE_IS_REVOKED, list_without_proof, proof_refusal, revocation_refusal},
+    services::{REFUSAL, services_refusal},
 };
 
 pub const TEXT_LIMIT: usize = 192 * 1024;
@@ -24,6 +25,29 @@ pub fn beside(key_file: &Path) -> Locations {
 
 pub fn proof_path(key_file: &Path) -> PathBuf {
     beside(key_file).proof_file()
+}
+
+pub fn chosen_services(key_file: &Path) -> Result<Option<PublicServices>> {
+    beside(key_file)
+        .public_services()
+        .map_err(|error| match services_refusal(&error) {
+            Some(text) => anyhow!(text),
+            None => error.into(),
+        })
+}
+
+pub fn choose_services(key_file: &Path, choice: PublicServices) -> Result<()> {
+    if let Some(dir) = key_file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    Ok(beside(key_file).set_public_services(choice)?)
+}
+
+pub fn require_services(key_file: &Path) -> Result<()> {
+    match chosen_services(key_file)? {
+        Some(PublicServices::On) => Ok(()),
+        Some(PublicServices::Off) | None => Err(anyhow!(REFUSAL)),
+    }
 }
 
 pub fn revoked_path(key_file: &Path) -> PathBuf {
@@ -94,7 +118,10 @@ fn refuse_config(error: Error) -> anyhow::Error {
         },
         Error::ListWithoutProof { path } => anyhow!(list_without_proof(&path)),
         Error::ThisDeviceIsRevoked => anyhow!(THIS_DEVICE_IS_REVOKED),
-        other => other.into(),
+        other => match services_refusal(&other) {
+            Some(text) => anyhow!(text),
+            None => other.into(),
+        },
     }
 }
 
@@ -189,13 +216,16 @@ mod tests {
     };
 
     use net_core::{
-        DeviceProof, DeviceRole, Discovery, Error, Identity, RevocationList, RotationBundle,
+        DeviceProof, DeviceRole, Discovery, Error, Identity, PublicServices, RevocationList,
+        RotationBundle,
     };
 
+    use crate::services::REFUSAL;
+
     use super::{
-        TEXT_LIMIT, beside, bundle_path, catch_up, drop_outdated_list, installed, node_config,
-        own_copy, proof_path, read_text, refresh_own, refuse_proof, revoked_path, seed_bundle,
-        seed_list,
+        TEXT_LIMIT, beside, bundle_path, catch_up, choose_services, chosen_services,
+        drop_outdated_list, installed, node_config, own_copy, proof_path, read_text, refresh_own,
+        refuse_proof, require_services, revoked_path, seed_bundle, seed_list,
     };
     use crate::{
         output::{THIS_DEVICE_IS_REVOKED, list_without_proof},
@@ -513,10 +543,64 @@ mod tests {
         assert_eq!(config.proof, None);
         assert_eq!(config.identity.id(), id);
         assert_eq!(config.port, Some(4000));
+        assert!(matches!(config.discovery, Discovery::Off));
+    }
+
+    fn discovery_at(dir: &TempDir) -> anyhow::Result<Discovery> {
+        let config = node_config(
+            Identity::generate(),
+            &dir.file("root"),
+            &dir.file("node.key"),
+            Some("https://relay.example".parse().unwrap()),
+            None,
+        )?;
+        Ok(config.discovery)
+    }
+
+    #[test]
+    fn the_relay_of_the_flag_is_used_only_while_the_public_services_are_on() {
+        let dir = TempDir::new("services-flag");
+        let key_file = dir.file("node.key");
+
+        assert_eq!(chosen_services(&key_file).unwrap(), None);
+        assert_eq!(
+            require_services(&key_file).unwrap_err().to_string(),
+            REFUSAL
+        );
+
+        choose_services(&key_file, PublicServices::On).unwrap();
+        assert!(require_services(&key_file).is_ok());
         assert!(matches!(
-            config.discovery,
+            discovery_at(&dir).unwrap(),
             Discovery::Public { relay: Some(relay) } if relay.to_string() == "https://relay.example/"
         ));
+
+        choose_services(&key_file, PublicServices::Off).unwrap();
+        assert_eq!(
+            require_services(&key_file).unwrap_err().to_string(),
+            REFUSAL
+        );
+        assert!(matches!(discovery_at(&dir).unwrap(), Discovery::Off));
+    }
+
+    #[test]
+    fn a_damaged_choice_is_refused_with_the_name_of_the_file() {
+        let dir = TempDir::new("services-damaged-flag");
+        let key_file = dir.file("node.key");
+        std::fs::write(dir.file("node.services"), "on").unwrap();
+
+        for error in [
+            chosen_services(&key_file).unwrap_err(),
+            require_services(&key_file).unwrap_err(),
+            discovery_at(&dir).unwrap_err(),
+        ] {
+            let text = error.to_string();
+            assert!(
+                text.contains("node.services does not hold a choice"),
+                "{text}"
+            );
+            assert!(text.contains("`net services on`"), "{text}");
+        }
     }
 
     #[test]
