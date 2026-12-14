@@ -864,7 +864,7 @@ mod tests {
         assert_eq!(reader.bytes(2).unwrap(), [3, 4]);
         assert!(reader.bytes(2).is_err());
         assert!(reader.array::<2>().is_err());
-        assert_eq!(reader.bytes(0).unwrap(), []);
+        assert_eq!(reader.bytes(0).unwrap(), [0u8; 0]);
         assert_eq!(reader.array::<1>().unwrap(), [5]);
         assert!(reader.0.is_empty());
     }
