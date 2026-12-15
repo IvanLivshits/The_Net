@@ -182,13 +182,16 @@ describe("the question for an identity from before the choice", () => {
   };
 
   it("is asked one time: only while a device of an identity has no answer", () => {
-    expect(askOnce(device, services("unset"))).toBe(true);
-    expect(askOnce(device, services("on"))).toBe(false);
-    expect(askOnce(device, services("off"))).toBe(false);
-    expect(askOnce(device, null)).toBe(false);
-    expect(askOnce({ ...device, proved: false }, services("unset"))).toBe(false);
-    expect(askOnce({ state: "none" }, services("unset"))).toBe(false);
-    expect(askOnce(null, services("unset"))).toBe(false);
+    expect(askOnce(device, services("unset"), "online")).toBe(true);
+    expect(askOnce(device, services("on"), "online")).toBe(false);
+    expect(askOnce(device, services("off"), "online")).toBe(false);
+    expect(askOnce(device, null, "online")).toBe(false);
+    expect(askOnce({ ...device, proved: false }, services("unset"), "online")).toBe(false);
+    expect(askOnce({ state: "none" }, services("unset"), "online")).toBe(false);
+    expect(askOnce(null, services("unset"), "online")).toBe(false);
+    expect(askOnce(device, services("unset"), "norelay")).toBe(true);
+    expect(askOnce(device, services("unset"), "ownrelay")).toBe(false);
+    expect(askOnce(device, services("unset"), "ownrelaydown")).toBe(false);
   });
 });
 
@@ -304,6 +307,10 @@ describe("the dots and the check of the devices", () => {
     expect(probeKey(root, "starting")).toBeNull();
     expect(probeKey(root, "offline")).toBeNull();
     expect(probeKey(root, "norelay")).toBeNull();
+    expect(probeKey(root, "ownrelay")).toBe("bb cc");
+    expect(probeKey(root, "ownrelaydown")).toBeNull();
+    expect(keepsChecks("ownrelay")).toBe(true);
+    expect(keepsChecks("ownrelaydown")).toBe(true);
     expect(keepsChecks("norelay")).toBe(false);
     expect((["online", "local", "offline", "starting", "stopped"] as const).map(keepsChecks)).toEqual([
       true,

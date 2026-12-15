@@ -365,8 +365,10 @@ async fn ask(
 ) -> Outcome<[u8; GIVEN]> {
     let endpoint: &Endpoint = &syncer.endpoint;
     let connecting = async {
-        match greeted(endpoint, hello, device).await? {
-            Err(refusal) if refusal.is_catch_up() => greeted(endpoint, hello, device).await,
+        match greeted(endpoint, &syncer.relays, hello, device).await? {
+            Err(refusal) if refusal.is_catch_up() => {
+                greeted(endpoint, &syncer.relays, hello, device).await
+            }
             outcome => Ok(outcome),
         }
     };

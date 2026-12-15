@@ -154,6 +154,10 @@ export function nodeText(state: NodeState, message: string | null): string {
       return "Online through public relays";
     case "norelay":
       return (message ?? "No relay: your devices cannot reach each other.").replace(/\.$/, "");
+    case "ownrelay":
+      return (message ?? "Online through your own relay.").replace(/\.$/, "");
+    case "ownrelaydown":
+      return (message ?? "Your own relay does not answer.").replace(/\.$/, "");
     case "local":
       return "Local mode";
     case "offline":

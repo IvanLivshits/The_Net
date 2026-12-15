@@ -9,6 +9,7 @@ use crate::{
     id::NodeId,
     pair::{PairCode, PairFailure},
     person::PersonId,
+    relay::RelayKey,
 };
 
 const NO_APPLICATION_PROTOCOL: u8 = 120;
@@ -73,6 +74,28 @@ pub enum NetEvent {
     /// lookup service. It contacts no server, it cannot find another node, and no node can
     /// find it. This is a choice of the person and not a failure of the network.
     PublicServicesOff,
+    /// The node runs on the own relays of its person, and these relays answer. The node uses
+    /// no lookup service and no relay of another party. The event comes again when the set
+    /// of the relays that answer changes.
+    OwnRelayOnline {
+        /// The relays that answer.
+        relays: Vec<RelayKey>,
+    },
+    /// The node runs on the own relays of its person, and no relay answers. It cannot
+    /// reach another device now. It tries again, with a pause that grows.
+    OwnRelayUnreachable,
+    /// The node took a newer relay list or a newer address record of a relay.
+    OwnRelaysUpdated {
+        /// The peer that gave them. `None`: the node read them from its files.
+        from: Option<NodeId>,
+    },
+    /// The node did not take a relay list or an address record that a peer sent.
+    OwnRelaySyncFailed {
+        /// The peer of the exchange.
+        peer: NodeId,
+        /// What went wrong. The text holds nothing that the peer sent.
+        reason: &'static str,
+    },
     /// A connection with a peer opened. The hello comes next.
     Connected {
         /// The key of the peer.

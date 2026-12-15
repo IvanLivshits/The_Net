@@ -23,7 +23,7 @@ use crate::{
     phrase::RecoveryPhrase,
     quorum::QuorumState,
     recover::{LOGS_CONFLICT, NO_KITS, NOT_A_CANDIDATE, OWN_REVOKED, RecoveryKit, TWO_PERSONS},
-    relay::RelayList,
+    relay::{AddressRecord, RelayList},
     revocation::RevocationList,
     root::RootKey,
     root_store::RotationReport,
@@ -55,6 +55,7 @@ pub struct RecoveryPlan {
     revoked: Vec<NodeId>,
     version: u64,
     relays: Option<RelayList>,
+    records: Vec<AddressRecord>,
     own: NodeId,
     typed: bool,
 }
@@ -68,6 +69,14 @@ impl RecoveryPlan {
     /// The number of the root key before the recovery: the longest key log of the helpers.
     pub fn root_seq(&self) -> u32 {
         self.log.root_seq()
+    }
+
+    /// The newest address record of each relay of the person that the helpers gave. The
+    /// recovery signs the relay list again and stores it in the root directory. It does
+    /// not store the records: [`Locations::keep_records`](crate::Locations::keep_records)
+    /// stores them next to the key of the node.
+    pub fn address_records(&self) -> &[AddressRecord] {
+        &self.records
     }
 
     /// The mode of the identity that was lost: [`RootMode::Quorum`] if a helper gave a
@@ -161,6 +170,27 @@ fn relays(kits: &[RecoveryKit], log: &KeyLog) -> Option<RelayList> {
     newest.cloned()
 }
 
+fn records(kits: &[RecoveryKit], list: Option<&RelayList>) -> Vec<AddressRecord> {
+    let mut newest: Vec<AddressRecord> = Vec::new();
+    let Some(list) = list else {
+        return newest;
+    };
+    for record in kits.iter().flat_map(|kit| &kit.records) {
+        if !list.contains(&record.relay()) {
+            continue;
+        }
+        match newest
+            .iter_mut()
+            .find(|held| held.relay() == record.relay())
+        {
+            Some(held) if held.seq() < record.seq() => *held = record.clone(),
+            Some(_) => {}
+            None => newest.push(record.clone()),
+        }
+    }
+    newest
+}
+
 fn candidates(kits: &[RecoveryKit], revoked: &[NodeId], own: NodeId) -> Vec<IssuedDevice> {
     let bundles = kits
         .iter()
@@ -245,6 +275,7 @@ impl RootStore {
         }
         let candidates = candidates(&kits, &revoked, own);
         let relays = relays(&kits, &log);
+        let records = records(&kits, relays.as_ref());
 
         let shares = shares(kits, &log);
         let (revealed, threshold) = match shares.first().map(Share::threshold) {
@@ -278,6 +309,7 @@ impl RootStore {
             candidates,
             revoked,
             relays,
+            records,
             own,
             typed: phrase.typed(),
         })

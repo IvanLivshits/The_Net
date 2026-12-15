@@ -9,10 +9,11 @@ use crate::{
     id::NodeId,
     own::Own,
     registry::Registry,
-    relay::RelayList,
+    relay::{AddressRecord, OwnRelays, RelayList},
     revocation::{self, RevocationList},
     shamir::{Share, os_random},
     share::{SEALED, ShareMessage, seal, unseal},
+    sync::relays,
 };
 
 const SHARE: usize = 4 + 1 + 1 + SEALED;
@@ -22,6 +23,8 @@ pub(crate) const MAX_KIT: usize = 3 * 4
     + device_proof::MAX_BYTES
     + revocation::MAX_BYTES as usize
     + bundle::MAX_BYTES as usize
+    + 4
+    + relays::LIMIT
     + 1
     + SHARE;
 
@@ -32,6 +35,8 @@ pub(crate) const NOT_A_PROOF: &str = "the proof of the helper is not valid";
 pub(crate) const FOREIGN_PROOF: &str = "the proof of the helper is for another node";
 pub(crate) const BAD_LIST: &str = "the revocation list of the helper is not valid";
 pub(crate) const BAD_BUNDLE: &str = "the rotation bundle of the helper is not valid";
+pub(crate) const BAD_RELAYS: &str =
+    "the relay list or an address record of the helper is not valid";
 pub(crate) const BAD_SHARE: &str = "the share of the helper does not open";
 pub(crate) const NO_KITS: &str = "no device helped";
 pub(crate) const TWO_PERSONS: &str = "the helpers are devices of different persons";
@@ -44,8 +49,8 @@ fn invalid(reason: &'static str) -> Error {
 }
 
 /// What one device gave to a machine that recovers the identity of its person: the key
-/// log, the revocation list and the rotation bundle of the device, and its share of the
-/// quorum if it holds one.
+/// log, the revocation list and the rotation bundle of the device, the relay list and the
+/// address records that it holds, and its share of the quorum if it holds one.
 ///
 /// [`Node::recover`](crate::Node::recover) returns it, checked, and
 /// [`RootStore::recovery_plan`](crate::RootStore::recovery_plan) takes it. The share is
@@ -56,6 +61,7 @@ pub struct RecoveryKit {
     pub(crate) list: Option<RevocationList>,
     pub(crate) bundle: Option<RotationBundle>,
     pub(crate) relays: Option<RelayList>,
+    pub(crate) records: Vec<AddressRecord>,
     pub(crate) share: Option<Share>,
 }
 
@@ -106,6 +112,7 @@ fn own_share(own: &Own, proof: &DeviceProof, key: &SigningKey) -> Option<Share> 
 pub(crate) fn make(
     own: &Own,
     registry: &Registry,
+    known: &OwnRelays,
     key: &SigningKey,
     peer: NodeId,
     session: &[u8; 32],
@@ -114,10 +121,15 @@ pub(crate) fn make(
     let list = registry.list().map(|list| list.to_canonical_bytes());
     let bundle = own.bundle().map(|bundle| bundle.encode());
     let share = own_share(own, &proof, key);
+    let known = match known.list() {
+        Some(list) => relays::encode(Some(list), known.records()),
+        None => Vec::new(),
+    };
     encode(
         &proof,
         list.as_deref().unwrap_or_default(),
         bundle.as_deref().unwrap_or_default(),
+        &known,
         share.as_ref(),
         peer,
         session,
@@ -128,12 +140,13 @@ fn encode(
     proof: &DeviceProof,
     list: &[u8],
     bundle: &[u8],
+    known: &[u8],
     share: Option<&Share>,
     peer: NodeId,
     session: &[u8; 32],
 ) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    for part in [&proof.to_canonical_bytes()[..], list, bundle] {
+    for part in [&proof.to_canonical_bytes()[..], list, bundle, known] {
         bytes.extend_from_slice(&(part.len() as u32).to_be_bytes());
         bytes.extend_from_slice(part);
     }
@@ -172,6 +185,7 @@ pub(crate) fn open(
     let (proof, rest) = part(bytes)?;
     let (list, rest) = part(rest)?;
     let (bundle, rest) = part(rest)?;
+    let (known, rest) = part(rest)?;
 
     let proof = DeviceProof::from_canonical_bytes(proof).map_err(|_| invalid(NOT_A_PROOF))?;
     proof.verify().map_err(|_| invalid(NOT_A_PROOF))?;
@@ -198,6 +212,27 @@ pub(crate) fn open(
             Some(bundle)
         }
     };
+    let (relays, records) = match known {
+        [] => (None, Vec::new()),
+        known => {
+            let refused = |_| invalid(BAD_RELAYS);
+            let (list, records) = relays::decode(known).map_err(|_| invalid(BAD_RELAYS))?;
+            let list = list.ok_or(invalid(BAD_RELAYS))?;
+            list.verify_stored(log).map_err(refused)?;
+            let mut newest: Vec<AddressRecord> = Vec::new();
+            for record in records {
+                record.verify().map_err(refused)?;
+                if !list.contains(&record.relay()) {
+                    return Err(invalid(BAD_RELAYS));
+                }
+                newest.retain(|held| held.relay() != record.relay() || held.seq() > record.seq());
+                if !newest.iter().any(|held| held.relay() == record.relay()) {
+                    newest.push(record);
+                }
+            }
+            (Some(list), newest)
+        }
+    };
     let share = match rest {
         [0] => None,
         [1, share @ ..] => {
@@ -219,7 +254,8 @@ pub(crate) fn open(
         proof,
         list,
         bundle,
-        relays: None,
+        relays,
+        records,
         share,
     })
 }
@@ -230,10 +266,15 @@ mod tests {
     use zeroize::Zeroizing;
 
     use super::{
-        BAD_BUNDLE, BAD_LIST, BAD_SHARE, CUT_SHORT, FOREIGN_PROOF, MAX_KIT, NOT_A_PROOF, TRAILING,
-        encode, open,
+        BAD_BUNDLE, BAD_LIST, BAD_RELAYS, BAD_SHARE, CUT_SHORT, FOREIGN_PROOF, MAX_KIT,
+        NOT_A_PROOF, TRAILING, encode, open,
     };
-    use crate::{device_proof::testing::proof_for, error::Error, id::NodeId, shamir::Share};
+    use crate::{
+        device_proof::testing::{proof_for, proof_of},
+        error::Error,
+        id::NodeId,
+        shamir::Share,
+    };
 
     const SESSION: [u8; 32] = [5; 32];
 
@@ -250,7 +291,7 @@ mod tests {
     }
 
     fn kit(share: Option<&Share>) -> Vec<u8> {
-        encode(&proof_for(id(1)), &[], &[], share, id(2), &SESSION).unwrap()
+        encode(&proof_for(id(1)), &[], &[], &[], share, id(2), &SESSION).unwrap()
     }
 
     fn refused(bytes: &[u8], reason: &str) {
@@ -321,9 +362,54 @@ mod tests {
         ));
 
         let proof = proof_for(id(1));
-        let with_list = encode(&proof, &[1, 2, 3], &[], None, id(2), &SESSION).unwrap();
+        let with_list = encode(&proof, &[1, 2, 3], &[], &[], None, id(2), &SESSION).unwrap();
         refused(&with_list, BAD_LIST);
-        let with_bundle = encode(&proof, &[], &[1, 2, 3], None, id(2), &SESSION).unwrap();
+        let with_bundle = encode(&proof, &[], &[1, 2, 3], &[], None, id(2), &SESSION).unwrap();
         refused(&with_bundle, BAD_BUNDLE);
+    }
+
+    #[test]
+    fn the_relays_of_a_kit_are_taken_only_if_the_person_and_the_relays_signed_them() {
+        use crate::{
+            relay::{
+                AddressRecord, RelayList,
+                testing::{relay_key, secret},
+            },
+            root::RootKey,
+            sync::relays,
+        };
+
+        let proof = proof_for(id(1));
+        let at = |text: &str| -> std::net::SocketAddr { text.parse().unwrap() };
+        let list = |person: u8, seeds: &[u8]| {
+            let keys = seeds.iter().map(|seed| relay_key(*seed)).collect();
+            let log = proof_of(person, id(1)).log().clone();
+            RelayList::sign(&RootKey::from_seed([person; 32]), &log, 4, keys).unwrap()
+        };
+        let record = |seed: u8, seq: u64| {
+            AddressRecord::sign(&secret(seed), seq, &[at("203.0.113.7:443")]).unwrap()
+        };
+        let kit = |known: &[u8]| encode(&proof, &[], &[], known, None, id(2), &SESSION).unwrap();
+        let own = list(1, &[7, 9]);
+
+        let records = [record(7, 2), record(9, 5), record(7, 3)];
+        let bytes = kit(&relays::encode(Some(&own), &records));
+        assert!(bytes.len() <= MAX_KIT);
+        let opened = open(&bytes, id(1), &key(2), &SESSION).unwrap();
+        assert_eq!(opened.relays, Some(own.clone()));
+        assert_eq!(opened.records, [record(9, 5), record(7, 3)]);
+
+        let opened = open(&kit(&[]), id(1), &key(2), &SESSION).unwrap();
+        assert_eq!((opened.relays, opened.records), (None, Vec::new()));
+
+        refused(&kit(b"junk"), BAD_RELAYS);
+        refused(&kit(&relays::encode(None, &[record(7, 2)])), BAD_RELAYS);
+        refused(&kit(&relays::encode(Some(&list(5, &[7])), &[])), BAD_RELAYS);
+        let unlisted = relays::encode(Some(&own), &[record(11, 1)]);
+        refused(&kit(&unlisted), BAD_RELAYS);
+        let mut forged = relays::encode(Some(&own), &[record(7, 2)]);
+        let last = forged.len() - 1;
+        forged[last] ^= 1;
+        refused(&kit(&forged), BAD_RELAYS);
     }
 }

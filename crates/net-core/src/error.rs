@@ -638,6 +638,10 @@ pub enum Error {
         found: u64,
     },
 
+    /// The node runs on the own relays of its person, and no relay answers now.
+    #[error("no own relay answers, so this device cannot reach another device now")]
+    OwnRelayUnreachable,
+
     /// The file holds something other than a valid relay list or valid address records.
     #[error("{} does not hold valid data of the relays", .path.display())]
     InvalidRelayFile {

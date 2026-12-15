@@ -24,7 +24,10 @@ iroh-relay = "1.5.0"
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 n0-future = "0.3.2"
 qrcode = { version = "0.15.0", default-features = false }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 rpassword = "7.5.5"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring", "std"] }
 sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
 subtle = { version = "2.6.1", default-features = false }
 thiserror = "2.0.21"

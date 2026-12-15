@@ -4,7 +4,7 @@ use iroh::{EndpointAddr, EndpointId, RelayUrl, address_lookup::MemoryLookup};
 
 use crate::{
     bundle::RotationBundle, device_proof::DeviceProof, error::Error, identity::Identity,
-    revocation::RevocationList,
+    relay::OwnRelays, revocation::RevocationList,
 };
 
 /// What a node needs to start.
@@ -48,6 +48,15 @@ pub struct NodeConfig {
     ///
     /// [`RootStore::record_device`]: crate::RootStore::record_device
     pub registry_dir: Option<PathBuf>,
+    /// What the device knows about the own relays of its person: the relay list and the
+    /// address records. Only a node with a proof keeps them. A node with
+    /// [`Discovery::OwnRelays`] runs on them. Each node gives them to the devices of its
+    /// person and takes newer ones from them.
+    pub relays: OwnRelays,
+    /// The file of the relay list and the file of the address records. The node stores
+    /// there each newer list and record that it takes, and takes newer ones that appear
+    /// there. Without them, the node keeps what it takes only in memory.
+    pub relays_files: Option<(PathBuf, PathBuf)>,
 }
 
 /// The service that turns a node key into a way to reach that node.
@@ -58,6 +67,11 @@ pub enum Discovery {
         /// A relay to use instead of the default ones.
         relay: Option<RelayAddr>,
     },
+    /// The own relays of the person, as [`NodeConfig::relays`] gives them: no relay of
+    /// another party and no lookup service. The node pins the keys of the relay list in
+    /// the TLS check, uses one address of each relay, and dials a device at its node key
+    /// with those addresses. It makes no DNS query.
+    OwnRelays,
     /// No service at all: no relay, no lookup and no port mapping. The node contacts no
     /// server. It cannot find another node and no node can find it. This is the state of a
     /// device whose person did not turn the public services on.

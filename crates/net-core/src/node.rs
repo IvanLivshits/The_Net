@@ -5,7 +5,7 @@ use std::{
 };
 
 use iroh::{
-    Endpoint, EndpointAddr, RelayMode, SecretKey, TransportAddr,
+    Endpoint, EndpointAddr, RelayMap, RelayMode, SecretKey, TransportAddr,
     endpoint::{ConnectingError, PortmapperConfig, presets},
 };
 use tokio::{sync::broadcast, task::JoinHandle};
@@ -33,6 +33,10 @@ use crate::{
     quorum::{CollectedShares, ShareCall},
     recover::{self, RecoveryKit},
     registry::{Entry, Registry},
+    relay::{
+        OwnRelayState, OwnRelays,
+        net::{Guard, Relays},
+    },
     revocation::RevocationList,
     root_store::RootStore,
     service::serve,
@@ -60,6 +64,8 @@ pub struct Node {
     syncer: Arc<Syncer>,
     watching: JoinHandle<()>,
     taking: JoinHandle<()>,
+    relays: Arc<Relays>,
+    managing: Option<JoinHandle<()>>,
 }
 
 impl Node {
@@ -74,6 +80,20 @@ impl Node {
     /// A node with a proof watches the files of the configuration. It takes a newer proof, a
     /// newer rotation bundle and a newer revocation list that appear there.
     pub async fn bind(config: NodeConfig) -> Result<Self> {
+        Self::start(config, None).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn bind_adjusted(config: NodeConfig, adjust: Adjust) -> Result<Self> {
+        Self::start(config, Some(adjust)).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn relays(&self) -> &Arc<Relays> {
+        &self.relays
+    }
+
+    async fn start(config: NodeConfig, adjust: Option<Adjust>) -> Result<Self> {
         let own = config.identity.id();
         if let Some(proof) = &config.proof {
             proof.belongs_to(&own)?;
@@ -85,6 +105,17 @@ impl Node {
                 return Err(Error::ThisDeviceIsRevoked);
             }
         }
+        let own_mode = matches!(config.discovery, Discovery::OwnRelays);
+        let known = match &config.proof {
+            Some(proof) => {
+                if let Some(list) = config.relays.list() {
+                    list.verify_stored(proof.log())?;
+                }
+                config.relays
+            }
+            None => OwnRelays::default(),
+        };
+        let relays = Relays::new(known, config.relays_files, own_mode);
         let registry = Arc::new(Registry::new(config.revocation));
         let files = Files {
             proof: config.proof_file,
@@ -110,6 +141,15 @@ impl Node {
                 let _ = events.send(NetEvent::PublicServicesOff);
                 (endpoint, None, None)
             }
+            Discovery::OwnRelays => {
+                let builder = own_builder(secret, config.port, &relays)?;
+                let builder = match adjust {
+                    Some(adjust) => adjust(builder),
+                    None => builder,
+                };
+                let endpoint = builder.bind().await.map_err(Error::bind)?;
+                (endpoint, None, None)
+            }
             Discovery::Public { relay } => {
                 let endpoint = bind_public(secret, relay, config.port).await?;
                 let announcing = tokio::spawn(announce(endpoint.clone(), events.clone()));
@@ -131,6 +171,14 @@ impl Node {
             pairing: pairing.clone(),
             events: events.clone(),
             approver: Default::default(),
+            relays: relays.clone(),
+        });
+        let managing = own_mode.then(|| {
+            tokio::spawn(
+                relays
+                    .clone()
+                    .run(endpoint.clone(), registry.clone(), events.clone()),
+            )
         });
         let accepting = accept(
             endpoint.clone(),
@@ -142,7 +190,12 @@ impl Node {
 
         Ok(Self {
             taking: tokio::spawn(syncer.clone().take_handed(handed)),
-            watching: tokio::spawn(syncer.clone().watch_files()),
+            watching: tokio::spawn({
+                let syncer = syncer.clone();
+                async move {
+                    tokio::join!(syncer.clone().watch_files(), syncer.watch_relays());
+                }
+            }),
             syncer,
             accepting: tokio::spawn(accepting),
             announcing,
@@ -155,7 +208,22 @@ impl Node {
             hello,
             pairing,
             registry,
+            relays,
+            managing,
         })
+    }
+
+    /// What this node knows about the own relays of its person: the relay list and the
+    /// address records. A node takes newer ones from the devices of its person and from
+    /// its files.
+    pub fn own_relays(&self) -> OwnRelays {
+        self.relays.known()
+    }
+
+    /// The state of a node that runs on own relays. `None`: the node does not run on own
+    /// relays.
+    pub fn own_relay_state(&self) -> Option<OwnRelayState> {
+        self.relays.state()
     }
 
     /// Which peers this node talks to.
@@ -301,7 +369,12 @@ impl Node {
     /// connections of [`Node::dial`].
     pub async fn probe(&self, nodes: &[NodeId], limit: Duration) -> Vec<Probe> {
         probe_all(nodes, AT_ONCE, limit, |id| {
-            probe_one(self.endpoint.clone(), self.hello.clone(), id)
+            probe_one(
+                self.endpoint.clone(),
+                self.relays.clone(),
+                self.hello.clone(),
+                id,
+            )
         })
         .await
     }
@@ -436,7 +509,7 @@ impl Node {
         }
         self.reachable()?;
         let file = self.own.files().proof.clone();
-        join(&self.endpoint, invite, name, file, on_code).await
+        join(&self.endpoint, &self.relays, invite, name, file, on_code).await
     }
 
     /// Makes an invite for one machine that recovers the identity of the person, after the
@@ -459,9 +532,11 @@ impl Node {
             .proof()
             .ok_or(Error::PairFailed(PairFailure::NoOwnProof))?;
         let (own, registry) = (self.own.clone(), self.registry.clone());
+        let relays = self.relays.clone();
         let secret = self.endpoint.secret_key().clone();
         let kit = move |peer: NodeId, session: [u8; 32]| {
-            recover::make(&own, &registry, secret.as_signing_key(), peer, &session)
+            let (key, known) = (secret.as_signing_key(), relays.known());
+            recover::make(&own, &registry, &known, key, peer, &session)
         };
         self.pairing
             .host_recovery(lifetime, proof.log().root_seq(), Arc::new(kit))
@@ -482,7 +557,7 @@ impl Node {
             return Err(Error::PairFailed(PairFailure::HasProof));
         }
         self.reachable()?;
-        let (bytes, session) = fetch_kit(&self.endpoint, invite, on_code).await?;
+        let (bytes, session) = fetch_kit(&self.endpoint, &self.relays, invite, on_code).await?;
         let (helper, secret) = (invite.root(), self.endpoint.secret_key().clone());
         tokio::task::spawn_blocking(move || {
             recover::open(&bytes, helper, secret.as_signing_key(), &session)
@@ -512,6 +587,9 @@ impl Node {
         if let Some(announcing) = &self.announcing {
             announcing.abort();
         }
+        if let Some(managing) = &self.managing {
+            managing.abort();
+        }
         self.syncer.halt().await;
     }
 
@@ -524,13 +602,11 @@ impl Node {
 
     pub(crate) async fn connect(&self, id: NodeId) -> Result<iroh::endpoint::Connection> {
         self.reachable()?;
-        tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            self.endpoint.connect(id.endpoint_id(), ALPN),
-        )
-        .await
-        .map_err(|_| Error::ConnectTimeout)?
-        .map_err(Error::connect)
+        let address = self.relays.dial_address(id).await?;
+        tokio::time::timeout(CONNECT_TIMEOUT, self.endpoint.connect(address, ALPN))
+            .await
+            .map_err(|_| Error::ConnectTimeout)?
+            .map_err(Error::connect)
     }
 }
 
@@ -561,6 +637,29 @@ pub(crate) fn off_builder(secret: SecretKey, port: Option<u16>) -> Result<iroh::
         .relay_mode(RelayMode::Disabled)
         .clear_address_lookup()
         .portmapper_config(PortmapperConfig::Disabled)
+        .secret_key(secret)
+        .alpns(vec![ALPN.to_vec()]);
+    match port {
+        Some(port) => builder
+            .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+            .map_err(Error::bind),
+        None => Ok(builder),
+    }
+}
+
+pub(crate) type Adjust = Box<dyn FnOnce(iroh::endpoint::Builder) -> iroh::endpoint::Builder + Send>;
+
+pub(crate) fn own_builder(
+    secret: SecretKey,
+    port: Option<u16>,
+    relays: &Arc<Relays>,
+) -> Result<iroh::endpoint::Builder> {
+    let builder = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Custom(RelayMap::empty()))
+        .clear_address_lookup()
+        .portmapper_config(PortmapperConfig::Disabled)
+        .ca_tls_config(relays.trust())
+        .hooks(Guard(relays.clone()))
         .secret_key(secret)
         .alpns(vec![ALPN.to_vec()]);
     match port {
@@ -763,6 +862,8 @@ mod tests {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         }
     }
 

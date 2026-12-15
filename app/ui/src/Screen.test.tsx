@@ -310,6 +310,15 @@ describe("the screen of an identity", () => {
       "No relay: your devices cannot reach each other<",
     );
     expect(line("offline")).toContain("Offline: no relay answered");
+    expect(line("ownrelay", "This device is online through your own relay.")).toContain(
+      'class="node-state ownrelay"',
+    );
+    expect(line("ownrelay", "This device is online through your own relay.")).toContain(
+      "This device is online through your own relay<",
+    );
+    expect(line("ownrelaydown", "Your own relay does not answer.")).toContain(
+      "Your own relay does not answer<",
+    );
     expect(line("starting")).toContain("Starting");
     expect(line("failed", "This device is revoked.")).toContain(
       "The node did not start. This device is revoked.",

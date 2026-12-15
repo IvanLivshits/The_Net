@@ -210,6 +210,8 @@ mod tests {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
     }

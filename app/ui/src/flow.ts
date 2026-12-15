@@ -196,7 +196,7 @@ export function probeKey(identity: IdentityState | null, node: NodeState): strin
   if (identity?.state !== "present" || !identity.root || !identity.proved) {
     return null;
   }
-  if (node !== "online" && node !== "local") {
+  if (node !== "online" && node !== "local" && node !== "ownrelay") {
     return null;
   }
   const others = identity.devices.filter((device) => !device.own);
@@ -207,7 +207,18 @@ export function keepsChecks(node: NodeState): boolean {
   return node !== "norelay";
 }
 
-export function askOnce(identity: IdentityState | null, services: Services | null): boolean {
+export function onOwnRelays(node: NodeState): boolean {
+  return node === "ownrelay" || node === "ownrelaydown";
+}
+
+export function askOnce(
+  identity: IdentityState | null,
+  services: Services | null,
+  node: NodeState,
+): boolean {
+  if (onOwnRelays(node)) {
+    return false;
+  }
   return identity?.state === "present" && identity.proved && services?.choice === "unset";
 }
 

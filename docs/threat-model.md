@@ -145,7 +145,7 @@ Network:
 The servers of n0 that a node uses today ([ADR 0011](adr/0011-own-relay.md)):
 
 - A node uses these servers only after the person turned them on for that device: in the app, or with `net services on`. The choice is off at the start. The app and the command show a short form of this section before the person answers.
-- With the choice off, a node has no relay, no lookup service and no port mapping. It sends nothing to a server of n0 and asks no name server for a node key. It also reaches no other device, on the internet or on the same local network, until own relays exist. The rest of this section is about a node with the choice on.
+- With the choice off, a node has no relay, no lookup service and no port mapping. It sends nothing to a server of n0 and asks no name server for a node key. It also reaches no other device, on the internet or on the same local network, unless it runs on own relays. The rest of this section is about a node with the choice on.
 - The choice is in the file `node.services`. It is not a secret. Someone who can write that file can turn the public servers on for the device, and that person can also read the node key next to it.
 - Such a node uses the four public relays of n0 and the lookup service of n0 at `dns.iroh.link`. This is the default of iroh.
 - A node keeps one connection to its home relay. That relay sees the IP address of the node, its `NodeId`, and the times when it is online. The node proves its key to the relay, so the relay knows that the `NodeId` is real.
@@ -158,7 +158,7 @@ The servers of n0 that a node uses today ([ADR 0011](adr/0011-own-relay.md)):
 - The record names a relay that the other node chose, and your node connects to that relay. So a node that you dial by key can make your node show its IP address and its `NodeId` to a server of its choice.
 - The flag `--relay` replaces only the relays. The node still publishes to the lookup service of n0 and asks it. So the flag works only while the choice is on.
 - A relay or the lookup service can refuse to serve a node. Devices then do not find each other. They cannot read or change the content, and they cannot make a node accept a wrong key.
-- An own relay with no lookup service removes these servers from the path. ADR 0011 gives the plan. The records exist, and no node uses them yet.
+- An own relay with no lookup service removes these servers from the path. A device with a relay list and an address record runs this way, also when the choice is on. See "A node on own relays" below.
 
 The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
 
@@ -169,6 +169,19 @@ The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
 - The relay key is on the relay machine without a passphrase. A thief of that machine can sign a record with a false address and a high sequence number. The devices then try that address. The person removes the key with a new relay list. Each device that takes the list drops the record of the key and refuses each later record of it.
 - A device that did not get the new list yet still holds the old one and the record of the removed key.
 - The relay list and the address records are not secret. They hold the id of the person, the relay keys and the addresses of the relays. Anyone who reads `node.relays` and `node.addresses` learns where the relays of the person are.
+
+A node on own relays ([ADR 0011](adr/0011-own-relay.md)):
+
+- The node connects only to the addresses of its address records. It uses no relay of n0, no lookup service and no port mapping, and it asks no name server.
+- The node trusts a relay by its key and not by its name. The TLS check accepts only a certificate with an Ed25519 key of the relay list, only TLS 1.3, and only if the handshake signature verifies with that key. So the node refuses a host that shows the certificate of a relay and does not hold its secret key. It also refuses a host at a listed address with another key.
+- No certificate authority has a part in this check. A false certificate of an authority does not help an attacker.
+- An own relay sees what a public relay sees: the IP address and the `NodeId` of each device, which devices talk, when, and how much. It does not see the content. The relay is a machine of the person.
+- A peer cannot make the node connect to a relay of its choice. The node builds each address that it dials from its own records, and a hook refuses each other relay address.
+- The probe of an address is a TLS handshake with no request. A host at that address learns the IP address of the device and that it looks for a relay. It learns no node key.
+- A device of the person can give another device a list or a record only if the root key or the relay key signed it. A device of the person that is stolen cannot add a relay.
+- Anyone who can stop the traffic to the relay stops the devices from reaching each other. They cannot read or change the content. Until task 4.1.2b, a direct path between two devices behind different NATs is not guaranteed, so the relay carries their traffic.
+- A thief of a relay key who also controls an address of the record can serve as that relay until the person removes the key from the list. The thief sees what a relay sees.
+- Until part 3 of task 4.1.2a, a new device cannot reach a device on own relays to pair or to recover.
 - The list has no time limit. A device that never gets a newer list uses its list without end.
 
 Cryptography:

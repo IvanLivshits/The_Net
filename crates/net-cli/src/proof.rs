@@ -44,6 +44,9 @@ pub fn choose_services(key_file: &Path, choice: PublicServices) -> Result<()> {
 }
 
 pub fn require_services(key_file: &Path) -> Result<()> {
+    if beside(key_file).own_relays()?.is_usable() {
+        return Ok(());
+    }
     match chosen_services(key_file)? {
         Some(PublicServices::On) => Ok(()),
         Some(PublicServices::Off) | None => Err(anyhow!(REFUSAL)),

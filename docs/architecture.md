@@ -202,6 +202,9 @@ to reach the node:
 
 - `Discovery::Public { relay }` uses the n0 lookup servers and relays. `relay`
   replaces the public relays with your own, and the lookup servers stay.
+- `Discovery::OwnRelays` uses the own relays of the person, as
+  `NodeConfig::relays` gives them: no relay of another party, no lookup service
+  and no port mapping. The node makes no DNS query. See "Own relays" below.
 - `Discovery::Off` uses no server of another party: no relay, no lookup
   service and no port mapping. The node makes no connection and no DNS query
   to a server of n0. Today such a node reaches no other device, also on the
@@ -239,10 +242,11 @@ identity from an older version is asked one time at start, and the identity
 screen has the state and a way to change it. The bridge stops the node and
 starts it again after a change.
 
-Own relays ([ADR 0011](adr/0011-own-relay.md)) have their records and their
-storage, and no node uses them yet: see "Own relays" below. Planned: a node on
-own relays, lookup through the Mainline DHT (phase 1b) and mDNS for nodes on
-the same LAN.
+A device that holds a relay list and at least one address record runs on own
+relays ([ADR 0011](adr/0011-own-relay.md)): `Locations::node_config` turns
+`Discovery::Public` into `Discovery::OwnRelays`, whatever the choice for the
+public services is. See "Own relays" below. Planned: lookup through the
+Mainline DHT (phase 1b) and mDNS for nodes on the same LAN.
 
 ## Events
 
@@ -252,6 +256,8 @@ into lines of text:
 - `LocalMode`: the node runs with a local directory, and only nodes of that directory find it.
 - `Online`, `RelayUnreachable`: if the node reached its relays. `Online` with no relay means online without a relay. It never means local mode.
 - `PublicServicesOff`: the person did not turn the public relays and the public lookup service on, so the node uses no server of another party and reaches no other device. It is not `RelayUnreachable`: no relay was tried. It is not `LocalMode`: there is no directory.
+- `OwnRelayOnline`, `OwnRelayUnreachable`: the node runs on own relays, and the set of the relays that answer changed. `OwnRelayOnline` names their keys. `node.own_relay_state()` gives the same fact at any time, and `OwnRelayState::explain` gives one sentence for the person.
+- `OwnRelaysUpdated`: the node took a newer relay list or a newer address record, from a peer or from its files. `OwnRelaySyncFailed`: a peer sent a list or a record that does not verify.
 - `OpenDirectory::check(dir)` is not an event. It tells if the group or other users can write a directory of secrets, and gives the path and the mode. The CLI prints the warning.
 - `Connected`, `Disconnected`: a connection with a peer opened or closed.
 - `PeerIdentified`: the hello was good and this node admits the peer.
@@ -633,7 +639,7 @@ After the hello, a node can ping its peer:
 
 ## Own relays
 
-A person can run relays of their own. Two signed records say which relays belong to the person and where they are. This part has no network code yet: a node does not read the records.
+A person can run relays of their own. Two signed records say which relays belong to the person and where they are. A device that holds both runs on those relays and on nothing else.
 
 - `RelayKey` is the public Ed25519 key of one relay. `RelaySecret` is the secret key, which stays on the relay machine. Neither is a node key or a root key. The text form of a relay key starts with `tnr_`.
 - `RelayList` holds the relay keys of a person and a version. The current root key signs it with the tag `thenet/relay-list/v1`. It holds at most 8 keys, sorted. `verify(log)` checks a list from outside: the current root key of the log must have signed it. `verify_stored(log)` checks a list that the device already holds: a root key of the log signed it, also an older one.
@@ -642,7 +648,18 @@ A person can run relays of their own. Two signed records say which relays belong
 - `OwnRelays` is what a device knows: the list and the newest record of each relay of the list. `take_list` and `take_record` are the only ways in, and they do the checks. A list that leaves a key out drops the record of that key. `is_usable` tells if the device holds a list and at least one record.
 - `RootStore::set_relays(keys, passphrase)` signs a new list with the next version, and `RootStore::relay_list` reads it. A rotation of the root key and a recovery on a new machine sign the list again.
 - `Locations::relays_file` and `addresses_file` name the two files of a device. `own_relays` reads them, `import_relays` takes a list and records from files, and `seed_relays` copies the list of the root directory to the root machine. `catch_up` calls it and reports it in `CaughtUp::relays_replaced`.
+- `Locations::keep_records` stores address records next to the node key. A recovery uses it: `RecoveryPlan::address_records` gives the records of the helpers.
 - The layout of the bytes and the limits are in [ADR 0011](adr/0011-own-relay.md), point 3.
+
+A node on own relays (`relay/net.rs`, `relay/tls.rs`, `sync/relays.rs`):
+
+- The endpoint has an empty relay map, no lookup service and no port mapping. A relay URL is `https://` with an IP address and a port, so the node asks no name server.
+- The TLS check pins the keys of the relay list. It takes the Ed25519 key from the certificate, ignores the name, refuses TLS 1.2, and lets rustls verify the TLS 1.3 handshake signature. It never accepts on a key match alone.
+- For each relay key the node probes all addresses of the record at the same time, with a TLS handshake and no request. The first that answers is the active URL of that relay. The node probes again every 30 seconds, when its network changes and when the list or the records change.
+- Each dial uses the node key of the peer with the active URLs of the dialling node: one URL for each relay key. A hook of iroh refuses a dial with any other relay URL. With no active URL a dial returns `Error::OwnRelayUnreachable`.
+- When the node leaves a relay URL, it closes the connections that go through it. A new dial then uses the new URL.
+- Service byte `0x06` carries the list and the records between two devices of one person, after the hello. A node that takes something new stores it in its files and offers it to its other connections. A running node also reads its files every 2 seconds.
+- `node.own_relays()` gives what the node knows now.
 
 ## Revocation sync
 

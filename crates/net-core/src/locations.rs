@@ -203,6 +203,35 @@ impl Locations {
         Ok(true)
     }
 
+    /// Stores address records next to the key of this node, and returns how many it took.
+    ///
+    /// A record is taken if the relay list of the device names its relay and the device
+    /// holds no record of that relay with the same sequence number or a higher one. Each
+    /// other record is skipped. A record that does not verify is an
+    /// [`Error::InvalidRelayRecord`], and nothing is stored then. A device without a
+    /// proof takes no record.
+    pub fn keep_records(&self, records: &[AddressRecord]) -> Result<usize> {
+        let proof = match DeviceProof::load(&self.proof_file()) {
+            Ok(proof) => proof,
+            Err(Error::ProofMissing { .. }) => return Ok(0),
+            Err(error) => return Err(error),
+        };
+        let (list_file, records_file) = (self.relays_file(), self.addresses_file());
+        let mut relays = OwnRelays::load(&list_file, &records_file, proof.log())?;
+        let mut taken = 0;
+        for record in records {
+            match relays.take_record(record.clone()) {
+                Ok(()) => taken += 1,
+                Err(Error::RelayNotListed { .. } | Error::RelayRecordNotNewer { .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if taken > 0 {
+            relays.store(&list_file, &records_file)?;
+        }
+        Ok(taken)
+    }
+
     /// The directory of the root machine with the shares that wait for their devices.
     pub fn pending_shares(&self) -> PathBuf {
         self.root_dir.join(PENDING_SHARES)
@@ -217,23 +246,37 @@ impl Locations {
     /// [`Error::ThisDeviceIsRevoked`]. The port is not set. The call reads files: do not
     /// make it on an async thread.
     ///
-    /// It also reads the choice for the public services. A [`Discovery::Public`] becomes
-    /// [`Discovery::Off`] unless the person turned the public services on for this device.
-    /// A damaged file of the choice is an [`Error::ServicesFile`]. Another discovery stays
-    /// as it is.
+    /// It also reads the relay list and the address records of the device. If the device
+    /// holds a list and at least one record, a [`Discovery::Public`] becomes
+    /// [`Discovery::OwnRelays`]: the node then uses only the own relays, also when the
+    /// public services are on. A damaged file is an [`Error::InvalidRelayFile`].
+    ///
+    /// Without own relays it reads the choice for the public services. A
+    /// [`Discovery::Public`] becomes [`Discovery::Off`] unless the person turned the public
+    /// services on for this device. A damaged file of the choice is an
+    /// [`Error::ServicesFile`]. Another discovery stays as it is.
     pub fn node_config(&self, identity: Identity, discovery: Discovery) -> Result<NodeConfig> {
+        let own = identity.id();
+        let proof_file = absolute(&self.proof_file())?;
+        let bundle_file = absolute(&self.bundle_file())?;
+        let revocation_file = absolute(&self.revocation_file())?;
+        let relays_files = (
+            absolute(&self.relays_file())?,
+            absolute(&self.addresses_file())?,
+        );
+        let proof = own_proof(&proof_file, own)?;
+        let relays = match &proof {
+            Some(proof) => OwnRelays::load(&relays_files.0, &relays_files.1, proof.log())?,
+            None => OwnRelays::default(),
+        };
         let discovery = match discovery {
+            Discovery::Public { .. } if relays.is_usable() => Discovery::OwnRelays,
             Discovery::Public { relay } => match self.public_services()? {
                 Some(PublicServices::On) => Discovery::Public { relay },
                 Some(PublicServices::Off) | None => Discovery::Off,
             },
             other => other,
         };
-        let own = identity.id();
-        let proof_file = absolute(&self.proof_file())?;
-        let bundle_file = absolute(&self.bundle_file())?;
-        let revocation_file = absolute(&self.revocation_file())?;
-        let proof = own_proof(&proof_file, own)?;
         let bundle = RotationBundle::load(&bundle_file)?;
         let revocation = own_list(&revocation_file, proof.as_ref())?;
         if revocation.as_ref().is_some_and(|list| list.contains(&own)) {
@@ -252,6 +295,8 @@ impl Locations {
             share_file: Some(absolute(&self.share_file())?),
             pending_shares: Some(absolute(&self.pending_shares())?),
             registry_dir: Some(absolute(&self.root_dir)?),
+            relays,
+            relays_files: Some(relays_files),
         })
     }
 
