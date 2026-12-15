@@ -202,3 +202,25 @@ async fn the_endpoint_of_a_node_that_is_off_asks_no_name_server() {
     assert_eq!(dns.count(), 0);
     endpoint.close().await;
 }
+
+#[tokio::test]
+async fn the_counting_name_server_counts_when_a_lookup_service_is_on() {
+    let dns = Counting::default();
+    let endpoint = off_builder(SecretKey::from_bytes(&[1; 32]), None)
+        .unwrap()
+        .address_lookup(iroh::address_lookup::DnsAddressLookup::n0_dns())
+        .dns_resolver(DnsResolver::custom(dns.clone()))
+        .bind()
+        .await
+        .unwrap();
+
+    let dial = tokio::time::timeout(
+        Duration::from_secs(5),
+        endpoint.connect(stranger().endpoint_id(), ALPN),
+    )
+    .await;
+
+    assert!(!matches!(dial, Ok(Ok(_))));
+    assert!(dns.count() > 0, "{}", dns.count());
+    endpoint.close().await;
+}

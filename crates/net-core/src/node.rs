@@ -115,7 +115,7 @@ impl Node {
             }
             None => OwnRelays::default(),
         };
-        let relays = Relays::new(known, config.relays_files, own_mode);
+        let relays = Relays::new(known, config.relays_files, own_mode, config.places);
         let registry = Arc::new(Registry::new(config.revocation));
         let files = Files {
             proof: config.proof_file,
@@ -162,7 +162,7 @@ impl Node {
             }
         };
 
-        let pairing = Arc::new(Pairing::new(endpoint.clone()));
+        let pairing = Arc::new(Pairing::new(endpoint.clone(), relays.clone()));
         let syncer = Arc::new(Syncer {
             registry: registry.clone(),
             own: own.clone(),
@@ -224,6 +224,16 @@ impl Node {
     /// relays.
     pub fn own_relay_state(&self) -> Option<OwnRelayState> {
         self.relays.state()
+    }
+
+    /// Waits until a node on own relays tried each address of its relays one time, and
+    /// returns the state after that. The wait ends after 15 seconds at the latest. A node
+    /// that does not run on own relays returns `None` at once.
+    ///
+    /// Call it before [`Node::host_invite`] and [`Node::host_recovery`]: an invite names
+    /// the relay only if the relay answered before the invite was made.
+    pub async fn own_relay_ready(&self) -> Option<OwnRelayState> {
+        self.relays.first_look().await
     }
 
     /// Which peers this node talks to.
@@ -864,6 +874,7 @@ mod tests {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         }
     }
 

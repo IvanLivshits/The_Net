@@ -70,8 +70,8 @@ use crate::{
     phrase::{init_notice, new_phrase, no_next_file, phrase_refusal, root_store},
     proof::{
         beside, catch_up, choose_services, chosen_services, drop_outdated_list, installed,
-        node_config, own_copy, proof_path, read_text, refresh_own, refuse_proof, require_services,
-        revocation, revoked_path, seed_bundle, seed_list,
+        join_config, node_config, own_copy, proof_path, read_text, refresh_own, refuse_proof,
+        require_reach, require_services, revocation, revoked_path, seed_bundle, seed_list,
     },
     qr::Matrix,
     quorum::{
@@ -1355,9 +1355,13 @@ async fn invite(
 ) -> Result<DeviceName> {
     let events = node.events();
     let until = deadline(tokio::time::Instant::now());
+    node.own_relay_ready().await;
     let hosting = node
         .host_invite(hosted.role, hosted.admit, hosted.issuer, hosted.record)
         .map_err(refuse_pair)?;
+    if hosting.invite().is_local_only() {
+        eprintln!("{}", Invite::LOCAL_ONLY);
+    }
     let text = hosting.invite().to_text();
     let code = match qr {
         Some(invert) => Zeroizing::new(Matrix::of(&text)?.draw(invert)),
@@ -1379,10 +1383,14 @@ async fn invite(
 async fn help_recover(node: &Node) -> Result<&'static str> {
     let mut events = node.events();
     let until = deadline(tokio::time::Instant::now());
+    node.own_relay_ready().await;
     let mut hosting = node.host_recovery().map_err(|error| match error {
         Error::PairFailed(reason) => anyhow!(help_refusal(reason)),
         other => other.into(),
     })?;
+    if hosting.invite().is_local_only() {
+        eprintln!("{}", Invite::LOCAL_ONLY);
+    }
     println!("{}", *hosting.invite().to_text());
     eprintln!(
         "{}
@@ -1453,13 +1461,13 @@ async fn root_recover(
             .map(|text| Invite::parse(text).map_err(refuse_recover))
             .collect::<Result<Vec<Invite>>>()?;
         if !key.try_exists()? {
-            require_services(&key)?;
+            require_reach(&key, &invites)?;
         }
         let identity = load_identity(&key)?;
         if installed(&target, Some(identity.id()))?.is_some() {
             bail!(recover::HAS_PROOF);
         }
-        require_services(&key)?;
+        require_reach(&key, &invites)?;
         let name = match name {
             Some(name) => name,
             None => host_name(ROOT_FALLBACK)?,
@@ -1468,7 +1476,7 @@ async fn root_recover(
     })
     .await??;
 
-    let node = bind(args.clone()).await?;
+    let node = bind_for(args.clone(), &invites).await?;
     let own = node.id();
     let mut kits = Vec::with_capacity(invites.len());
     for invite in &invites {
@@ -1585,7 +1593,7 @@ async fn join_and_install(
     invite: &Invite,
     name: DeviceName,
 ) -> Result<DeviceProof> {
-    let node = bind(args).await?;
+    let node = bind_for(args, std::slice::from_ref(invite)).await?;
     let joined = node
         .join(invite, name, |code| eprintln!("{}", code_notice(code)))
         .await;
@@ -1614,9 +1622,10 @@ fn join_inputs(
         text
     };
     let invite = Invite::parse(&text).map_err(refuse_pair)?;
+    let invites = std::slice::from_ref(&invite);
 
     if !key_file.try_exists()? {
-        require_services(key_file)?;
+        require_reach(key_file, invites)?;
     }
     let identity = load_identity(key_file)?;
     let moved = match reset {
@@ -1626,7 +1635,7 @@ fn join_inputs(
                 proof: path,
                 root: &root,
             };
-            let ready = || require_services(key_file);
+            let ready = || require_reach(key_file, invites);
             let moved = reset_for_join(&files, ready, yes, stdin().is_terminal(), |owner| {
                 eprint!("{}", question(owner));
                 read_line(stdin().lock())
@@ -1752,6 +1761,28 @@ async fn bind(args: NodeArgs) -> Result<Node> {
             &args.key_file,
             args.relay,
             args.port,
+        )
+    })
+    .await??;
+    Ok(Node::bind(config).await?)
+}
+
+async fn bind_for(args: NodeArgs, invites: &[Invite]) -> Result<Node> {
+    let copies = invites
+        .iter()
+        .map(|invite| Invite::parse(&invite.to_text()))
+        .collect::<std::result::Result<Vec<Invite>, _>>()?;
+    let identity = load_identity(&args.key_file)?;
+    let config = tokio::task::spawn_blocking(move || {
+        require_reach(&args.key_file, &copies)?;
+        own_files(&args.root_dir, &args.key_file, identity.id());
+        join_config(
+            identity,
+            &args.root_dir,
+            &args.key_file,
+            args.relay,
+            args.port,
+            &copies,
         )
     })
     .await??;

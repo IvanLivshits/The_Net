@@ -107,6 +107,23 @@ mod tests {
     }
 
     #[test]
+    fn an_invite_with_a_relay_fits_version_8_or_9_and_draws_in_one_width() {
+        for (length, version, width) in [(104, 6, 41), (139, 8, 49), (158, 9, 53)] {
+            let invite = format!("tni_{}", "a".repeat(length - 4));
+            let code = QrCode::with_error_correction_level(invite.as_bytes(), EcLevel::M).unwrap();
+            let matrix = Matrix::of(&invite).unwrap();
+
+            assert_eq!(code.version(), Version::Normal(version));
+            assert_eq!(matrix.width, width);
+            let size = width + 2 * QUIET_ZONE;
+            let drawn = matrix.draw(false);
+            assert_eq!(drawn.lines().count(), size.div_ceil(2));
+            assert!(drawn.lines().all(|line| line.chars().count() == size));
+            assert!(size <= 80, "{size}");
+        }
+    }
+
+    #[test]
     fn the_dashes_of_the_text_do_not_change_the_code() {
         let with = Matrix::of(INVITE).unwrap();
         let without = Matrix::of(&content()).unwrap();

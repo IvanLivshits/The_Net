@@ -101,13 +101,47 @@ use iroh_relay::server::{
 use super::AddressRecord;
 use crate::id::NodeId;
 
+#[derive(Debug, Default)]
+struct Door {
+    members: Vec<EndpointId>,
+    token: Option<String>,
+    guest: Option<EndpointId>,
+}
+
 #[derive(Debug, Default, Clone)]
-struct Visitors(Arc<Mutex<Vec<EndpointId>>>);
+struct Visitors(
+    Arc<Mutex<Vec<EndpointId>>>,
+    Arc<Mutex<Option<Door>>>,
+    Arc<Mutex<Vec<EndpointId>>>,
+);
 
 impl AccessControl for Visitors {
     async fn on_connect(&self, request: &ClientRequest) -> Access {
-        self.0.lock().unwrap().push(request.endpoint_id());
-        Access::Allow
+        let id = request.endpoint_id();
+        let mut door = self.1.lock().unwrap();
+        let admitted = match door.as_mut() {
+            None => true,
+            Some(door) if door.members.contains(&id) => true,
+            Some(door) => {
+                let shown = request.auth_token();
+                let right = door.token.is_some() && shown == door.token;
+                let free = door.guest.is_none_or(|guest| guest == id);
+                if right && free {
+                    door.guest = Some(id);
+                }
+                right && free
+            }
+        };
+        match admitted {
+            true => {
+                self.0.lock().unwrap().push(id);
+                Access::Allow
+            }
+            false => {
+                self.2.lock().unwrap().push(id);
+                Access::Deny { reason: None }
+            }
+        }
     }
 }
 
@@ -165,6 +199,24 @@ impl TestRelay {
             .iter()
             .filter(|seen| **seen == node.endpoint_id())
             .count()
+    }
+
+    pub(crate) fn admit_only(&self, members: &[NodeId], token: Option<&str>) {
+        *self.visitors.1.lock().unwrap() = Some(Door {
+            members: members.iter().map(|node| node.endpoint_id()).collect(),
+            token: token.map(str::to_string),
+            guest: None,
+        });
+    }
+
+    pub(crate) fn guest(&self) -> Option<EndpointId> {
+        let door = self.visitors.1.lock().unwrap();
+        door.as_ref().and_then(|door| door.guest)
+    }
+
+    pub(crate) fn refused(&self, node: NodeId) -> bool {
+        let refused = self.visitors.2.lock().unwrap();
+        refused.contains(&node.endpoint_id())
     }
 
     pub(crate) fn visitors(&self) -> usize {

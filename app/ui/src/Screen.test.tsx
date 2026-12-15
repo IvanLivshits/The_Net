@@ -52,6 +52,7 @@ const INVITE = {
   text: "tni_ahfj-hlax-aumh-a4ow",
   qr: { size: 49, path: "M4 4h7v1h-7z" },
   minutes: 10,
+  note: null,
 };
 
 function present(change: Partial<Extract<IdentityState, { state: "present" }>> = {}): IdentityState {
@@ -477,6 +478,16 @@ describe("the steps of adding a device", () => {
     expect(html).toContain(`>${TEXT.copy}</button>`);
     expect(html).toContain('viewBox="0 0 49 49"');
     expect(html).toContain(TEXT.inviteWaiting);
+    expect(html).not.toContain("invite-note");
+  });
+
+  it("show the note of the core when the invite works only on the local network", () => {
+    const note = "Your relay does not answer. Pair the device on the same local network.";
+    const html = renderToStaticMarkup(
+      <InviteStep invite={{ ...INVITE, note }} onCopy={nothing} onCancel={nothing} />,
+    );
+
+    expect(html).toContain(`<p class="step-why invite-note">${note}</p>`);
   });
 
   it("draw the code black on white in both themes, with the quiet zone inside", () => {

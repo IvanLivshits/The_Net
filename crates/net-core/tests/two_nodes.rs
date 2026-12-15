@@ -21,6 +21,7 @@ async fn node(directory: &LocalDirectory) -> Node {
         registry_dir: None,
         relays: Default::default(),
         relays_files: None,
+        places: Default::default(),
     };
     Node::bind(config).await.unwrap()
 }
@@ -78,6 +79,7 @@ async fn a_node_has_the_id_of_its_identity() {
         registry_dir: None,
         relays: Default::default(),
         relays_files: None,
+        places: Default::default(),
     })
     .await
     .unwrap();
@@ -240,6 +242,7 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
         registry_dir: None,
         relays: Default::default(),
         relays_files: None,
+        places: Default::default(),
     })
     .await
     .unwrap();
@@ -259,6 +262,7 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap();
@@ -367,6 +371,7 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap();
@@ -388,6 +393,7 @@ async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap();
@@ -498,6 +504,7 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
         registry_dir: None,
         relays: Default::default(),
         relays_files: None,
+        places: Default::default(),
     })
     .await
     .unwrap();
@@ -622,6 +629,7 @@ async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_m
         registry_dir: None,
         relays: Default::default(),
         relays_files: None,
+        places: Default::default(),
     })
     .await
     .unwrap();
@@ -643,6 +651,7 @@ async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_m
         registry_dir: None,
         relays: Default::default(),
         relays_files: None,
+        places: Default::default(),
     })
     .await
     .unwrap();
@@ -750,6 +759,7 @@ impl RootMachine {
             registry_dir: Some(self.dir.clone()),
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap()
@@ -780,6 +790,7 @@ impl RootMachine {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap()

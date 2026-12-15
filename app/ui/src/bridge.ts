@@ -51,7 +51,7 @@ export type Services = { choice: "on" | "off" | "unset"; line: string; notice: N
 
 export type Qr = { size: number; path: string };
 
-export type InviteShown = { text: string; qr: Qr; minutes: number };
+export type InviteShown = { text: string; qr: Qr; minutes: number; note: string | null };
 
 export type Told<T> = { ok: true; value: T } | { ok: false; text: string };
 

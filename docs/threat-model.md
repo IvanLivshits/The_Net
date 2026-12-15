@@ -181,7 +181,17 @@ A node on own relays ([ADR 0011](adr/0011-own-relay.md)):
 - A device of the person can give another device a list or a record only if the root key or the relay key signed it. A device of the person that is stolen cannot add a relay.
 - Anyone who can stop the traffic to the relay stops the devices from reaching each other. They cannot read or change the content. Until task 4.1.2b, a direct path between two devices behind different NATs is not guaranteed, so the relay carries their traffic.
 - A thief of a relay key who also controls an address of the record can serve as that relay until the person removes the key from the list. The thief sees what a relay sees.
-- Until part 3 of task 4.1.2a, a new device cannot reach a device on own relays to pair or to recover.
+
+An invite of a node on own relays ([ADR 0011](adr/0011-own-relay.md)):
+
+- Such an invite also holds the hash of one relay key, one address of that relay and one local address of the machine that made it. Someone who reads the invite learns these addresses. The invite stays a secret for one use and 10 minutes.
+- The new device trusts the relay by the first 16 bytes of a tagged hash of its key, for one pairing. The TLS check is the same as for a listed key: the key of the certificate must give that hash, and rustls verifies the handshake signature. To pass, an attacker must find a second key with the same 128 bits.
+- The new device sends a guest token to that relay: a tagged hash of the secret of the invite. It never sends the secret, and nobody can compute the secret from the token. The token goes inside TLS, to the pinned relay only. It appears in no log, no error and no `Debug` form.
+- Someone who read the invite can compute the token and take the place of the guest on the relay. They get no certificate: the 6 digits and the approval of the person protect it, as before.
+- A joining device that is not on the network of the root machine sends packets to the private address of the invite on its own network. The node key check makes them harmless. A host at that address is not the root machine, so it cannot finish the handshake. It learns only that a device tried to connect.
+- The local address of the invite is the private IPv4 address of the interface that holds the default route. A public address never goes into the local part.
+- The relay list and the address records that the root machine sends at the end of a pairing pass the same checks as in the sync. A root machine cannot make the new device take a list that the root key did not sign.
+- Until task 4.1.2b, no relay of The Net checks the guest token. Only the relay of the tests does.
 - The list has no time limit. A device that never gets a newer list uses its list without end.
 
 Cryptography:

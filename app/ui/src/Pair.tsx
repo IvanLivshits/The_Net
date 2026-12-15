@@ -115,6 +115,7 @@ export function InviteStep({
         <div className="invite-side">
           <p className="invite-text">{invite.text}</p>
           <p className="step-why">{inviteLimits(invite.minutes)}</p>
+          {invite.note === null ? null : <p className="step-why invite-note">{invite.note}</p>}
         </div>
       </div>
       {copied === false ? <Refused text={TEXT.notCopied} /> : null}

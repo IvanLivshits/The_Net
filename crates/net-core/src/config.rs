@@ -3,8 +3,12 @@ use std::{fmt, path::PathBuf, str::FromStr};
 use iroh::{EndpointAddr, EndpointId, RelayUrl, address_lookup::MemoryLookup};
 
 use crate::{
-    bundle::RotationBundle, device_proof::DeviceProof, error::Error, identity::Identity,
-    relay::OwnRelays, revocation::RevocationList,
+    bundle::RotationBundle,
+    device_proof::DeviceProof,
+    error::Error,
+    identity::Identity,
+    relay::{InvitePlaces, OwnRelays},
+    revocation::RevocationList,
 };
 
 /// What a node needs to start.
@@ -57,6 +61,10 @@ pub struct NodeConfig {
     /// there each newer list and record that it takes, and takes newer ones that appear
     /// there. Without them, the node keeps what it takes only in memory.
     pub relays_files: Option<(PathBuf, PathBuf)>,
+    /// Where a new device finds the nodes that invited it. A node with
+    /// [`Discovery::OwnRelays`] and no relay list reaches those nodes through the relay
+    /// and at the local address that their invites name. The default value names no place.
+    pub places: InvitePlaces,
 }
 
 /// The service that turns a node key into a way to reach that node.

@@ -10,7 +10,8 @@ use crate::{
     error::{Error, Result},
     id::NodeId,
     identity::{DeviceReset, Identity},
-    relay::{AddressRecord, OwnRelays, RelayList},
+    invite::Invite,
+    relay::{AddressRecord, InvitePlaces, OwnRelays, RelayList},
     revocation::RevocationList,
     root_store::RootStore,
     services::PublicServices,
@@ -256,6 +257,32 @@ impl Locations {
     /// services on for this device. A damaged file of the choice is an
     /// [`Error::ServicesFile`]. Another discovery stays as it is.
     pub fn node_config(&self, identity: Identity, discovery: Discovery) -> Result<NodeConfig> {
+        self.config_with(identity, discovery, InvitePlaces::default())
+    }
+
+    /// The configuration of a node that answers invites: for a new device that joins a
+    /// person, and for a new machine that recovers an identity.
+    ///
+    /// If an invite names a relay or a local address, a [`Discovery::Public`] becomes
+    /// [`Discovery::OwnRelays`]. The node then reaches the nodes of the invites through
+    /// that relay and at that address, and through nothing else. It does not read the
+    /// choice for the public services. If no invite names a place, the result is the result
+    /// of [`Locations::node_config`].
+    pub fn node_config_for_join(
+        &self,
+        identity: Identity,
+        discovery: Discovery,
+        invites: &[Invite],
+    ) -> Result<NodeConfig> {
+        self.config_with(identity, discovery, InvitePlaces::of(invites))
+    }
+
+    fn config_with(
+        &self,
+        identity: Identity,
+        discovery: Discovery,
+        places: InvitePlaces,
+    ) -> Result<NodeConfig> {
         let own = identity.id();
         let proof_file = absolute(&self.proof_file())?;
         let bundle_file = absolute(&self.bundle_file())?;
@@ -270,7 +297,9 @@ impl Locations {
             None => OwnRelays::default(),
         };
         let discovery = match discovery {
-            Discovery::Public { .. } if relays.is_usable() => Discovery::OwnRelays,
+            Discovery::Public { .. } if relays.is_usable() || !places.is_empty() => {
+                Discovery::OwnRelays
+            }
             Discovery::Public { relay } => match self.public_services()? {
                 Some(PublicServices::On) => Discovery::Public { relay },
                 Some(PublicServices::Off) | None => Discovery::Off,
@@ -297,6 +326,7 @@ impl Locations {
             registry_dir: Some(absolute(&self.root_dir)?),
             relays,
             relays_files: Some(relays_files),
+            places,
         })
     }
 

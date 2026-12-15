@@ -72,6 +72,7 @@ impl World {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap()
@@ -313,6 +314,7 @@ async fn a_node_without_a_proof_does_not_know_the_bundle_service() {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
     };
     let (dialer, listener) = (

@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
-    DeviceProof, Discovery, Error, Identity, Locations, NodeConfig, NodeId, PublicServices,
+    DeviceProof, Discovery, Error, Identity, Invite, Locations, NodeConfig, NodeId, PublicServices,
     RelayAddr, RevocationList, RootStore,
 };
 
@@ -51,6 +51,13 @@ pub fn require_services(key_file: &Path) -> Result<()> {
         Some(PublicServices::On) => Ok(()),
         Some(PublicServices::Off) | None => Err(anyhow!(REFUSAL)),
     }
+}
+
+pub fn require_reach(key_file: &Path, invites: &[Invite]) -> Result<()> {
+    if invites.iter().any(Invite::names_a_place) {
+        return Ok(());
+    }
+    require_services(key_file)
 }
 
 pub fn revoked_path(key_file: &Path) -> PathBuf {
@@ -106,6 +113,25 @@ pub fn node_config(
     };
     let mut config = locations
         .node_config(identity, Discovery::Public { relay })
+        .map_err(refuse_config)?;
+    config.port = port;
+    Ok(config)
+}
+
+pub fn join_config(
+    identity: Identity,
+    root_dir: &Path,
+    key_file: &Path,
+    relay: Option<RelayAddr>,
+    port: Option<u16>,
+    invites: &[Invite],
+) -> Result<NodeConfig> {
+    let locations = Locations {
+        key_file: key_file.to_path_buf(),
+        root_dir: root_dir.to_path_buf(),
+    };
+    let mut config = locations
+        .node_config_for_join(identity, Discovery::Public { relay }, invites)
         .map_err(refuse_config)?;
     config.port = port;
     Ok(config)
@@ -219,16 +245,17 @@ mod tests {
     };
 
     use net_core::{
-        DeviceProof, DeviceRole, Discovery, Error, Identity, PublicServices, RevocationList,
-        RotationBundle,
+        DeviceProof, DeviceRole, Discovery, Error, Identity, Invite, PublicServices,
+        RevocationList, RotationBundle,
     };
 
     use crate::services::REFUSAL;
 
     use super::{
         TEXT_LIMIT, beside, bundle_path, catch_up, choose_services, chosen_services,
-        drop_outdated_list, installed, node_config, own_copy, proof_path, read_text, refresh_own,
-        refuse_proof, require_services, revoked_path, seed_bundle, seed_list,
+        drop_outdated_list, installed, join_config, node_config, own_copy, proof_path, read_text,
+        refresh_own, refuse_proof, require_reach, require_services, revoked_path, seed_bundle,
+        seed_list,
     };
     use crate::{
         output::{THIS_DEVICE_IS_REVOKED, list_without_proof},
@@ -584,6 +611,59 @@ mod tests {
             REFUSAL
         );
         assert!(matches!(discovery_at(&dir).unwrap(), Discovery::Off));
+    }
+
+    const PLAIN: &str = "tni_ahfj-hlax-aumh-a4ow-pob4-p7yo-72aq-r2hm-iuyf-oxlx-e2dz-gm63-3k7h-yaab-aibq-ibig-a4ea-scql-bqgq-4dyq-cf7a-tr4y";
+    const WITH_RELAY: &str = "tni_alfj-hlax-aumh-a4ow-pob4-p7yo-72aq-r2hm-iuyf-oxlx-e2dz-gm63-3k7h-yaab-aibq-ibig-a4ea-scql-bqgq-4dyq-cecz-3ygo-swjb-ec2g-oteo-h7sf-bfzs-nsya-oedq-do6a-vaaq-libi-ptia-2ha";
+    const LOCAL_ONLY: &str = "tni_alfj-hlax-aumh-a4ow-pob4-p7yo-72aq-r2hm-iuyf-oxlx-e2dz-gm63-3k7h-yaab-aibq-ibig-a4ea-scql-bqgq-4dyq-cecm-bkab-awqc-rzxe-itla";
+
+    #[test]
+    fn an_invite_that_names_a_place_needs_no_public_service() {
+        let dir = TempDir::new("services-invite");
+        let key_file = dir.file("node.key");
+        let invite = |text: &str| Invite::parse(text).unwrap();
+        let config = |invites: &[Invite]| {
+            join_config(
+                Identity::load_or_create(&key_file).unwrap(),
+                &dir.file("root"),
+                &key_file,
+                None,
+                Some(4433),
+                invites,
+            )
+            .unwrap()
+        };
+
+        assert_eq!(
+            require_reach(&key_file, &[invite(PLAIN)])
+                .unwrap_err()
+                .to_string(),
+            REFUSAL
+        );
+        assert_eq!(
+            require_reach(&key_file, &[]).unwrap_err().to_string(),
+            REFUSAL
+        );
+        assert!(matches!(config(&[invite(PLAIN)]).discovery, Discovery::Off));
+        for text in [WITH_RELAY, LOCAL_ONLY] {
+            assert!(require_reach(&key_file, &[invite(PLAIN), invite(text)]).is_ok());
+            let config = config(&[invite(text)]);
+            assert!(matches!(config.discovery, Discovery::OwnRelays));
+            assert!(!config.places.is_empty());
+            assert_eq!(config.port, Some(4433));
+        }
+        assert!(invite(LOCAL_ONLY).is_local_only() && !invite(WITH_RELAY).is_local_only());
+
+        choose_services(&key_file, PublicServices::On).unwrap();
+        assert!(require_reach(&key_file, &[invite(PLAIN)]).is_ok());
+        assert!(matches!(
+            config(&[invite(PLAIN)]).discovery,
+            Discovery::Public { .. }
+        ));
+        assert!(matches!(
+            config(&[invite(WITH_RELAY)]).discovery,
+            Discovery::OwnRelays
+        ));
     }
 
     #[test]

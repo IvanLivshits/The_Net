@@ -13,7 +13,8 @@ use rustls::{
 };
 
 use super::{
-    NOT_ED25519, NOT_LISTED, OTHER_SCHEME, Pinned, TLS_1_2, Trusted, answers, client, handshake,
+    NOT_ED25519, NOT_LISTED, OTHER_SCHEME, Pinned, TLS_1_2, Trusted, answers, answers_to, client,
+    handshake,
 };
 use crate::relay::testing::{
     ed25519_cert, ed25519_key, provider, relay_key, relay_tls, self_signed, server_config,
@@ -123,7 +124,7 @@ fn a_relay_that_holds_its_key_answers_and_any_other_key_is_refused() {
 
     let listed = Arc::new(RwLock::new(vec![relay_key(8), relay_key(7)]));
     let of_the_list = |listed: &Arc<RwLock<Vec<_>>>| {
-        let verifier = Pinned::new(Trusted::Listed(listed.clone()), provider());
+        let verifier = Pinned::new(Trusted::Listed(listed.clone(), Arc::from([])), provider());
         handshake(address, client(verifier).unwrap(), LIMIT)
     };
     of_the_list(&listed).unwrap();
@@ -142,6 +143,43 @@ fn a_server_with_the_certificate_of_a_relay_and_without_its_key_is_refused() {
     assert!(refused.contains("BadSignature"), "{refused}");
     let refused = reason(handshake(address, loose(7), LIMIT));
     assert!(refused.contains("BadSignature"), "{refused}");
+}
+
+#[test]
+fn a_relay_known_by_the_hash_of_its_key_answers_only_with_that_key_and_its_signature() {
+    use crate::invite::pin_of;
+
+    let by_pin = |seed: u8| Pinned::new(Trusted::Pinned(pin_of(&relay_key(seed))), provider());
+    let address = serve(relay_tls(7));
+
+    handshake(address, client(by_pin(7)).unwrap(), LIMIT).unwrap();
+    assert!(answers_to(
+        address,
+        Trusted::Pinned(pin_of(&relay_key(7))),
+        LIMIT
+    ));
+    assert!(!answers_to(
+        address,
+        Trusted::Pinned(pin_of(&relay_key(8))),
+        LIMIT
+    ));
+    let refused = reason(handshake(address, client(by_pin(8)).unwrap(), LIMIT));
+    assert!(refused.contains(NOT_LISTED), "{refused}");
+    assert_ne!(pin_of(&relay_key(7)), pin_of(&relay_key(8)));
+    assert_ne!(pin_of(&relay_key(7))[..], relay_key(7).as_bytes()[..16]);
+
+    let stolen = serve(server_config(ed25519_cert(7), ed25519_key(8), &[&TLS13]));
+    let refused = reason(handshake(stolen, client(by_pin(7)).unwrap(), LIMIT));
+    assert!(refused.contains("BadSignature"), "{refused}");
+
+    let none = Arc::new(RwLock::new(Vec::new()));
+    let pins: Arc<[_]> = Arc::from([pin_of(&relay_key(7))]);
+    let guest =
+        |pins: &Arc<[_]>| Pinned::new(Trusted::Listed(none.clone(), pins.clone()), provider());
+    handshake(address, client(guest(&pins)).unwrap(), LIMIT).unwrap();
+    let other: Arc<[_]> = Arc::from([pin_of(&relay_key(8))]);
+    let refused = reason(handshake(address, client(guest(&other)).unwrap(), LIMIT));
+    assert!(refused.contains(NOT_LISTED), "{refused}");
 }
 
 #[test]
