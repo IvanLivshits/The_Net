@@ -7,7 +7,7 @@ Today a person adds a device in four steps: read the key of the device, issue a 
 ## Decision
 
 - The machine that holds the root keys runs `net pair invite` and shows an invite. The new device runs `net pair join <invite>` and dials that machine. The root keys never leave their machine.
-- An invite holds a version (`0x01`), the `NodeId` of the root machine (32 bytes), a random secret for one use (18 bytes, 144 bits) and a checksum (4 bytes). That is 55 bytes. It holds no end date and no role.
+- An invite holds a version (`0x01`), the `NodeId` of the root machine (32 bytes), a random secret for one use (18 bytes, 144 bits) and a checksum (4 bytes). That is 55 bytes. It holds no end date and no role. A node on own relays gives an invite of version 2 (`0x02`), which also says where the new device finds the machine: [ADR 0011](0011-own-relay.md), point 3, has the layout.
 - The text form is `tni_` followed by 88 characters of lowercase base32 without padding, in groups of 4 with `-` between them: 113 characters. A parser ignores case, `-` and ASCII white space. The checksum is the first 4 bytes of `hash("thenet/invite/v1", bytes before the checksum)`, so a mistyped character is caught.
 - The root machine keeps the secret in memory only. It forgets the secret after one use or after 10 minutes on its own clock. The clock of the new device does not matter.
 - A pairing connection uses its own ALPN, `thenet/pair/0`, and carries only this exchange. The TLS key of the dialer is the `NodeId` that gets the certificate.

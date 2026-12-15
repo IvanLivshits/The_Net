@@ -1,5 +1,6 @@
 use std::{
     fmt,
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -30,6 +31,7 @@ use crate::{
     person::PersonId,
     ping::PEER_TIMEOUT,
     relay::net::Relays,
+    sync::relays,
 };
 
 pub(crate) const ALPN: &[u8] = b"thenet/pair/0";
@@ -42,11 +44,12 @@ const REFUSED: u8 = 0x03;
 const RECOVER: u8 = 0x04;
 const KIT: u8 = 0x05;
 const STORED: u8 = 0x06;
+const RELAYS: u8 = 0x07;
 const PROOF_LENGTH: usize = 32;
 const MAX_NAME: usize = 64;
 const MAX_REQUEST: usize = 2 + PROOF_LENGTH + 1 + MAX_NAME;
 const MAX_DEVICE_PROOF: usize = crate::device_proof::MAX_BYTES;
-const MAX_REPLY: usize = 2 + 2 * (4 + MAX_DEVICE_PROOF);
+const MAX_REPLY: usize = 2 + 2 * (4 + MAX_DEVICE_PROOF) + 2 + relays::LIMIT;
 const MAX_KIT_REPLY: usize = 2 + crate::recover::MAX_KIT;
 const CODE_MODULUS: u64 = 1_000_000;
 
@@ -318,6 +321,7 @@ type Asked<T> = mpsc::Receiver<std::result::Result<T, PairFailure>>;
 
 struct Hosted {
     id: u64,
+    places: bool,
     secret: Zeroizing<[u8; SECRET_LENGTH]>,
     task: Task,
     expires: Instant,
@@ -360,6 +364,7 @@ struct Slot {
 
 pub(crate) struct Pairing {
     endpoint: Endpoint,
+    relays: Arc<Relays>,
     slot: Mutex<Slot>,
 }
 
@@ -370,9 +375,10 @@ impl fmt::Debug for Pairing {
 }
 
 impl Pairing {
-    pub(crate) fn new(endpoint: Endpoint) -> Self {
+    pub(crate) fn new(endpoint: Endpoint, relays: Arc<Relays>) -> Self {
         Self {
             endpoint,
+            relays,
             slot: Mutex::new(Slot::default()),
         }
     }
@@ -417,8 +423,25 @@ impl Pairing {
         })
     }
 
+    fn invite(&self) -> Result<Invite> {
+        let mut invite = Invite::generate(NodeId::new(self.endpoint.id()))?;
+        if !self.relays.own_mode() {
+            return Ok(invite);
+        }
+        if let Some((relay, address)) = self.relays.first_online() {
+            invite = invite.with_relay(&relay, address);
+        }
+        if let Some(local) = local_part(routed(), &self.endpoint.bound_sockets()) {
+            invite = invite.with_local(local);
+        }
+        match invite.names_a_place() {
+            true => Ok(invite),
+            false => Err(Error::OwnRelayUnreachable),
+        }
+    }
+
     fn hold(self: &Arc<Self>, lifetime: Duration, task: Task) -> Result<Held> {
-        let invite = Invite::generate(NodeId::new(self.endpoint.id()))?;
+        let invite = self.invite()?;
         let expires = Instant::now() + lifetime;
 
         let id = {
@@ -430,6 +453,7 @@ impl Pairing {
             slot.hosted = Some(Hosted {
                 id: slot.last_id,
                 secret: Zeroizing::new(*invite.secret()),
+                places: invite.names_a_place(),
                 task,
                 expires,
             });
@@ -647,7 +671,11 @@ struct Request {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Reply {
-    Issued { root: Vec<u8>, new: Vec<u8> },
+    Issued {
+        root: Vec<u8>,
+        new: Vec<u8>,
+        relays: Option<Vec<u8>>,
+    },
     Kit(Vec<u8>),
     Refused(u8),
 }
@@ -677,6 +705,7 @@ fn encode_recover(proof: &[u8; PROOF_LENGTH]) -> Vec<u8> {
 
 struct Issued {
     name: DeviceName,
+    relays: Option<Vec<u8>>,
     root: Vec<u8>,
     proof: DeviceProof,
     record: Arc<Record>,
@@ -712,12 +741,16 @@ fn encode_reply(reply: &Reply) -> Vec<u8> {
     match reply {
         Reply::Refused(code) => vec![VERSION, REFUSED, *code],
         Reply::Kit(kit) => [&[VERSION, KIT][..], kit].concat(),
-        Reply::Issued { root, new } => {
+        Reply::Issued { root, new, relays } => {
             let mut bytes = Vec::with_capacity(2 + 8 + root.len() + new.len());
             bytes.extend_from_slice(&[VERSION, ISSUED]);
             for proof in [root, new] {
                 bytes.extend_from_slice(&(proof.len() as u32).to_be_bytes());
                 bytes.extend_from_slice(proof);
+            }
+            if let Some(relays) = relays {
+                bytes.extend_from_slice(&[VERSION, RELAYS]);
+                bytes.extend_from_slice(relays);
             }
             bytes
         }
@@ -731,9 +764,17 @@ fn parse_reply(bytes: &[u8]) -> Option<Reply> {
         [VERSION, ISSUED, rest @ ..] => {
             let (root, rest) = field(rest)?;
             let (new, rest) = field(rest)?;
-            rest.is_empty().then(|| Reply::Issued {
+            let relays = match rest {
+                [] => None,
+                [VERSION, RELAYS, relays @ ..] if relays.len() <= relays::LIMIT => {
+                    Some(relays.to_vec())
+                }
+                _ => return None,
+            };
+            Some(Reply::Issued {
                 root: root.to_vec(),
                 new: new.to_vec(),
+                relays,
             })
         }
         _ => None,
@@ -789,6 +830,7 @@ async fn exchange(
             let reply = Reply::Issued {
                 root: issued.root,
                 new: issued.proof.to_canonical_bytes(),
+                relays: issued.relays,
             };
             (reply, Ok(Some((issued.name, issued.proof, issued.record))))
         }
@@ -846,6 +888,7 @@ async fn decide(
     }
     let own = NodeId::new(pairing.endpoint.id());
     let (secret, expires) = (hosted.secret, hosted.expires);
+    let places = hosted.places;
     let (role, shown) = match &wanted {
         Wanted::Pair(request) => (Role::Device, request.proof),
         Wanted::Recover(proof) => (Role::Recoverer, *proof),
@@ -856,9 +899,12 @@ async fn decide(
     }
     match (wanted, hosted.task) {
         (Wanted::Pair(request), Task::Pair(task)) => {
-            admitted(peer, own, request, &secret, expires, task, events)
-                .await
-                .map(|issued| Given::Issued(Box::new(issued)))
+            let mut issued = admitted(peer, own, request, &secret, expires, task, events).await?;
+            if places {
+                let known = pairing.relays.known();
+                issued.relays = Some(relays::encode(known.list(), known.records()));
+            }
+            Ok(Given::Issued(Box::new(issued)))
         }
         (Wanted::Recover(_), Task::Recover(task)) => helped(peer, own, &secret, expires, task)
             .await
@@ -941,6 +987,28 @@ async fn admitted(
         .unwrap_or(Err(NOT_ISSUED))
 }
 
+const OUTSIDE: (Ipv4Addr, u16) = (Ipv4Addr::new(192, 0, 2, 1), 9);
+
+pub(crate) fn routed() -> Option<IpAddr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(OUTSIDE).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
+pub(crate) fn local_part(routed: Option<IpAddr>, bound: &[SocketAddr]) -> Option<SocketAddrV4> {
+    let IpAddr::V4(ip) = routed? else {
+        return None;
+    };
+    if !ip.is_private() {
+        return None;
+    }
+    let port = bound.iter().find_map(|socket| match socket {
+        SocketAddr::V4(socket) if socket.port() != 0 => Some(socket.port()),
+        _ => None,
+    })?;
+    Some(SocketAddrV4::new(ip, port))
+}
+
 fn not_admitted(admitted: Result<()>) -> Option<u8> {
     match admitted {
         Ok(()) => None,
@@ -962,6 +1030,7 @@ fn issue(hosted: PairTask, peer: NodeId, name: DeviceName) -> std::result::Resul
     }
     Ok(Issued {
         name,
+        relays: None,
         root: hosted.own,
         proof,
         record: hosted.record,
@@ -970,7 +1039,7 @@ fn issue(hosted: PairTask, peer: NodeId, name: DeviceName) -> std::result::Resul
 
 pub(crate) async fn join(
     endpoint: &Endpoint,
-    relays: &Relays,
+    relays: &Arc<Relays>,
     invite: &Invite,
     name: DeviceName,
     file: Option<PathBuf>,
@@ -980,7 +1049,7 @@ pub(crate) async fn join(
     let root = invite.root();
     let conn = connect(endpoint, relays, root).await?;
 
-    let outcome = ask(&conn, invite, own, root, name, file, on_code).await;
+    let outcome = ask(&conn, relays, invite, own, root, name, file, on_code).await;
     conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
     outcome
 }
@@ -1057,8 +1126,10 @@ fn no_protocol(error: &ConnectError) -> bool {
     ConnectionFailure::of(source) == ConnectionFailure::NoProtocol
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ask(
     conn: &Connection,
+    relays: &Arc<Relays>,
     invite: &Invite,
     own: NodeId,
     root: NodeId,
@@ -1072,11 +1143,19 @@ async fn ask(
     match answered(conn, &request, MAX_REPLY, || on_code(code)).await? {
         Reply::Refused(code) => Err(Error::PairRefused(refusal(code))),
         Reply::Kit(_) => Err(Error::PairFailed(PairFailure::BadAnswer)),
-        Reply::Issued { root: shown, new } => {
+        Reply::Issued {
+            root: shown,
+            new,
+            relays: given,
+        } => {
+            let relays = relays.clone();
             let stored = tokio::task::spawn_blocking(move || {
                 let proof = accept(&shown, &new, own, root).map_err(Error::PairFailed)?;
                 if let Some(path) = file {
                     proof.install(&path, &own)?;
+                }
+                if let Some((list, records)) = given.and_then(|given| relays::decode(&given).ok()) {
+                    relays.take(list, records, proof.log());
                 }
                 Ok(proof)
             })
@@ -1230,6 +1309,7 @@ mod tests {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap()
@@ -1532,10 +1612,12 @@ mod tests {
         let issued = Reply::Issued {
             root: vec![1, 2, 3],
             new: vec![4, 5],
+            relays: None,
         };
         let largest = Reply::Issued {
             root: vec![9; MAX_DEVICE_PROOF],
             new: Vec::new(),
+            relays: None,
         };
 
         assert_eq!(
@@ -1545,9 +1627,41 @@ mod tests {
         assert_eq!(encode_reply(&Reply::Refused(3)), [0x01, 0x03, 3]);
         assert_eq!(encode_reply(&Reply::Kit(vec![8, 9])), [0x01, 0x05, 8, 9]);
         let kit = Reply::Kit(vec![7; 40]);
-        for reply in [issued, largest, kit, Reply::Refused(0), Reply::Refused(255)] {
+        let with_relays = Reply::Issued {
+            root: vec![1],
+            new: vec![2],
+            relays: Some(vec![0, 0, 0]),
+        };
+        assert_eq!(
+            encode_reply(&with_relays),
+            [
+                0x01, 0x02, 0, 0, 0, 1, 1, 0, 0, 0, 1, 2, 0x01, 0x07, 0, 0, 0
+            ]
+        );
+        let fullest = Reply::Issued {
+            root: vec![9; MAX_DEVICE_PROOF],
+            new: vec![9; MAX_DEVICE_PROOF],
+            relays: Some(vec![5; super::relays::LIMIT]),
+        };
+        assert_eq!(encode_reply(&fullest).len(), MAX_REPLY);
+        for reply in [
+            issued,
+            largest,
+            kit,
+            with_relays,
+            fullest,
+            Reply::Refused(0),
+            Reply::Refused(255),
+        ] {
             assert_eq!(parse_reply(&encode_reply(&reply)), Some(reply));
         }
+
+        let too_many = [0x01, 0x02, 0, 0, 0, 1, 1, 0, 0, 0, 1, 2, 0x01, 0x07];
+        let too_many = [&too_many[..], &vec![5; super::relays::LIMIT + 1]].concat();
+        assert_eq!(parse_reply(&too_many), None);
+        let other_message = [0x01, 0x02, 0, 0, 0, 1, 1, 0, 0, 0, 1, 2, 0x01, 0x08, 0];
+        assert_eq!(parse_reply(&other_message), None);
+        assert_eq!([super::STORED, super::RELAYS], [0x06, 0x07]);
     }
 
     #[test]
@@ -1757,6 +1871,7 @@ mod tests {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap()
@@ -1834,7 +1949,10 @@ mod tests {
         let approving = async { hosting.request().await.unwrap().approve(name("tablet")) };
         let (reply, ()) = tokio::join!(leaving, approving);
 
-        assert!(matches!(parse_reply(&reply), Some(Reply::Issued { .. })));
+        assert!(matches!(
+            parse_reply(&reply),
+            Some(Reply::Issued { relays: None, .. })
+        ));
         assert_eq!(
             pair_events(&mut events, 2).await[1],
             NetEvent::PairFailed {
@@ -1907,7 +2025,11 @@ mod tests {
     #[test]
     fn the_messages_have_fixed_limits() {
         assert_eq!(super::MAX_REQUEST, 99);
-        assert_eq!(super::MAX_REPLY, 2 + 4 + 128 * 1024 + 4 + 128 * 1024);
+        assert_eq!(super::relays::LIMIT, 9963);
+        assert_eq!(
+            super::MAX_REPLY,
+            2 + 4 + 128 * 1024 + 4 + 128 * 1024 + 2 + 9963
+        );
     }
 
     #[tokio::test]
@@ -2570,6 +2692,7 @@ mod tests {
         encode_reply(&Reply::Issued {
             root: root.to_canonical_bytes(),
             new: new.to_canonical_bytes(),
+            relays: None,
         })
     }
 
@@ -2605,6 +2728,7 @@ mod tests {
             encode_reply(&Reply::Issued {
                 root: vec![1, 2, 3],
                 new: vec![4, 5, 6],
+                relays: None,
             })
         });
 

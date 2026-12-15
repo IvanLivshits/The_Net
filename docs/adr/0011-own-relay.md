@@ -106,8 +106,31 @@ Task 4.1.2a, part 2, made the node that runs on own relays.
 - A running node also reads its two files every 2 seconds, so `net relay import` reaches a node that runs. The node reads the files before it stores, so it never writes over a newer list of the files.
 - A list that leaves a relay out, on a running node: the node drops the record of the key and removes the URL from the relay map. It closes the connections through that relay, and the TLS check stops the trust in that key. A test does this on two devices.
 - The recovery kit carries the relay list and the address records of the helper as one more part, in the layout of the sync. The new machine checks them with the key log of the helper. A part that does not verify makes the whole kit invalid. `RecoveryPlan::address_records` gives the newest record of each relay, and `Locations::keep_records` stores them next to the node key after the recovery. The kit of this version does not open with a helper of an older version, and the reverse.
-- Changed from the plan: the pairing message with the relay list (`0x07`) moves to part 3, together with version 2 of the invite. Until part 3, a new device gets the list by `net relay import` or by the sync from a device that it already reaches.
-- Not done in part 2: a machine with no relay list cannot reach a device that runs on own relays. So `net pair join` and `net root recover` on a new machine reach a host on own relays only after part 3 gives the invite its relay address.
+- Changed from the plan: the pairing message with the relay list (`0x07`) moved to part 3, together with version 2 of the invite.
+
+Task 4.1.2a, part 3, made version 2 of the invite and the join side. With it, task 4.1.2a is done.
+
+- The layout of version 2: the version `0x02`, the `NodeId` (32 bytes), the secret (18 bytes), one byte of parts, the parts, and the checksum (4 bytes). The byte of parts has three bits: `0x01` a relay on IPv4, `0x02` a relay on IPv6, `0x04` a local address. A relay part is the hash of the relay key (16 bytes), the IP address and the port (2 bytes, big-endian). A local part is an IPv4 address and a port.
+- Changed from the plan of point 10: the byte of parts is new. Without it an invite cannot say "local address only" or "relay and no local address", and the first of the two is what a root machine gives when its relay is down. Also, an IPv4 address with a port is 6 bytes and not 7. Point 10 has the real sizes.
+- A parser refuses a byte of parts that is zero, that has both relay bits or an unknown bit, a port 0, and bytes after the last part. Each changed character is a checksum error, as in version 1.
+- The hash of the relay key is the first 16 bytes of `hash("thenet/relay-pin/v1", relay key)`.
+- A node gives an invite of version 2 only when it runs on own relays. The relay part names the relay that the node is connected to at that moment, with the address that the node itself uses. `node.own_relay_ready()` waits for the first look at the relays, so an invite that a command makes right after the start names the relay.
+- The local part is the address of the interface that holds the default route. The node finds it with no packet: it binds a UDP socket, connects it to `192.0.2.1:9` and reads the local address of the socket. A UDP connect only picks a route. The node skips the local part when that address is not a private IPv4 address (10/8, 172.16/12, 192.168/16), so an address of a VPN with public numbers, a loopback address and a link-local address never go into an invite. The port is the port of the IPv4 socket of the node. This way has no list of interfaces, so the first address of a Docker bridge cannot win by its place in a list.
+- A node on own relays whose relay does not answer gives an invite with the local part only. `Invite::is_local_only` tells it, and `Invite::LOCAL_ONLY` is the sentence of point 10. With no relay and no private address, `host_invite` and `host_recovery` return `Error::OwnRelayUnreachable`.
+- A node on the public relays gives version 1, as before. A device with an older version of The Net does not read version 2.
+- The new device builds its node with `Locations::node_config_for_join`. If an invite names a place, the node runs on own relays as a guest, also when the choice for the public services is on. It holds the places in `NodeConfig::places`. It trusts the relay by the hash of the invite, with the same TLS check: the key of the certificate must give that hash, and rustls verifies the handshake signature. It sends the guest token of point 10 to that relay and to no other.
+- The new device dials the node key of the invite with the relay URL and the local address in one address. With a local address it waits at most 3 seconds for the relay, and then it dials with what it has. Without one it waits 15 seconds, as each node on own relays.
+- Pairing message `0x07`: when the invite was of version 2, the answer with the two proofs continues with the version `0x01`, the type `0x07`, and the relay list and the address records in the layout of the sync, at most 9963 bytes. The new device stores its proof, then the list and the records, and only then sends `STORED`. So the next start of the device is a start on own relays. A list or a record that fails its check is skipped, as in the sync, and the pairing still ends well. With an invite of version 1 the exchange does not change.
+- `net root recover` on a new machine reaches a helper by the same means. `net device help-recover` on a device on own relays prints an invite of version 2, by the same rules. The new machine builds one node from all the invites that it got, and it asks each helper through the place of its invite. The kit already carries the list and the records (part 2), so the recovery needs no message `0x07`. A node sends one token to one relay. When two invites name the same relay, the node sends the token of the first one, and the relay of 4.1.2b must keep that guest for the time of both.
+- The guest token is in no `Debug` form, no error and no event. The relay of the tests admits an unknown key only with the token of the invite, and it refuses a second key with the same token.
+- Tested with a relay on localhost: a join through the relay with a node that has no IP transport, a join over the local address with the relay down, a join with an invite that has only a local address, a relay with another key at the address of the invite, a guest without the right token, a recovery with two helpers on one relay.
+- Not tested, because it needs real machines: a dial over the local address between two machines, the choice of the default route on a machine with several networks, and a scan of the larger QR code with a camera.
+
+What task 4.1.2b must still open:
+
+- The UDP port of the relay and QUIC address discovery. Until then two devices behind different NATs can stay on the relay path.
+- The port mapping for the relay machine.
+- The relay side of the guest token. The relay takes the token and the end time of an invite from the root machine. It admits one unknown key for each token. It cuts that key off when the invite ends, unless the registry holds the key by then. When the relay is not on the root machine, the token goes there over a connection of The Net. Until 4.1.2b only the relay of the tests admits a guest.
 
 ### 4. Reachability
 
@@ -203,18 +226,22 @@ What the invite carries:
 - Today an invite is 55 bytes: a version, the `NodeId` of the root machine, a secret and a checksum ([ADR 0005](0005-pairing.md)). The text has 113 characters. The QR code holds 92 bytes and is version 6 at level M, 41 modules on each side.
 - Version 2 of the invite adds three things:
   - The hash of the relay key, 16 bytes. The new device pins the relay with it, by the same TLS check as each other device. The full relay list comes after the pairing.
-  - One address of the relay: 7 bytes for IPv4 and a port, 19 bytes for IPv6 and a port. A relay with a domain name puts the address that the name gives at that moment.
-  - One local address of the root machine, 7 bytes. The last part of this point uses it.
+  - One address of the relay: 6 bytes for IPv4 and a port, 18 bytes for IPv6 and a port. A relay with a domain name puts the address that the name gives at that moment.
+  - One local address of the root machine, 6 bytes. The last part of this point uses it.
+  - One byte that says which of these parts the invite holds. Task 4.1.2a added it.
 - An invite holds at most one relay address and one local address.
 - The sizes:
 
 | Invite | Bytes | Text | In the QR code | QR code at level M |
 | --- | --- | --- | --- | --- |
 | Today | 55 | 113 characters | 92 bytes | version 6, 41 modules |
-| Relay on IPv4, local address | 85 | 173 characters | 140 bytes | version 8, 49 modules |
-| Relay on IPv6, local address | 97 | 198 characters | 160 bytes | version 9, 53 modules |
+| Local address only | 62 | 128 characters | 104 bytes | version 6, 41 modules |
+| Relay on IPv4 | 78 | 160 characters | 129 bytes | version 8, 49 modules |
+| Relay on IPv4, local address | 84 | 172 characters | 139 bytes | version 8, 49 modules |
+| Relay on IPv6 | 90 | 183 characters | 148 bytes | version 8, 49 modules |
+| Relay on IPv6, local address | 96 | 196 characters | 158 bytes | version 9, 53 modules |
 
-- Version 8 holds 152 bytes and version 9 holds 180. The code grows from 41 to 49 or 53 modules on each side. A phone still reads it from a screen. A person who types the invite types 60 or 85 more characters. Not checked: these versions with the `qrcode` crate, and a scan from a terminal. The task that changes the invite tests both.
+- Version 6 holds 106 bytes, version 8 holds 152 and version 9 holds 180. The code grows from 41 to 49 or 53 modules on each side. A person who types the invite types 59 or 83 more characters. Task 4.1.2a checked both sizes: the `qrcode` crate makes them, and the `rqrr` crate reads the drawing of the app back to the same invite. The drawing of the terminal is 57 or 61 columns wide. Not checked: a scan with a camera.
 - An invite without a relay stays version 1.
 
 How the relay admits the new device:
@@ -238,9 +265,10 @@ Pairing on the same local network without the relay:
 - The local address of the root machine in the invite makes this possible without mDNS. The new device dials the `NodeId` at that address. The key in the invite still proves the root machine, so a wrong address only fails.
 - The new device tries the local address and the relay at the same time. iroh does this for an address with several parts.
 - This does not break the rule of key-only addressing: no person types or sees an address. The core writes it into the invite and reads it there.
-- Not checked: a dial with a local address and no relay between two machines.
+- Checked in a test on one machine, over the loopback address, with the relay down. Not checked: the same between two machines.
+- A new device that is not on the network of the root machine sends its packets to that private address on its own network. The host there is not the root machine, so the check of the node key fails and the dial ends.
 
-The work goes to two tasks. Task 4.1.2a gets version 2 of the invite, the local address and the join side. Task 4.1.2b gets the token on the relay and the message from the root machine.
+The work goes to two tasks. Task 4.1.2a made version 2 of the invite, the local address and the join side. Task 4.1.2b gets the token on the relay and the message from the root machine.
 
 ### 11. The tasks
 
@@ -251,8 +279,8 @@ The task list is not in the repository, so this is a proposal.
 | 4.1.1 | This ADR and the spike | done |
 | 4.1.2a, part 1 | The relay key, the relay list, the address record, their files, the signing in the root store, a rotation and a recovery that sign the list again, `net relay import` | done |
 | 4.1.2a, part 2 | The sync of the list and the records, a node that runs on own relays with no lookup, the pinned TLS check, the probe of the addresses, the hook, the kit of a recovery with the list and the records | done |
-| 4.1.2a, part 3 | Version 2 of the invite, and the join through the relay or over the local address | medium |
-| 4.1.2b | The relay in `net-core` behind a feature, the access check, the token of an invite, the port mapping, the status texts, the command of `net` and the button of the app | large |
+| 4.1.2a, part 3 | Version 2 of the invite, the join and the recovery through the relay or over the local address, the guest token on the side of the device, the pairing message with the relay list | done |
+| 4.1.2b | The relay in `net-core` behind a feature, the access check, the relay side of the guest token, the UDP port with QUIC address discovery, the port mapping, the status texts, the command of `net` and the button of the app | large |
 | 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | done |
 | 4.1.3b | The order "own first", and the delivery of an address record through a public relay | medium |
 

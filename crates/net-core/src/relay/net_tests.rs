@@ -24,32 +24,32 @@ use crate::{
     sync::relays::encode,
 };
 
-const TIME: u64 = 1_770_000_000;
-const LIMIT: Duration = Duration::from_secs(20);
+pub(super) const TIME: u64 = 1_770_000_000;
+pub(super) const LIMIT: Duration = Duration::from_secs(20);
 
-fn pass() -> Passphrase {
+pub(super) fn pass() -> Passphrase {
     Passphrase::new("correct horse battery".to_string())
 }
 
-struct World {
-    dir: TempDir,
-    store: RootStore,
+pub(super) struct World {
+    pub(super) dir: TempDir,
+    pub(super) store: RootStore,
 }
 
-struct Device {
-    key_file: PathBuf,
-    proof: DeviceProof,
+pub(super) struct Device {
+    pub(super) key_file: PathBuf,
+    pub(super) proof: DeviceProof,
 }
 
 impl World {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let dir = TempDir::new(name);
         let store = RootStore::cheap(&dir.file("root"));
         store.init(&pass()).unwrap();
         Self { dir, store }
     }
 
-    fn device(&self, name: &str) -> Device {
+    pub(super) fn device(&self, name: &str) -> Device {
         let key_file = self.dir.file(&format!("{name}.key"));
         let node = Identity::load_or_create(&key_file).unwrap().id();
         let proof = self
@@ -65,12 +65,12 @@ impl World {
         Device { key_file, proof }
     }
 
-    fn list(&self, seeds: &[u8]) -> RelayList {
+    pub(super) fn list(&self, seeds: &[u8]) -> RelayList {
         let keys: Vec<_> = seeds.iter().map(|seed| relay_key(*seed)).collect();
         self.store.set_relays(&keys, Some(&pass())).unwrap()
     }
 
-    fn known(&self, list: &RelayList, records: &[AddressRecord]) -> OwnRelays {
+    pub(super) fn known(&self, list: &RelayList, records: &[AddressRecord]) -> OwnRelays {
         let mut known = OwnRelays::default();
         known
             .take_list(list.clone(), &self.store.key_log().unwrap())
@@ -81,7 +81,7 @@ impl World {
         known
     }
 
-    fn files(&self, name: &str) -> (PathBuf, PathBuf) {
+    pub(super) fn files(&self, name: &str) -> (PathBuf, PathBuf) {
         (
             self.dir.file(&format!("{name}.relays")),
             self.dir.file(&format!("{name}.addresses")),
@@ -90,7 +90,7 @@ impl World {
 }
 
 impl Device {
-    fn config(&self, discovery: Discovery, relays: OwnRelays) -> NodeConfig {
+    pub(super) fn config(&self, discovery: Discovery, relays: OwnRelays) -> NodeConfig {
         NodeConfig {
             identity: Identity::load_or_create(&self.key_file).unwrap(),
             discovery,
@@ -106,24 +106,25 @@ impl Device {
             registry_dir: None,
             relays,
             relays_files: None,
+            places: Default::default(),
         }
     }
 
-    async fn relay_only(&self, relays: OwnRelays) -> Node {
+    pub(super) async fn relay_only(&self, relays: OwnRelays) -> Node {
         let adjust = Box::new(|builder: iroh::endpoint::Builder| builder.clear_ip_transports());
         Node::bind_adjusted(self.config(Discovery::OwnRelays, relays), adjust)
             .await
             .unwrap()
     }
 
-    async fn on_own_relays(&self, relays: OwnRelays) -> Node {
+    pub(super) async fn on_own_relays(&self, relays: OwnRelays) -> Node {
         Node::bind(self.config(Discovery::OwnRelays, relays))
             .await
             .unwrap()
     }
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let waiting = async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -134,14 +135,14 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-async fn online(node: &Node) {
+pub(super) async fn online(node: &Node) {
     until("the node is online through its relay", || {
         node.own_relay_state() == Some(OwnRelayState::Online)
     })
     .await;
 }
 
-async fn event(events: &mut Events, wanted: impl Fn(&NetEvent) -> bool) -> NetEvent {
+pub(super) async fn event(events: &mut Events, wanted: impl Fn(&NetEvent) -> bool) -> NetEvent {
     let waiting = async {
         loop {
             let event = events.next().await.unwrap();
@@ -155,7 +156,7 @@ async fn event(events: &mut Events, wanted: impl Fn(&NetEvent) -> bool) -> NetEv
         .expect("the event did not come in time")
 }
 
-fn dead_address() -> SocketAddr {
+pub(super) fn dead_address() -> SocketAddr {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap()
 }

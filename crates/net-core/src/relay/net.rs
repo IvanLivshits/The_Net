@@ -1,5 +1,6 @@
 use std::{
-    net::SocketAddr,
+    fmt,
+    net::{SocketAddr, SocketAddrV4},
     path::PathBuf,
     sync::{Arc, Mutex, RwLock},
     time::Duration,
@@ -14,14 +15,19 @@ use tokio::{
     sync::{Notify, broadcast, watch},
     task::JoinSet,
 };
+use zeroize::Zeroizing;
 
-use super::{AddressRecord, OwnRelays, RelayKey, RelayList, tls};
+use super::{
+    AddressRecord, OwnRelays, RelayKey, RelayList,
+    tls::{self, Trusted},
+};
 use crate::{
     config::RelayAddr,
     error::{Error, Result},
     event::{NetEvent, Route},
     hello::CLOSED_NORMALLY,
     id::NodeId,
+    invite::{Invite, Pin},
     paths::current_route,
     registry::Registry,
     rotation::KeyLog,
@@ -49,6 +55,7 @@ const GAP: Duration = Duration::from_secs(1);
 const GAP: Duration = Duration::from_millis(50);
 
 const FIRST_LOOK: Duration = Duration::from_secs(15);
+const LOCAL_LOOK: Duration = Duration::from_secs(3);
 
 pub(crate) const NOT_VALID: &str = "the relay list is not valid";
 pub(crate) const ANOTHER_PERSON: &str = "the relay list belongs to another person";
@@ -82,9 +89,68 @@ impl OwnRelayState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Active {
-    relay: RelayKey,
+    who: Who,
     address: SocketAddr,
     url: RelayUrl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Who {
+    Key(RelayKey),
+    Pin(Pin),
+}
+
+impl Who {
+    fn trusted(self) -> Trusted {
+        match self {
+            Self::Key(key) => Trusted::One(key),
+            Self::Pin(pin) => Trusted::Pinned(pin),
+        }
+    }
+}
+
+struct Place {
+    root: NodeId,
+    relay: Option<(Pin, SocketAddr)>,
+    local: Option<SocketAddrV4>,
+    token: Zeroizing<String>,
+}
+
+/// Where a new device finds the nodes that invited it. [`Locations::node_config_for_join`]
+/// (crate::Locations::node_config_for_join) makes it from the invites. The default value
+/// names no place.
+#[derive(Default)]
+pub struct InvitePlaces(Vec<Place>);
+
+impl InvitePlaces {
+    pub(crate) fn of(invites: &[Invite]) -> Self {
+        Self(
+            invites
+                .iter()
+                .filter(|invite| invite.names_a_place())
+                .map(|invite| Place {
+                    root: invite.root(),
+                    relay: invite.relay(),
+                    local: invite.local(),
+                    token: invite.guest_token(),
+                })
+                .collect(),
+        )
+    }
+
+    /// Tells if no invite names a place.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for InvitePlaces {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let roots: Vec<NodeId> = self.0.iter().map(|place| place.root).collect();
+        f.debug_struct("InvitePlaces")
+            .field("roots", &roots)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -96,6 +162,7 @@ pub(crate) struct Taken {
 
 #[derive(Debug)]
 pub(crate) struct Relays {
+    places: InvitePlaces,
     known: Mutex<OwnRelays>,
     taking: Mutex<()>,
     files: Option<(PathBuf, PathBuf)>,
@@ -158,8 +225,10 @@ impl Relays {
         known: OwnRelays,
         files: Option<(PathBuf, PathBuf)>,
         own_mode: bool,
+        places: InvitePlaces,
     ) -> Arc<Self> {
         Arc::new(Self {
+            places,
             listed: Arc::new(RwLock::new(keys_of(&known))),
             known: Mutex::new(known),
             taking: Mutex::new(()),
@@ -188,7 +257,13 @@ impl Relays {
     }
 
     pub(crate) fn trust(&self) -> iroh::tls::CaTlsConfig {
-        tls::trust(self.listed.clone())
+        let pins: Vec<Pin> = self
+            .places
+            .0
+            .iter()
+            .filter_map(|place| place.relay.map(|(pin, _)| pin))
+            .collect();
+        tls::trust(self.listed.clone(), pins.into())
     }
 
     fn active(&self) -> Vec<Active> {
@@ -199,7 +274,37 @@ impl Relays {
     }
 
     pub(crate) fn online(&self) -> Vec<RelayKey> {
-        self.active().into_iter().map(|one| one.relay).collect()
+        self.active()
+            .into_iter()
+            .filter_map(|one| match one.who {
+                Who::Key(key) => Some(key),
+                Who::Pin(_) => None,
+            })
+            .collect()
+    }
+
+    pub(crate) async fn first_look(&self) -> Option<OwnRelayState> {
+        if self.own_mode {
+            let mut settled = self.settled.subscribe();
+            let _ = tokio::time::timeout(FIRST_LOOK, settled.wait_for(|done| *done)).await;
+        }
+        self.state()
+    }
+
+    pub(crate) fn own_mode(&self) -> bool {
+        self.own_mode
+    }
+
+    pub(crate) fn first_online(&self) -> Option<(RelayKey, SocketAddr)> {
+        self.active().into_iter().find_map(|one| match one.who {
+            Who::Key(key) => Some((key, one.address)),
+            Who::Pin(_) => None,
+        })
+    }
+
+    fn local_of(&self, id: NodeId) -> Option<SocketAddrV4> {
+        let place = self.places.0.iter().find(|place| place.root == id)?;
+        place.local
     }
 
     pub(crate) fn state(&self) -> Option<OwnRelayState> {
@@ -218,15 +323,20 @@ impl Relays {
             for one in self.active() {
                 address = address.with_relay_url(one.url);
             }
+            if let Some(local) = self.local_of(id) {
+                address = address.with_ip_addr(SocketAddr::V4(local));
+            }
         }
         address
     }
 
     pub(crate) async fn dial_address(&self, id: NodeId) -> Result<EndpointAddr> {
         if self.own_mode {
+            let local = self.local_of(id).is_some();
+            let limit = if local { LOCAL_LOOK } else { FIRST_LOOK };
             let mut settled = self.settled.subscribe();
-            let _ = tokio::time::timeout(FIRST_LOOK, settled.wait_for(|done| *done)).await;
-            if self.active().is_empty() {
+            let _ = tokio::time::timeout(limit, settled.wait_for(|done| *done)).await;
+            if self.active().is_empty() && !local {
                 return Err(Error::OwnRelayUnreachable);
             }
         }
@@ -307,21 +417,21 @@ impl Relays {
     ) {
         let mut network = std::pin::pin!(endpoint.watch_addr().stream_updates_only());
         let mut status = std::pin::pin!(endpoint.home_relay_status().stream_updates_only());
-        let mut said: Option<Vec<RelayKey>> = None;
+        let mut said: Option<(Vec<RelayKey>, bool)> = None;
         let mut pause = FIRST_PAUSE;
         while !endpoint.is_closed() {
             let complete = self.settle(&endpoint, &registry).await;
             self.settled.send_replace(true);
 
-            let online = self.online();
-            if said.as_ref() != Some(&online) {
-                let _ = events.send(match online.is_empty() {
+            let now = (self.online(), self.active().is_empty());
+            if said.as_ref() != Some(&now) {
+                let _ = events.send(match now.1 {
                     true => NetEvent::OwnRelayUnreachable,
                     false => NetEvent::OwnRelayOnline {
-                        relays: online.clone(),
+                        relays: now.0.clone(),
                     },
                 });
-                said = Some(online);
+                said = Some(now);
             }
 
             let wait = if complete {
@@ -348,15 +458,18 @@ impl Relays {
         let mut kept = Vec::new();
         let mut checks = JoinSet::new();
         for one in self.active() {
-            let listed = records.iter().any(|record| {
-                record.relay() == one.relay && record.addresses().contains(&one.address)
-            });
+            let listed = match one.who {
+                Who::Key(key) => records.iter().any(|record| {
+                    record.relay() == key && record.addresses().contains(&one.address)
+                }),
+                Who::Pin(pin) => self.invited().contains(&(pin, one.address)),
+            };
             if !listed {
                 leave(endpoint, registry, &one.url).await;
                 continue;
             }
             checks.spawn_blocking(move || {
-                let alive = tls::answers(one.address, one.relay, ANSWER_LIMIT);
+                let alive = tls::answers_to(one.address, one.who.trusted(), ANSWER_LIMIT);
                 (one, alive)
             });
         }
@@ -382,23 +495,61 @@ impl Relays {
         let mut searches = JoinSet::new();
         let mut wanted = 0;
         for record in records {
-            if kept.iter().any(|one| one.relay == record.relay()) {
+            let held = kept.iter().any(|one| {
+                one.who == Who::Key(record.relay()) || record.addresses().contains(&one.address)
+            });
+            if held {
                 continue;
             }
             wanted += 1;
-            searches.spawn(first_answer(record));
+            searches.spawn(first_answer(
+                Who::Key(record.relay()),
+                record.addresses().to_vec(),
+            ));
+        }
+        for (pin, address) in self.invited() {
+            if kept.iter().any(|one| one.address == address) {
+                continue;
+            }
+            wanted += 1;
+            searches.spawn(first_answer(Who::Pin(pin), vec![address]));
         }
         while let Some(found) = searches.join_next().await {
             let Ok(Some(one)) = found else {
                 continue;
             };
-            let config = Arc::new(RelayConfig::new(one.url.clone(), None));
-            endpoint.insert_relay(one.url.clone(), config).await;
+            let config = RelayConfig::new(one.url.clone(), None);
+            let config = match self.token_for(one.address) {
+                Some(token) => config.with_auth_token(token.as_str()),
+                None => config,
+            };
+            endpoint
+                .insert_relay(one.url.clone(), Arc::new(config))
+                .await;
             kept.push(one);
             self.set_active(&kept);
             wanted -= 1;
         }
         wanted == 0
+    }
+
+    fn invited(&self) -> Vec<(Pin, SocketAddr)> {
+        let mut invited: Vec<(Pin, SocketAddr)> = Vec::new();
+        for relay in self.places.0.iter().filter_map(|place| place.relay) {
+            if !invited.iter().any(|held| held.1 == relay.1) {
+                invited.push(relay);
+            }
+        }
+        invited
+    }
+
+    fn token_for(&self, address: SocketAddr) -> Option<&Zeroizing<String>> {
+        let place = self
+            .places
+            .0
+            .iter()
+            .find(|place| place.relay.is_some_and(|relay| relay.1 == address))?;
+        Some(&place.token)
     }
 
     fn set_active(&self, kept: &[Active]) {
@@ -418,22 +569,20 @@ async fn leave(endpoint: &Endpoint, registry: &Registry, url: &RelayUrl) {
     }
 }
 
-async fn first_answer(record: AddressRecord) -> Option<Active> {
-    let relay = record.relay();
+async fn first_answer(who: Who, addresses: Vec<SocketAddr>) -> Option<Active> {
     let mut probes = JoinSet::new();
-    for address in record.addresses().iter().copied() {
-        probes.spawn_blocking(move || (address, tls::answers(address, relay, ANSWER_LIMIT)));
+    for address in addresses {
+        probes.spawn_blocking(move || {
+            let answered = tls::answers_to(address, who.trusted(), ANSWER_LIMIT);
+            (address, answered)
+        });
     }
     while let Some(probed) = probes.join_next().await {
         if let Ok((address, true)) = probed
             && let Some(url) = url_of(address)
         {
             probes.detach_all();
-            return Some(Active {
-                relay,
-                address,
-                url,
-            });
+            return Some(Active { who, address, url });
         }
     }
     None

@@ -598,6 +598,38 @@ fn bitmap(path: &str, size: usize, scale: usize) -> Vec<Vec<bool>> {
     dark
 }
 
+const WITH_RELAY: &str = "tni_alfj-hlax-aumh-a4ow-pob4-p7yo-72aq-r2hm-iuyf-oxlx-e2dz-gm63-3k7h-yaab-aibq-ibig-a4ea-scql-bqgq-4dyq-cecz-3ygo-swjb-ec2g-oteo-h7sf-bfzs-nsya-oedq-do6a-vaaq-libi-ptia-2ha";
+const WITH_RELAY_ON_IPV6: &str = "tni_alfj-hlax-aumh-a4ow-pob4-p7yo-72aq-r2hm-iuyf-oxlx-e2dz-gm63-3k7h-yaab-aibq-ibig-a4ea-scql-bqgq-4dyq-cedj-3ygo-swjb-ec2g-oteo-h7sf-bfzs-miab-bw4a-aaaa-aaaa-aaaa-aaaa-abza-7pak-qaif-uaud-fnsu-cu";
+
+#[test]
+fn the_code_of_an_invite_with_a_relay_reads_back_in_both_sizes() {
+    for (text, in_code, modules) in [(WITH_RELAY, 139, 49), (WITH_RELAY_ON_IPV6, 158, 53)] {
+        let invite = Invite::parse(text).unwrap();
+        assert!(invite.names_a_place() && !invite.is_local_only());
+        assert_eq!(*invite.to_text(), *text);
+
+        let qr = of_invite(text).unwrap();
+        let scale = 4;
+        let dark = bitmap(&qr.path, qr.size, scale);
+        let mut image = rqrr::PreparedImage::prepare_from_greyscale(
+            qr.size * scale,
+            qr.size * scale,
+            |x, y| {
+                if dark[y][x] { 0 } else { 255 }
+            },
+        );
+        let grids = image.detect_grids();
+        assert_eq!(grids.len(), 1);
+        let (meta, read) = grids[0].decode().unwrap();
+
+        assert_eq!(read.len(), in_code);
+        assert_eq!(read, text.replace('-', ""));
+        assert_eq!(*Invite::parse(&read).unwrap().to_text(), *text);
+        assert_eq!(qr.size, modules + 2 * QUIET_ZONE);
+        assert_eq!(meta.version.to_size(), modules);
+    }
+}
+
 #[test]
 fn the_drawn_code_reads_back_as_the_invite() {
     let node = Identity::load_or_create(&TempDir::new("qr").locations().key_file)

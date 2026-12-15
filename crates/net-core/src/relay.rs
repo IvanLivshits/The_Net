@@ -737,11 +737,13 @@ pub(crate) mod net;
 mod store_tests;
 pub(crate) mod tls;
 
-pub use net::OwnRelayState;
+pub use net::{InvitePlaces, OwnRelayState};
 
 #[cfg(test)]
 pub(crate) mod testing;
 
+#[cfg(test)]
+mod join_tests;
 #[cfg(test)]
 mod net_tests;
 #[cfg(test)]

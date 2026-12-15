@@ -14,6 +14,7 @@ use rustls::{
 };
 
 use super::RelayKey;
+use crate::invite::{Pin, pin_of_bytes};
 
 const ED25519_SPKI: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -27,16 +28,21 @@ const OTHER_SCHEME: &str = "the relay did not sign the handshake with Ed25519";
 #[derive(Debug, Clone)]
 pub(crate) enum Trusted {
     One(RelayKey),
-    Listed(Arc<RwLock<Vec<RelayKey>>>),
+    Pinned(Pin),
+    Listed(Arc<RwLock<Vec<RelayKey>>>, Arc<[Pin]>),
 }
 
 impl Trusted {
     fn holds(&self, key: &[u8; 32]) -> bool {
         match self {
             Self::One(one) => one.as_bytes() == key,
-            Self::Listed(listed) => listed
-                .read()
-                .is_ok_and(|listed| listed.iter().any(|one| one.as_bytes() == key)),
+            Self::Pinned(pin) => pin_of_bytes(key) == *pin,
+            Self::Listed(listed, pins) => {
+                listed
+                    .read()
+                    .is_ok_and(|listed| listed.iter().any(|one| one.as_bytes() == key))
+                    || (!pins.is_empty() && pins.contains(&pin_of_bytes(key)))
+            }
         }
     }
 }
@@ -112,10 +118,10 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-pub(crate) fn trust(listed: Arc<RwLock<Vec<RelayKey>>>) -> CaTlsConfig {
+pub(crate) fn trust(listed: Arc<RwLock<Vec<RelayKey>>>, pins: Arc<[Pin]>) -> CaTlsConfig {
     CaTlsConfig::custom_server_cert_verifier(Arc::new(move |provider| {
         Ok(Arc::new(Pinned::new(
-            Trusted::Listed(listed.clone()),
+            Trusted::Listed(listed.clone(), pins.clone()),
             provider,
         )))
     }))
@@ -130,9 +136,14 @@ fn client(verifier: Pinned) -> Result<ClientConfig, rustls::Error> {
         .with_no_client_auth())
 }
 
+#[cfg(test)]
 pub(crate) fn answers(address: SocketAddr, key: RelayKey, limit: Duration) -> bool {
+    answers_to(address, Trusted::One(key), limit)
+}
+
+pub(crate) fn answers_to(address: SocketAddr, trusted: Trusted, limit: Duration) -> bool {
     let provider = iroh::tls::default_provider();
-    let Ok(config) = client(Pinned::new(Trusted::One(key), provider)) else {
+    let Ok(config) = client(Pinned::new(trusted, provider)) else {
         return false;
     };
     handshake(address, config, limit).is_ok()

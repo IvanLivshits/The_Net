@@ -184,9 +184,9 @@ Two nodes compare the heads of their key logs in the hello of a connection, and 
 
 Pairing:
 
-- `Invite` is the invitation for one new device to join a person. [ADR 0005](adr/0005-pairing.md) decides the exchange. An invite holds the `NodeId` of the machine that issues the certificate and a random secret of 18 bytes for one use.
-- `Invite::generate` makes an invite with a secret from the operating system. `Invite::to_text` writes it as `tni_` followed by 88 characters of base32 in groups of 4: 113 characters, or 92 without the `-`. `Invite::parse` reads the text and ignores case, `-` and ASCII white space.
-- The text ends with a 4-byte checksum, so a mistyped character is caught. The text is a plain secret. `Invite` has no `Display`, and its `Debug` shows only the `NodeId`.
+- `Invite` is the invitation for one new device to join a person. [ADR 0005](adr/0005-pairing.md) decides the exchange. An invite holds the `NodeId` of the machine that issues the certificate and a random secret of 18 bytes for one use. An invite of a node on own relays is of version 2: it also holds the hash of one relay key with one address of that relay, a local address of the machine, or both. `Invite::names_a_place` tells if it holds one of them, and `Invite::is_local_only` tells if it holds only the local address. `Invite::LOCAL_ONLY` is the sentence for the person in that case.
+- `Invite::generate` makes an invite with a secret from the operating system. `Invite::to_text` writes it as `tni_` followed by 88 characters of base32 in groups of 4: 113 characters, or 92 without the `-`. An invite of version 2 has 128 to 196 characters, or 104 to 158 without the `-`. `Invite::parse` reads the text and ignores case, `-` and ASCII white space.
+- The text ends with a 4-byte checksum, so a mistyped character is caught. The text is a plain secret. `Invite` has no `Display`, and its `Debug` shows the `NodeId` and the addresses, never the secret.
 - `node.host_invite(role, admit, issuer, record)` makes an invite and returns a `Hosting`. `record` gets the proof of the new device after the device confirmed that it stored the proof: the caller writes the registry there, with `RootStore::record_device`. The node must have its own device proof. `admit` gets the `NodeId` of the device that proved the secret, before the person is asked. If it returns `Error::DeviceIsRevoked`, the node refuses the device as revoked, and no `PairRequest` comes. `issuer` makes the proof of the new device from its `NodeId`, the role and the name. The node drops `admit`, `issuer` and `record` when the invite ends.
 - `hosting.invite()` is the invite to show. `hosting.request()` waits for the device that uses it and returns a `PairRequest`: the `NodeId` of the device, the name that it proposes and the 6 digits as a `PairCode`. `approve(name)` lets the device join. `reject()` turns it away, and a dropped request does the same.
 - When the invite ends and no request can come, `hosting.request()` returns the reason as a `PairFailure`: `WrongSecret` when a device showed a wrong secret, `Expired` after 10 minutes, `NoInvite` when the node hosts the invite no more. So the caller does not need the events to learn why.
@@ -207,8 +207,8 @@ to reach the node:
   and no port mapping. The node makes no DNS query. See "Own relays" below.
 - `Discovery::Off` uses no server of another party: no relay, no lookup
   service and no port mapping. The node makes no connection and no DNS query
-  to a server of n0. Today such a node reaches no other device, also on the
-  same local network, because it has no mDNS and an invite holds no address.
+  to a server of n0. Such a node reaches no other device, also on the
+  same local network, because it has no mDNS.
   `dial`, `join`, `recover`, `host_invite` and `host_recovery` return
   `Error::PublicServicesOff` at once.
 - `Discovery::Local(LocalDirectory)` is a directory in memory. Nodes of one
@@ -345,7 +345,7 @@ The request of the new device is the version `0x01`, the type `0x01`, the 32 byt
 
 The answer of the root machine is one of two messages:
 
-- Issued: the version `0x01`, the type `0x02`, then the device proof of the root machine and the new device proof. Each proof comes behind a u32 length in big-endian and has at most 128 KiB.
+- Issued: the version `0x01`, the type `0x02`, then the device proof of the root machine and the new device proof. Each proof comes behind a u32 length in big-endian and has at most 128 KiB. When the invite was of version 2, the relay part follows: the version `0x01`, the type `0x07`, then the relay list and the address records in the layout of service `0x06`, at most 9963 bytes. The new device stores its proof, then the list and the records, and then it confirms. With an invite of version 1 nothing follows the proofs.
 - Refused: the version `0x01`, the type `0x03` and one byte with the reason. `0x01`: the machine hosts no invite. `0x02`: the proof of the secret is wrong, and the invite is cancelled. `0x03`: the person rejected the device. `0x04`: the invite ended before the person answered. `0x05`: the request is not well formed. `0x06`: the machine could not issue the certificate. `0x07`: the device is revoked. A device with an older version reads `0x07` as a reason that it does not know.
 
 Nothing follows a message. A message that is not well formed fails the exchange.
@@ -368,10 +368,10 @@ The commands:
 - When a device asks, the command shows the short id of the device, the name and the 6 digits, and reads one line from standard input. `y` or `yes` approves. An empty line, `n`, `no` and the end of the input reject. Any other text is a new name, and the command asks one more time before it approves with that name. A new name that is not valid rejects.
 - On a terminal, the command discards the lines that the person typed before the question. So a line that was typed too early does not approve a device.
 - A thread reads standard input, not a blocking task of the runtime. So the command can end when the invite ends while the person thinks.
-- With `--qr`, `net pair invite` also draws the invite as a QR code on stderr. The code holds the text without `-`: 92 bytes, version 6, error correction level M. The `qrcode` crate makes the matrix, and the CLI draws it: two rows of modules in each line of text, with a quiet zone of 4 modules. So the drawing has 49 columns and 25 lines. It uses no escape codes.
+- With `--qr`, `net pair invite` also draws the invite as a QR code on stderr. The code holds the text without `-`: 92 bytes, version 6, error correction level M. An invite of version 2 with a relay gives a code of version 8 or 9, and the drawing is then 57 or 61 columns wide. The `qrcode` crate makes the matrix, and the CLI draws it: two rows of modules in each line of text, with a quiet zone of 4 modules. So the drawing has 49 columns and 25 lines. It uses no escape codes.
 - The drawing is for a terminal with a dark background: the blocks are the light modules. `--qr-invert` draws the dark modules as blocks, for a terminal with a light background.
 - The certificate of the new device gets the time of the moment when the root machine issues it. If the clock is before 1970 at that moment, it gets the time when the command started.
-- `net pair join <INVITE>` runs on the new device. It reads the invite from the argument, or from standard input with `-`. It checks the invite and that the device has no proof before it binds a node. The name is `--name`, or the host name.
+- `net pair join <INVITE>` runs on the new device. It reads the invite from the argument, or from standard input with `-`. It checks the invite and that the device has no proof before it binds a node. The name is `--name`, or the host name. It builds the node with `Locations::node_config_for_join`: with an invite that names a place, the node runs on own relays as a guest and the command does not need the public services.
 - The command prints the 6 digits on stderr as two groups of three. After the answer it stores the proof next to the node key and prints the person, the device, the role, the name and the file on stderr, as `net device install` does. Its stdout stays empty.
 - The host name is the first that gives text: the file `/etc/hostname`, the output of the `hostname` command, the variable `COMPUTERNAME`, the variable `HOSTNAME`. The command removes control characters and cuts the name to 64 bytes. The fallback is `root machine` for `net pair invite` and `new device` for `net pair join`.
 
@@ -528,7 +528,7 @@ The API:
 The CLI:
 
 - `net device help-recover` refuses a device without a proof before it binds a node. It prints the invite on stdout and nothing else there. On stderr it prints the number of the root key and the advice to use the device that was used most recently. It shows the short id of the machine and the 6 digits, and `y` approves.
-- `net root recover <INVITE>...` first checks that the machine has no identity and no proof, and that the invites parse. Then it asks each helper in turn and prints the 6 digits for each. It asks for the phrase, or reads `NET_RECOVERY_PHRASE`.
+- `net root recover <INVITE>...` first checks that the machine has no identity and no proof, and that the invites parse. It builds one node from all the invites with `Locations::node_config_for_join`, so it reaches each helper through the place of its invite. Then it asks each helper in turn and prints the 6 digits for each. It asks for the phrase, or reads `NET_RECOVERY_PHRASE`.
 - It prints the candidates and asks for the devices to drop, by name or short id, and then for one confirmation. Without a terminal it stops before it contacts a helper, unless `--keep-all` is given.
 - It asks for a new passphrase last, commits, and installs `node.proof`, `node.bundle` and `node.revoked` of the machine. Its stdout stays empty.
 
@@ -660,6 +660,15 @@ A node on own relays (`relay/net.rs`, `relay/tls.rs`, `sync/relays.rs`):
 - When the node leaves a relay URL, it closes the connections that go through it. A new dial then uses the new URL.
 - Service byte `0x06` carries the list and the records between two devices of one person, after the hello. A node that takes something new stores it in its files and offers it to its other connections. A running node also reads its files every 2 seconds.
 - `node.own_relays()` gives what the node knows now.
+
+A new device and a node on own relays (`invite.rs`, `pair.rs`, `relay/net.rs`):
+
+- `host_invite` and `host_recovery` of a node on own relays give an invite of version 2. The relay part names the relay that the node is connected to, with the address that the node uses. The local part is the private IPv4 address of the interface that holds the default route, with the port of the node. `node.own_relay_ready()` waits for the first look at the relays, at most 15 seconds, and the command line and the app call it before they make an invite.
+- With no relay that answers, the invite holds only the local address. With no private address too, the two calls return `Error::OwnRelayUnreachable`.
+- `Locations::node_config_for_join(identity, discovery, invites)` builds the node of the new device. If an invite names a place, the node runs on own relays with `NodeConfig::places` and with no list of its own. `InvitePlaces` is opaque, and its `Debug` shows no secret.
+- The node trusts the relay of an invite by the hash of its key, with the same TLS check. It sends the guest token of the invite to that relay: the hex text of `hash("thenet/relay-admit/v1", secret)`.
+- `join` and `recover` dial the node key of the invite with the relay URL and the local address in one address. With a local address the node waits at most 3 seconds for the relay.
+- [ADR 0011](adr/0011-own-relay.md), point 3, has the layout of the invite and the limits.
 
 ## Revocation sync
 

@@ -38,7 +38,7 @@ net services off
 
 Another party, n0, runs the public relays and the public lookup service. A device uses them only after you turn them on, and the choice is off at the start. `net services` shows the choice, and what these servers see and do not see. `net services on` prints the same text and asks for your answer. `--yes` skips the question. Without a terminal and without `--yes`, the command changes nothing. `net services off` turns them off. A node that runs takes the new choice when it starts again.
 
-With the choice off, a device contacts no server of another party, and it cannot reach another device: a node cannot use an own relay yet ([ADR 0011](docs/adr/0011-own-relay.md)). `net relay import <LIST> [<RECORD>...]` already stores the relay list of the person and the address records of its relays next to the node key, after it checks their signatures. Each command that needs another device then stops with one line that names `net services on`, before it asks for a passphrase or changes a file: `listen`, `dial`, `pair invite`, `pair join`, `device help-recover`, `root recover`, `root quorum start`, `root quorum renew` and `root rotate` in quorum mode. `net devices` prints the local table and a note. The [threat model](docs/threat-model.md) has the full list of what the servers see.
+With the choice off, a device contacts no server of another party. It reaches another device only through a relay of your own ([ADR 0011](docs/adr/0011-own-relay.md)): a device that holds your relay list and an address record runs on your relays, whatever the choice is. The relay itself is not part of The Net yet. `net relay import <LIST> [<RECORD>...]` stores the relay list of the person and the address records of its relays next to the node key, after it checks their signatures. With the choice off and no relay of your own, each command that needs another device stops with one line that names `net services on`, before it asks for a passphrase or changes a file: `listen`, `dial`, `pair invite`, `pair join`, `device help-recover`, `root recover`, `root quorum start`, `root quorum renew` and `root rotate` in quorum mode. `pair join` and `root recover` do not stop when the invite says where the other machine is. `net devices` prints the local table and a note. The [threat model](docs/threat-model.md) has the full list of what the servers see.
 
 Wait for connections and answer pings. Stop with Ctrl-C.
 
@@ -230,7 +230,7 @@ net pair invite --limited
 net pair invite --qr
 ```
 
-The command asks for the passphrase of the root keys. If this machine is not a device of the person yet, the command makes it one. Then it prints an invite, which starts with `tni_`. The invite works once, for 10 minutes. It is a secret until then.
+The command asks for the passphrase of the root keys. If this machine is not a device of the person yet, the command makes it one. Then it prints an invite, which starts with `tni_`. The invite works once, for 10 minutes. It is a secret until then. On a machine that runs on your own relays, the invite is longer: it also says where the new device finds this machine, through your relay or on the local network. The new device then needs no public service. If your relay does not answer, the command says so, and the invite works only on the same local network.
 
 On the new device:
 

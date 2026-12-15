@@ -765,6 +765,7 @@ mod tests {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap()

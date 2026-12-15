@@ -159,6 +159,7 @@ impl World {
             registry_dir: None,
             relays: Default::default(),
             relays_files: None,
+            places: Default::default(),
         })
         .await
         .unwrap()
@@ -819,6 +820,7 @@ async fn a_recovered_machine_runs_on_the_relay_that_the_helper_gave() {
             registry_dir: None,
             relays: known.clone(),
             relays_files: None,
+            places: Default::default(),
         }
     };
     let helper = Node::bind(helper_config(Discovery::Local(world.directory.clone())))

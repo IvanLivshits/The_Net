@@ -122,6 +122,7 @@ pub struct InviteShown {
     pub text: String,
     pub qr: Qr,
     pub minutes: u64,
+    pub note: Option<String>,
 }
 
 struct Hosted {
@@ -418,6 +419,7 @@ impl Session {
         })
         .await?;
 
+        node.own_relay_ready().await;
         let events = node.events();
         let (admitting, issuing, recording) =
             (self.store.clone(), self.store.clone(), self.store.clone());
@@ -437,6 +439,10 @@ impl Session {
             text: text.to_string(),
             qr,
             minutes: Invite::LIFETIME.as_secs() / 60,
+            note: hosting
+                .invite()
+                .is_local_only()
+                .then(|| Invite::LOCAL_ONLY.to_string()),
         };
         let (answer, answered) = oneshot::channel();
         let task = tokio::spawn(host(
@@ -496,7 +502,7 @@ impl Session {
             self.locations.clone(),
             self.discovery.clone(),
         );
-        let config = blocking(move || {
+        let (config, invite) = blocking(move || {
             match store.status() {
                 Err(Error::NoRoot { .. }) => {}
                 Ok(_) => return Err(HAS_IDENTITY.to_string()),
@@ -505,11 +511,11 @@ impl Session {
             let identity = Identity::load_or_create(&locations.key_file)
                 .map_err(|error| sentence(&error.to_string()))?;
             let config = locations
-                .node_config(identity, discovery)
+                .node_config_for_join(identity, discovery, std::slice::from_ref(&invite))
                 .map_err(|error| sentence(&error.to_string()))?;
             match config.discovery {
                 Discovery::Off => Err(sentence(&Error::PublicServicesOff.to_string())),
-                _ => Ok(config),
+                _ => Ok((config, invite)),
             }
         })
         .await?;

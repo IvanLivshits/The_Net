@@ -1,0 +1,441 @@
+use std::{
+    cell::Cell,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    path::Path,
+    time::Duration,
+};
+
+use super::{
+    OwnRelayState, OwnRelays,
+    net::InvitePlaces,
+    net_tests::{Device, LIMIT, TIME, World, online, pass, until},
+    testing::{TestRelay, relay_key},
+};
+use crate::{
+    config::{Discovery, NodeConfig},
+    device_cert::DeviceRole,
+    device_proof::DeviceProof,
+    error::Error,
+    identity::Identity,
+    invite::{Invite, pin_of},
+    node::{Adjust, Node},
+    pair::{Hosting, PairFailure},
+    root_store::RootStore,
+};
+
+fn relay_only() -> Adjust {
+    Box::new(|builder| builder.clear_ip_transports())
+}
+
+fn hosted(node: &Node, root: &Path) -> Hosting {
+    let root = root.to_path_buf();
+    node.host_invite(
+        DeviceRole::Full,
+        |_| Ok(()),
+        move |node, role, name| {
+            RootStore::cheap(&root).issue_device(node, role, name, TIME, Some(&pass()))
+        },
+        |_| Ok(()),
+    )
+    .unwrap()
+}
+
+fn new_device(world: &World, name: &str, invites: &[Invite]) -> NodeConfig {
+    NodeConfig {
+        identity: Identity::load_or_create(&world.dir.file(&format!("{name}.key"))).unwrap(),
+        discovery: Discovery::OwnRelays,
+        port: None,
+        proof: None,
+        revocation: None,
+        revocation_file: None,
+        proof_file: Some(world.dir.file(&format!("{name}.proof"))),
+        bundle: None,
+        bundle_file: None,
+        share_file: None,
+        pending_shares: None,
+        registry_dir: None,
+        relays: OwnRelays::default(),
+        relays_files: Some(world.files(name)),
+        places: InvitePlaces::of(invites),
+    }
+}
+
+async fn join(
+    hosting: &mut Hosting,
+    new: &Node,
+    invite: &Invite,
+) -> crate::error::Result<DeviceProof> {
+    let shown = Cell::new(None);
+    let joining = new.join(invite, "tablet".parse().unwrap(), |code| {
+        shown.set(Some(code))
+    });
+    let approving = async {
+        let request = hosting.request().await?;
+        let code = request.code();
+        request.approve("tablet".parse().unwrap());
+        Ok::<_, PairFailure>(code)
+    };
+    let (joined, code) = tokio::join!(joining, approving);
+    if let (Ok(_), Ok(code)) = (&joined, code) {
+        assert_eq!(shown.get(), Some(code));
+    }
+    joined
+}
+
+fn copy(invite: &Invite) -> Invite {
+    Invite::parse(&invite.to_text()).unwrap()
+}
+
+#[tokio::test]
+async fn a_new_device_joins_through_the_relay_of_the_invite_and_gets_the_list() {
+    let world = World::new("join-relay");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(4)]);
+    let laptop = world.device("laptop");
+    let host = Node::bind_adjusted(
+        laptop.config(Discovery::OwnRelays, known.clone()),
+        relay_only(),
+    )
+    .await
+    .unwrap();
+    online(&host).await;
+
+    let mut hosting = hosted(&host, &world.dir.file("root"));
+    let invite = copy(hosting.invite());
+    assert_eq!(invite.relay(), Some((pin_of(&relay.key()), relay.address)));
+    assert_eq!(invite.local(), None);
+    assert!(!invite.is_local_only());
+    relay.admit_only(&[host.id()], Some(invite.guest_token().as_str()));
+
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    let own = new.id();
+    assert_eq!(new.own_relay_state(), Some(OwnRelayState::Unreachable));
+
+    let proof = join(&mut hosting, &new, &invite).await.unwrap();
+
+    assert_eq!(proof.cert().node(), own);
+    assert_eq!(relay.guest(), Some(own.endpoint_id()));
+    assert!(relay.saw(own) && !relay.refused(own));
+    assert_eq!(new.own_relays(), known);
+    let files = world.files("tablet");
+    let stored = OwnRelays::load(&files.0, &files.1, proof.log()).unwrap();
+    assert_eq!(stored, known);
+    assert!(stored.is_usable());
+    assert_eq!(
+        DeviceProof::load(&world.dir.file("tablet.proof")).unwrap(),
+        proof
+    );
+    new.close().await;
+
+    relay.admit_only(&[host.id(), own], None);
+    let tablet = Device {
+        key_file: world.dir.file("tablet.key"),
+        proof,
+    };
+    let paired = Node::bind_adjusted(tablet.config(Discovery::OwnRelays, stored), relay_only())
+        .await
+        .unwrap();
+    online(&paired).await;
+    let mut conn = tokio::time::timeout(LIMIT, paired.dial(host.id()))
+        .await
+        .unwrap()
+        .unwrap();
+    conn.ping().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_relay_admits_one_guest_and_only_with_the_token_of_the_invite() {
+    let world = World::new("join-token");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let host = Node::bind_adjusted(
+        world.device("laptop").config(Discovery::OwnRelays, known),
+        relay_only(),
+    )
+    .await
+    .unwrap();
+    online(&host).await;
+    let mut hosting = hosted(&host, &world.dir.file("root"));
+    let invite = copy(hosting.invite());
+    relay.admit_only(&[host.id()], Some(invite.guest_token().as_str()));
+
+    let other = Invite::with_secret(invite.root(), [3; 18]).with_relay(&relay.key(), relay.address);
+    let config = new_device(&world, "thief", std::slice::from_ref(&other));
+    let thief = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    until("the relay refused the node without the token", || {
+        relay.refused(thief.id())
+    })
+    .await;
+    assert_eq!(relay.guest(), None);
+    thief.close().await;
+
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    until("the relay admitted the guest", || {
+        relay.guest() == Some(new.id().endpoint_id())
+    })
+    .await;
+
+    let config = new_device(&world, "second", std::slice::from_ref(&invite));
+    let second = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    until("the relay refused a second key with the same token", || {
+        relay.refused(second.id())
+    })
+    .await;
+    assert!(!relay.saw(second.id()));
+
+    join(&mut hosting, &new, &invite).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_new_device_does_not_trust_a_relay_with_another_key_at_the_address_of_the_invite() {
+    let world = World::new("join-impostor");
+    let impostor = TestRelay::spawn(8).await;
+    let host = world.device("laptop").proof.cert().node();
+    let invite = Invite::generate(host)
+        .unwrap()
+        .with_relay(&relay_key(7), impostor.address);
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+
+    let failed = new.join(&invite, "tablet".parse().unwrap(), |_| {}).await;
+
+    assert!(matches!(
+        failed,
+        Err(Error::PairFailed(PairFailure::NoConnection))
+    ));
+    assert_eq!(impostor.visitors(), 0);
+    assert_eq!(new.own_relay_state(), Some(OwnRelayState::Unreachable));
+}
+
+fn loopback(node: &Node) -> SocketAddrV4 {
+    let port = node
+        .endpoint()
+        .bound_sockets()
+        .into_iter()
+        .find_map(|socket| match socket {
+            SocketAddr::V4(socket) => Some(socket.port()),
+            SocketAddr::V6(_) => None,
+        })
+        .unwrap();
+    SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)
+}
+
+#[tokio::test]
+async fn a_new_device_joins_over_the_local_address_while_the_relay_is_down() {
+    let world = World::new("join-local");
+    let mut relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let host = world.device("laptop").on_own_relays(known.clone()).await;
+    online(&host).await;
+    let mut hosting = hosted(&host, &world.dir.file("root"));
+    let invite = copy(hosting.invite()).with_local(loopback(&host));
+    assert!(invite.relay().is_some());
+    relay.stop().await;
+
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind(config).await.unwrap();
+    let started = std::time::Instant::now();
+
+    let proof = join(&mut hosting, &new, &invite).await.unwrap();
+
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(proof.cert().node(), new.id());
+    assert_eq!(relay.visits(new.id()), 0);
+    assert_eq!(new.own_relays(), known);
+    assert_eq!(new.own_relay_state(), Some(OwnRelayState::Unreachable));
+}
+
+#[tokio::test]
+async fn an_invite_with_only_a_local_address_is_enough_to_join() {
+    let world = World::new("join-local-only");
+    let mut relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let host = world.device("laptop").on_own_relays(known).await;
+    online(&host).await;
+    let mut hosting = hosted(&host, &world.dir.file("root"));
+    let shown = hosting.invite();
+    let invite = Invite::with_secret(shown.root(), *shown.secret()).with_local(loopback(&host));
+    assert!(invite.is_local_only());
+    assert!(Invite::LOCAL_ONLY.contains("same local network"));
+    relay.stop().await;
+
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind(config).await.unwrap();
+
+    let proof = join(&mut hosting, &new, &invite).await.unwrap();
+
+    assert_eq!(proof.cert().node(), new.id());
+}
+
+#[tokio::test]
+async fn a_host_whose_relay_is_down_gives_an_invite_only_with_a_local_address() {
+    let world = World::new("join-host-down");
+    let mut relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    relay.stop().await;
+    let laptop = world.device("laptop");
+    let host = laptop.on_own_relays(known.clone()).await;
+    until("the host knows that its relay is down", || {
+        host.own_relay_state() == Some(OwnRelayState::Unreachable)
+    })
+    .await;
+    let expected = crate::pair::local_part(crate::pair::routed(), &host.endpoint().bound_sockets());
+
+    let hosting = host.host_invite(
+        DeviceRole::Full,
+        |_| Ok(()),
+        |_, _, _| Err(Error::OwnRelayUnreachable),
+        |_| Ok(()),
+    );
+
+    match (expected, hosting) {
+        (Some(local), Ok(hosting)) => {
+            assert!(hosting.invite().is_local_only());
+            assert_eq!(hosting.invite().local(), Some(local));
+            assert!(local.ip().is_private());
+        }
+        (None, Err(Error::OwnRelayUnreachable)) => {}
+        (expected, hosting) => panic!("{expected:?} {:?}", hosting.map(|_| ())),
+    }
+    host.close().await;
+
+    let blind = Node::bind_adjusted(laptop.config(Discovery::OwnRelays, known), relay_only())
+        .await
+        .unwrap();
+    until(
+        "the node without sockets knows that its relay is down",
+        || blind.own_relay_state() == Some(OwnRelayState::Unreachable),
+    )
+    .await;
+    assert!(matches!(
+        blind.host_recovery().map(|_| ()),
+        Err(Error::OwnRelayUnreachable)
+    ));
+}
+
+#[tokio::test]
+async fn a_new_machine_gets_the_recovery_kit_of_a_helper_through_its_relay() {
+    let world = World::new("join-recover");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(2)]);
+    let (laptop, phone) = (world.device("laptop"), world.device("phone"));
+    let first = Node::bind_adjusted(
+        laptop.config(Discovery::OwnRelays, known.clone()),
+        relay_only(),
+    )
+    .await
+    .unwrap();
+    let second = Node::bind_adjusted(phone.config(Discovery::OwnRelays, known), relay_only())
+        .await
+        .unwrap();
+    online(&first).await;
+    online(&second).await;
+    let (mut one, mut two) = (
+        first.host_recovery().unwrap(),
+        second.host_recovery().unwrap(),
+    );
+    let invites = [copy(one.invite()), copy(two.invite())];
+    relay.admit_only(
+        &[first.id(), second.id()],
+        Some(invites[0].guest_token().as_str()),
+    );
+
+    let config = new_device(&world, "new", &invites);
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+
+    for (hosting, invite) in [(&mut one, &invites[0]), (&mut two, &invites[1])] {
+        let asking = new.recover(invite, |_| {});
+        let approving = async { hosting.request().await.unwrap().approve() };
+        let (kit, ()) = tokio::join!(asking, approving);
+        let kit = kit.unwrap();
+        assert_eq!(kit.helper(), invite.root());
+        assert_eq!(kit.records, [relay.record(2)]);
+        assert!(kit.relays.is_some());
+    }
+    assert_eq!(relay.visits(new.id()), 1);
+    assert_eq!(relay.guest(), Some(new.id().endpoint_id()));
+}
+
+#[test]
+fn the_local_address_of_an_invite_is_the_private_address_of_the_default_route() {
+    use std::net::IpAddr;
+
+    use crate::pair::local_part;
+
+    let ip = |text: &str| -> Option<IpAddr> { Some(text.parse().unwrap()) };
+    let bound: Vec<SocketAddr> = vec![
+        "[::]:40001".parse().unwrap(),
+        "0.0.0.0:40000".parse().unwrap(),
+    ];
+    let at = |text: &str| -> Option<SocketAddrV4> { Some(text.parse().unwrap()) };
+
+    assert_eq!(
+        local_part(ip("192.168.1.5"), &bound),
+        at("192.168.1.5:40000")
+    );
+    assert_eq!(local_part(ip("10.8.0.2"), &bound), at("10.8.0.2:40000"));
+    assert_eq!(local_part(ip("172.17.0.1"), &bound), at("172.17.0.1:40000"));
+    for not_private in [
+        "203.0.113.9",
+        "127.0.0.1",
+        "169.254.3.4",
+        "100.64.0.7",
+        "fd00::1",
+    ] {
+        assert_eq!(local_part(ip(not_private), &bound), None, "{not_private}");
+    }
+    assert_eq!(local_part(None, &bound), None);
+    assert_eq!(local_part(ip("192.168.1.5"), &bound[..1]), None);
+    assert_eq!(local_part(ip("192.168.1.5"), &[]), None);
+}
+
+#[test]
+fn the_config_of_a_new_device_follows_the_places_of_its_invites() {
+    use crate::Locations;
+
+    let world = World::new("join-config");
+    let locations = Locations {
+        key_file: world.dir.file("new.key"),
+        root_dir: world.dir.file("new-root"),
+    };
+    let host = world.device("laptop").proof.cert().node();
+    let discovery = |invites: &[Invite]| {
+        let identity = Identity::load_or_create(&locations.key_file).unwrap();
+        let config = locations
+            .node_config_for_join(identity, Discovery::Public { relay: None }, invites)
+            .unwrap();
+        (config.discovery, config.places.is_empty())
+    };
+    let plain = || Invite::generate(host).unwrap();
+    let local: SocketAddrV4 = "192.168.1.5:40000".parse().unwrap();
+
+    assert!(matches!(discovery(&[]), (Discovery::Off, true)));
+    assert!(matches!(discovery(&[plain()]), (Discovery::Off, true)));
+    assert!(matches!(
+        discovery(&[plain().with_local(local)]),
+        (Discovery::OwnRelays, false)
+    ));
+    let through_relay = plain().with_relay(&relay_key(7), "203.0.113.7:443".parse().unwrap());
+    assert!(matches!(
+        discovery(&[plain(), through_relay]),
+        (Discovery::OwnRelays, false)
+    ));
+
+    locations
+        .set_public_services(crate::PublicServices::On)
+        .unwrap();
+    assert!(matches!(
+        discovery(&[plain()]),
+        (Discovery::Public { .. }, true)
+    ));
+    assert!(matches!(
+        discovery(&[plain().with_local(local)]),
+        (Discovery::OwnRelays, false)
+    ));
+    let places = InvitePlaces::of(&[plain().with_local(local)]);
+    let debug = format!("{places:?}");
+    assert!(debug.contains(&host.to_string()) || debug.contains("roots"));
+    assert!(!debug.contains(plain().guest_token().as_str()));
+}

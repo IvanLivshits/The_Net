@@ -136,7 +136,7 @@ describe("the steps of planting", () => {
   });
 });
 
-const INVITE = { text: "tni_abcd", qr: { size: 49, path: "" }, minutes: 10 };
+const INVITE = { text: "tni_abcd", qr: { size: 49, path: "" }, minutes: 10, note: null };
 const REQUEST: PairingEvent = {
   type: "stream",
   event: { kind: "pair_request", device: "ab", name: "tablet", code: "042917" },
