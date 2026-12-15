@@ -6,7 +6,7 @@ use std::{
 };
 
 use super::{
-    BUNDLE, CURRENT, DEVICES, KEY_LOG, NEXT, PENDING, PHRASE, QUORUM, REVOKED, RootMode,
+    BUNDLE, CURRENT, DEVICES, KEY_LOG, NEXT, PENDING, PHRASE, QUORUM, RELAYS, REVOKED, RootMode,
     RootStatus, RootStore, exists, replaces,
 };
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
     passphrase::Passphrase,
     phrase::RecoveryPhrase,
     quorum::{CollectedShares, MAX_DEVICES, QuorumState},
+    relay::RelayList,
     revocation::RevocationList,
     root::RootKey,
     rotation::KeyLog,
@@ -36,11 +37,11 @@ const LOCK: &str = "rotation.lock";
 const STAGING: &str = "rotation.new";
 const READY: &str = "rotation.ready";
 const MARK: &[u8] = b"rotation";
-const GUARDED: [&str; 2] = [REVOKED, DEVICES];
+const GUARDED: [&str; 3] = [REVOKED, DEVICES, RELAYS];
 const NEXT_GONE: &str = "next.gone";
 const PHRASE_GONE: &str = "phrase.gone";
-const MOVED: [&str; 8] = [
-    DEVICES, REVOKED, BUNDLE, QUORUM, PHRASE, NEXT, CURRENT, KEY_LOG,
+const MOVED: [&str; 9] = [
+    DEVICES, REVOKED, RELAYS, BUNDLE, QUORUM, PHRASE, NEXT, CURRENT, KEY_LOG,
 ];
 
 impl Plan<'_> {
@@ -168,7 +169,8 @@ impl RootStore {
     /// made, and the rotation goes into the key log. Each device of the registry that is
     /// not revoked gets a new certificate with the same role and name, the time `issued_at`
     /// and the new number of the root key. The revocation list is signed again with the new
-    /// key: the same devices, and a version that is one higher. The new certificates and
+    /// key: the same devices, and a version that is one higher. The relay list is signed
+    /// again with the new key: the same relay keys and the same version. The new certificates and
     /// the new log go into the bundle of [`RootStore::rotation_bundle`]. The old current
     /// key is not needed and is removed. `own` is the device that holds this store.
     ///
@@ -251,6 +253,7 @@ impl RootStore {
         }
 
         let stored = self.read_list(&log)?;
+        let relays = self.read_relays(&log)?;
         let mut devices = self.read_devices()?;
         let members = members(&devices, stored.as_ref(), own);
         let old = log;
@@ -340,6 +343,15 @@ impl RootStore {
             }
             None => None,
         };
+        let relays = match &relays {
+            Some(held) => Some(RelayList::sign(
+                &revealed,
+                &log,
+                held.version(),
+                held.keys().to_vec(),
+            )?),
+            None => None,
+        };
         if let Some(list) = &list
             && !replaces(list, stored.as_ref())
         {
@@ -395,6 +407,9 @@ impl RootStore {
         }
         if let Some(list) = &list {
             files.push((REVOKED, list.to_canonical_bytes()));
+        }
+        if let Some(relays) = &relays {
+            files.push((RELAYS, relays.to_canonical_bytes()));
         }
         if !devices.is_empty() {
             files.push((DEVICES, issued::encode(&devices)));
@@ -910,8 +925,8 @@ mod tests {
             assert_eq!(report.reissued(), 1);
         }
 
-        assert_eq!(steps, 17);
-        assert_eq!(finished_from, Some(10));
+        assert_eq!(steps, 18);
+        assert_eq!(finished_from, Some(11));
     }
 
     #[test]
@@ -919,9 +934,14 @@ mod tests {
         let dir = TempDir::new("rotate-crash-files");
         let (store, _) = full(&dir);
 
-        rotate(&stopping(&store, 5)).unwrap_err();
+        rotate(&stopping(&store, 6)).unwrap_err();
         let left = names(&store.dir);
-        for name in ["revoked.list.tmp", "devices.list.tmp", "rotation.new"] {
+        for name in [
+            "revoked.list.tmp",
+            "devices.list.tmp",
+            "relays.list.tmp",
+            "rotation.new",
+        ] {
             assert!(left.iter().any(|found| found == name), "{left:?}");
         }
         assert_eq!(
@@ -933,7 +953,7 @@ mod tests {
             name.ends_with(".tmp") || name == "rotation.new" || name == "rotation.ready"
         }));
 
-        rotate(&stopping(&store, 12)).unwrap_err();
+        rotate(&stopping(&store, 13)).unwrap_err();
         let left = names(&store.dir);
         assert!(left.iter().any(|name| name == "rotation.ready"), "{left:?}");
         assert!(!left.iter().any(|name| name == "rotation.new"), "{left:?}");

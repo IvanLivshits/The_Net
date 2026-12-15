@@ -354,8 +354,22 @@ fn help_describes_every_command_and_flag() {
         "Manage the identity of a person",
         "Directory with the root keys of the person",
         "Manage the devices of a person",
+        "Work with the own relays of the person on this device",
     ] {
         assert!(top.contains(text), "missing `{text}` in:\n{top}");
+    }
+    let relay = stdout(
+        &net(&key_file)
+            .args(["relay", "import", "--help"])
+            .output()
+            .unwrap(),
+    );
+    for text in [
+        "Take a relay list and address records of its relays from files",
+        "The file with the relay list of the person",
+        "A file with the address record of one relay of the list",
+    ] {
+        assert!(relay.contains(text), "missing `{text}` in:\n{relay}");
     }
     for text in [
         "Public key of the node to connect to",
@@ -4347,5 +4361,238 @@ fn the_quorum_commands_refuse_before_any_question_while_the_public_relays_are_of
     assert_eq!(
         (plain_files(&dir.file("root")), plain_files(&dir.0)),
         before
+    );
+}
+
+struct Relays {
+    machine: Machine,
+    secrets: Vec<net_core::RelaySecret>,
+}
+
+fn relays(name: &str, count: usize) -> Relays {
+    Relays {
+        machine: root_machine(name),
+        secrets: (0..count)
+            .map(|_| net_core::RelaySecret::generate().unwrap())
+            .collect(),
+    }
+}
+
+impl Relays {
+    fn list(&self, places: &[usize]) -> PathBuf {
+        let keys: Vec<net_core::RelayKey> = places
+            .iter()
+            .map(|place| self.secrets[*place].public())
+            .collect();
+        let passphrase = net_core::Passphrase::new(PASSPHRASE.to_string());
+        let list = test_store(&self.machine.dir.file("root"))
+            .set_relays(&keys, Some(&passphrase))
+            .unwrap();
+        let path = self
+            .machine
+            .dir
+            .file(&format!("relays-{}.list", list.version()));
+        std::fs::write(&path, list.to_canonical_bytes()).unwrap();
+        path
+    }
+
+    fn record(&self, place: usize, seq: u64, addresses: &[&str]) -> PathBuf {
+        let addresses: Vec<std::net::SocketAddr> = addresses
+            .iter()
+            .map(|address| address.parse().unwrap())
+            .collect();
+        let record = net_core::AddressRecord::sign(&self.secrets[place], seq, &addresses).unwrap();
+        let path = self
+            .machine
+            .dir
+            .file(&format!("relay-{place}-{seq}.record"));
+        std::fs::write(&path, record.to_canonical_bytes()).unwrap();
+        path
+    }
+
+    fn import(&self, list: &Path, records: &[&Path]) -> Output {
+        net(&self.machine.dir.file("node.key"))
+            .args(["relay", "import"])
+            .arg(list)
+            .args(records)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    fn beside(&self) -> Vec<(String, Vec<u8>)> {
+        let mut kept: Vec<(String, Vec<u8>)> = std::fs::read_dir(&self.machine.dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("node."))
+            .map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                (name, std::fs::read(entry.path()).unwrap())
+            })
+            .collect();
+        kept.sort();
+        kept
+    }
+}
+
+#[test]
+fn relay_import_stores_the_list_and_the_records_next_to_the_key() {
+    let relays = relays("relay-import", 2);
+    let list = relays.list(&[0, 1]);
+    let record = relays.record(0, 3, &["203.0.113.7:443", "192.168.1.5:8443"]);
+    let mut keys = [relays.secrets[0].public(), relays.secrets[1].public()];
+    keys.sort();
+    let line = |key: &net_core::RelayKey| {
+        if *key == relays.secrets[0].public() {
+            format!("relay {key}: 203.0.113.7:443, 192.168.1.5:8443 (record 3)\n")
+        } else {
+            format!("relay {key}: no address yet\n")
+        }
+    };
+    let expected = format!(
+        "relay list: version 1, 2 relays\n{}{}",
+        line(&keys[0]),
+        line(&keys[1])
+    );
+
+    let output = relays.import(&list, &[&record]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), expected);
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    assert_eq!(
+        std::fs::read(relays.machine.dir.file("node.relays")).unwrap(),
+        std::fs::read(&list).unwrap()
+    );
+    assert!(relays.machine.dir.file("node.addresses").exists());
+
+    let before = relays.beside();
+    let again = relays.import(&list, &[&record]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert_eq!(stdout(&again), expected);
+    assert_eq!(relays.beside(), before);
+}
+
+#[test]
+fn relay_import_refuses_what_the_device_must_not_take_and_changes_nothing() {
+    let relays = relays("relay-import-refused", 2);
+    let first = relays.list(&[0, 1]);
+    let second = relays.list(&[0]);
+    let record = relays.record(0, 3, &["203.0.113.7:443"]);
+    let imported = relays.import(&second, &[&record]);
+    assert!(imported.status.success(), "{}", stderr(&imported));
+    assert_eq!(
+        stdout(&imported),
+        format!(
+            "relay list: version 2, 1 relay\nrelay {}: 203.0.113.7:443 (record 3)\n",
+            relays.secrets[0].public()
+        )
+    );
+    let before = relays.beside();
+    let refused = |output: Output, expected: String| {
+        assert_eq!(output.status.code(), Some(1));
+        assert!(stdout(&output).is_empty());
+        assert_eq!(stderr(&output), format!("Error: {expected}\n"));
+        assert_eq!(relays.beside(), before);
+    };
+
+    refused(
+        relays.import(&first, &[]),
+        "this device already holds a relay list with the version 2, and the file has the version 1. Nothing was changed.".to_string(),
+    );
+    let removed = relays.record(1, 1, &["203.0.113.9:443"]);
+    refused(
+        relays.import(&second, &[&removed]),
+        format!(
+            "the relay {} is not in the relay list of the person. Nothing was changed.",
+            relays.secrets[1].public()
+        ),
+    );
+    let older = relays.record(0, 2, &["198.51.100.7:443"]);
+    refused(
+        relays.import(&second, &[&older]),
+        "this device already holds the record 3 of this relay, and the file has the record 2. Nothing was changed.".to_string(),
+    );
+    let junk = relays.machine.dir.file("junk.record");
+    std::fs::write(&junk, b"junk").unwrap();
+    refused(
+        relays.import(&second, &[&junk]),
+        format!(
+            "{} does not hold valid data of the relays: the bytes are not an address record of a relay: the version is not known. Nothing was changed.",
+            junk.display()
+        ),
+    );
+
+    let stranger = self::relays("relay-import-stranger", 1);
+    let foreign = stranger.list(&[0]);
+    refused(
+        relays.import(&foreign, &[]),
+        "the relay list belongs to another person. Nothing was changed.".to_string(),
+    );
+}
+
+#[test]
+fn relay_import_needs_the_proof_of_the_device() {
+    let relays = relays("relay-import-no-proof", 1);
+    let list = relays.list(&[0]);
+    let key_file = relays.machine.dir.file("bare.key");
+
+    let output = net(&key_file)
+        .args(["relay", "import"])
+        .arg(&list)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).is_empty());
+    assert_eq!(
+        stderr(&output),
+        "Error: no device proof installed, so this device cannot check a relay list. \
+         Get one with `net device issue` on the root machine.\n"
+    );
+    assert!(!key_file.exists());
+    assert!(!relays.machine.dir.file("bare.relays").exists());
+}
+
+#[test]
+fn a_rotation_gives_the_root_machine_the_list_of_the_new_root_key_and_keeps_its_records() {
+    let relays = relays("relay-rotate", 1);
+    let list = relays.list(&[0]);
+    let record = relays.record(0, 3, &["203.0.113.7:443"]);
+    let imported = relays.import(&list, &[&record]);
+    assert!(imported.status.success(), "{}", stderr(&imported));
+    let dir = &relays.machine.dir;
+    let addresses = std::fs::read(dir.file("node.addresses")).unwrap();
+
+    let rotate = relays.machine.run(&["root", "rotate", "--yes"]);
+
+    assert!(rotate.status.success(), "{}", stderr(&rotate));
+    let signed_again = std::fs::read(dir.file("root").join("relays.list")).unwrap();
+    assert_ne!(signed_again, std::fs::read(&list).unwrap());
+    assert_eq!(
+        std::fs::read(dir.file("node.relays")).unwrap(),
+        signed_again
+    );
+    assert_eq!(
+        std::fs::read(dir.file("node.addresses")).unwrap(),
+        addresses
+    );
+    let new = net_core::RelayList::from_canonical_bytes(&signed_again).unwrap();
+    assert_eq!((new.root_seq(), new.version()), (1, 1));
+    assert_eq!(new.keys(), [relays.secrets[0].public()]);
+
+    let old = relays.import(&list, &[]);
+    assert_eq!(old.status.code(), Some(1));
+    assert!(
+        stderr(&old).starts_with(
+            "Error: the current root key that this device knows did not sign the relay list: "
+        ),
+        "{}",
+        stderr(&old)
+    );
+    assert_eq!(
+        std::fs::read(dir.file("node.relays")).unwrap(),
+        signed_again
     );
 }

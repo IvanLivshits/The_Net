@@ -1,0 +1,113 @@
+use std::error::Error as _;
+
+use net_core::{Error, OwnRelays};
+
+pub const NO_PROOF: &str = "no device proof installed, so this device cannot check a relay list. \
+     Get one with `net device issue` on the root machine.";
+const NOTHING: &str = "Nothing was changed.";
+
+pub fn imported_text(relays: &OwnRelays) -> String {
+    let Some(list) = relays.list() else {
+        return "relay list: none".to_string();
+    };
+    let count = match list.keys().len() {
+        1 => "1 relay".to_string(),
+        count => format!("{count} relays"),
+    };
+    let mut lines = vec![format!("relay list: version {}, {count}", list.version())];
+    for key in list.keys() {
+        let record = relays
+            .records()
+            .iter()
+            .find(|record| record.relay() == *key);
+        lines.push(match record {
+            Some(record) => {
+                let addresses: Vec<String> =
+                    record.addresses().iter().map(ToString::to_string).collect();
+                format!(
+                    "relay {key}: {} (record {})",
+                    addresses.join(", "),
+                    record.seq()
+                )
+            }
+            None => format!("relay {key}: no address yet"),
+        });
+    }
+    lines.join("\n")
+}
+
+pub fn refusal(error: &Error) -> String {
+    let reason = match error {
+        Error::ProofMissing { .. } => return NO_PROOF.to_string(),
+        Error::RelayListNotNewer { held, found } => format!(
+            "this device already holds a relay list with the version {held}, and the file has the version {found}."
+        ),
+        Error::RelayNotListed { relay } => {
+            format!("the relay {relay} is not in the relay list of the person.")
+        }
+        Error::RelayRecordNotNewer { held, found } => format!(
+            "this device already holds the record {held} of this relay, and the file has the record {found}."
+        ),
+        Error::OutdatedRootSeq { .. } | Error::UnknownRootSeq(_) => format!(
+            "the current root key that this device knows did not sign the relay list: {error}."
+        ),
+        Error::RelayListPersonMismatch { .. } => {
+            "the relay list belongs to another person.".to_string()
+        }
+        Error::InvalidRelayFile { .. } => match error.source() {
+            Some(source) => format!("{error}: {source}."),
+            None => format!("{error}."),
+        },
+        other => format!("{other}."),
+    };
+    format!("{reason} {NOTHING}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use net_core::{Error, OwnRelays, RelaySecret};
+
+    use super::{NO_PROOF, imported_text, refusal};
+
+    #[test]
+    fn a_device_without_relays_has_no_list() {
+        assert_eq!(imported_text(&OwnRelays::default()), "relay list: none");
+    }
+
+    #[test]
+    fn each_refusal_says_what_is_wrong_and_that_nothing_changed() {
+        let relay = RelaySecret::generate().unwrap().public();
+        let missing = Error::ProofMissing {
+            path: PathBuf::from("node.proof"),
+        };
+        assert_eq!(refusal(&missing), NO_PROOF);
+
+        let cases = [
+            (
+                Error::RelayListNotNewer { held: 3, found: 2 },
+                "this device already holds a relay list with the version 3, and the file has the version 2. Nothing was changed.".to_string(),
+            ),
+            (
+                Error::RelayNotListed { relay },
+                format!("the relay {relay} is not in the relay list of the person. Nothing was changed."),
+            ),
+            (
+                Error::RelayRecordNotNewer { held: 5, found: 5 },
+                "this device already holds the record 5 of this relay, and the file has the record 5. Nothing was changed.".to_string(),
+            ),
+            (
+                Error::InvalidRelayFile {
+                    path: PathBuf::from("a.list"),
+                    source: Box::new(Error::InvalidRelayList("the bytes end too early")),
+                },
+                "a.list does not hold valid data of the relays: the bytes are not a relay list: the bytes end too early. Nothing was changed.".to_string(),
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(refusal(&error), expected);
+        }
+        assert!(refusal(&Error::UnknownRootSeq(2)).ends_with("Nothing was changed."));
+    }
+}

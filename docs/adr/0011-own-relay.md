@@ -70,11 +70,23 @@ Trust and addresses are two records.
   - A second key would be one more thing to store, to sign and to rotate.
   - Nobody can use a signature of one kind as the other kind. TLS 1.3 signs a text with a fixed prefix of its own, and the address record gets a prefix of ours.
 - The cost: the relay key is online on the relay machine, without a passphrase. A thief of that machine can run a relay in the name of the person and sign false addresses. Such a relay sees what point 2 lists and can drop traffic. It reads no content and gets no identity. The person removes the key from the relay list with the root key.
-- rustls with the `ring` provider verifies Ed25519 (`rustls/src/crypto/ring/mod.rs`). Not checked: a relay that serves a certificate with an Ed25519 key, and our verifier against it. The first task that writes code checks this.
+- rustls with the `ring` provider verifies Ed25519 (`rustls/src/crypto/ring/mod.rs`). Task 4.1.2a checked the open point before it wrote code. A relay of `iroh-relay` 1.5.0 serves a self-signed certificate with an Ed25519 key. A verifier of ours takes the key from the certificate, compares it with the pinned key, and lets rustls verify the TLS 1.3 handshake signature. A node with that verifier picks the relay as its home relay. A node with another pinned key stays offline.
 - A device refuses another relay in three places:
   - Its relay map holds only addresses from valid records.
   - The TLS check refuses each key that is not in the relay list. The spike shows the effect: the node picks no home relay.
   - Its own code builds each address that it dials. Point 9 gives the details.
+
+Task 4.1.2a, part 1, made the two records and their storage. It has no network code.
+
+- The relay list is `RelayList`. Its bytes are: the format version `0x01`, the id of the person (32 bytes), the number of the root key (4 bytes), the version of the list (8 bytes), the count of the keys (1 byte), the relay keys (32 bytes each, sorted, each one time), the length of the signature (2 bytes) and the signature of the root key. The root key signs all bytes before the length with the tag `thenet/relay-list/v1`. A list holds at most 8 keys. It can hold none: that is how a person removes the last relay. The largest list has 8,496 bytes.
+- The address record is `AddressRecord`. Its bytes are: the format version `0x01`, the relay key (32 bytes), the sequence number (8 bytes), the count of the addresses (1 byte), the addresses, and the Ed25519 signature of the relay key (64 bytes). An address is the kind (`0x04` or `0x06`), the IP address (4 or 16 bytes) and the port (2 bytes). The relay key signs all bytes before the signature with the tag `thenet/relay-address/v1`. A record holds 1 to 4 different addresses. The largest record has 182 bytes.
+- An address is an IP address with a port. A record holds no domain name, so a device makes no DNS query for a relay. A person with a domain name puts its IP address into the record. A record refuses the port 0, an unspecified address, a multicast address and an IPv4 address in its IPv6 form.
+- The order of two lists is the number of the root key, then the version. A rotation of the root key signs the list again with the new key and the same version, in the same commit as the rotation bundle. So the new list replaces each list of an older root key. The revocation list does this in another way: a rotation gives it a version that is one higher.
+- A device that is behind a rotation keeps its list, because a root key of its key log signed it. It refuses the list of the new root key until it has the new key log. It never takes a list from outside that an old root key signed.
+- A list that leaves a relay key out removes that relay. The device drops the address record of the key in the same step. After that it refuses each record of the key, with each sequence number.
+- The root store makes the list with `RootStore::set_relays`. The call takes the whole set of keys and the passphrase of the store, and the version grows by one. The list is in `relays.list` of the root directory.
+- A device keeps the list in `node.relays` and the records in `node.addresses`, next to its key. `OwnRelays` loads them and holds only checked data. `net relay import` takes a list and records from files. Task 4.1.2b and the tests use it.
+- Recovery on a new machine: the kit of a helper has a place for its relay list. The recovery takes the newest list of the kits and signs it again with the new root key and the same version. Part 2 makes a helper put its list into the kit.
 
 ### 4. Reachability
 
@@ -87,6 +99,7 @@ A relay is a TCP listener. A node behind a router makes an outgoing connection, 
   - IPv6 with an inbound rule in the firewall of the router. The PCP code of `portmapper` takes only IPv4 addresses (`pcp.rs`), so the software cannot open an IPv6 rule. The person does it.
 - What does not work: carrier NAT without IPv6. The router of the provider takes no request from us. Two routers in a row have the same effect.
 - QUIC address discovery on the relay gives the other devices their outside UDP address. Without it they have only their local addresses and the address of a port mapping as candidates for a direct path. So the relay opens the UDP port too. Not checked in the spike.
+- Task 4.1.2a leaves QUIC address discovery off, and task 4.1.2b opens the UDP port. Until 4.1.2b, a direct path between two devices behind different NATs is not guaranteed, and their traffic goes through the relay.
 - The software cannot see from inside that the machine is reachable. It says what it knows:
   - No router answered, or the outside address of the mapping is a private or a carrier NAT address (`100.64.0.0/10`): "This machine cannot be a relay: no one outside your network can reach it."
   - A mapping exists: "A port is open on your router. This is not tested from outside."
@@ -97,7 +110,8 @@ A relay is a TCP listener. A node behind a router makes an outgoing connection, 
 
 An own relay does not find a device. Today `bind_public` in `net-core` uses `presets::N0`, also with the flag `--relay`. That preset publishes to the pkarr service of n0 and resolves through the DNS and pkarr services of n0 (`endpoint/presets.rs`, `N0`).
 
-- A device of a person already knows the node keys of the other devices: the rotation bundle holds their certificates. With the address records it knows the relays. So the address of an own device is its node key with each relay address of the person. Our code builds it. No lookup service is necessary.
+- A device of a person already knows the node keys of the other devices: the rotation bundle holds their certificates. With the address records it knows the relays. So our code builds the address of an own device, and no lookup service is necessary.
+- The address that a device dials is the node key of the other device with one URL for each relay key: the URL that the dialling device itself uses for that relay now. It is never the URL that the other device uses, and never two URLs of one relay. The reason: a relay routes by node key and keeps one active connection for each node key. iroh opens a connection to each relay URL of an address that it dials. A second connection of the same node to the same relay, under another address, takes the place of the first one, and the first one goes silent. A check before the code of 4.1.2a showed it: with two URLs of one relay in a dialled address, one exchange passed and the next 15 did not. With the own URL of the dialling device, all 16 passed, and each device had one connection.
 - The first version does this and nothing more. It finds the devices of the same person. It turns the n0 lookup off. It does not find a device of another person.
 - The DHT of part 2 publishes the address record of a person under a name that others can find. Two things wait for it: the first contact with another person, and a relay whose address changed while a device was away.
 
@@ -130,13 +144,14 @@ A home address can change each day. The new address record must reach the device
 
 - A device on the same local network: iroh 1.5.0 has no local discovery of its own. Its lookups are `MemoryLookup`, `DnsAddressLookup` and the pkarr ones (`address_lookup.rs`). mDNS is a separate crate, `iroh-mdns-address-lookup`, and it is not in the lock file. The first version writes the local address of the relay into the address record. That address changes less often. A new local address stays unsolved without mDNS, and mDNS is a new dependency to decide later.
 - A device that holds a connection to another own device: the record travels over that connection, as a revocation list does. This helps only while a connection is open. The Net keeps no permanent connections today.
-- A relay with several addresses: the record lists all of them, and each is an entry of the relay map. One address that still works carries the new record.
+- A relay with several addresses: the record lists all of them. A device uses one of them at a time for each relay key, because of the rule of point 5. It probes all addresses of the record at the same time with a request that runs the pinned TLS check, and it takes the first that answers with the right key. It probes again when that address stops answering and when its network changes. Part 2 of task 4.1.2a writes this. One address that still works carries the new record.
 - Two relays, at home and on a VPS: the home machine is also a device. It reaches the VPS relay and sends its new record through it. This is the answer that works without another party.
 - Public relays with consent: the devices meet on a public relay only to pass the new record. This needs the n0 lookup too, and n0 then sees what the threat model lists. It belongs to task 4.1.3.
 - By hand: the record is public and signed. The person can carry it as a text or a QR code. Not decided here.
 - One case stays unsolved until part 2. The person has one relay, at home, and gave no consent. The address changes while a device is away. That device finds nothing until it is at home again.
 - The first version works with a static address, a VPS or a domain name of the person. It works with IPv6 and a stable prefix. It works with a home relay and a second relay together.
 - It does not work behind carrier NAT without IPv6. It does not work with a single home relay whose address changes while devices are away.
+- Changed in task 4.1.2a: an address record holds no domain name. The person, or the relay of 4.1.2b, resolves the name and signs a record with the IP address.
 
 ### 9. A relay address from outside our lists
 
@@ -213,7 +228,9 @@ The task list is not in the repository, so this is a proposal.
 | Task | Content | Size |
 | --- | --- | --- |
 | 4.1.1 | This ADR and the spike | done |
-| 4.1.2a | The relay list, the address record, their sync, a node that runs on own relays with no lookup, the pinned TLS check, the hook, version 2 of the invite | large: public API and two file formats |
+| 4.1.2a, part 1 | The relay key, the relay list, the address record, their files, the signing in the root store, a rotation and a recovery that sign the list again, `net relay import` | done |
+| 4.1.2a, part 2 | The sync of the list and the records, a node that runs on own relays with no lookup, the pinned TLS check, the probe of the addresses, the hook | large |
+| 4.1.2a, part 3 | Version 2 of the invite, and the join through the relay or over the local address | medium |
 | 4.1.2b | The relay in `net-core` behind a feature, the access check, the token of an invite, the port mapping, the status texts, the command of `net` and the button of the app | large |
 | 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | done |
 | 4.1.3b | The order "own first", and the delivery of an address record through a public relay | medium |
@@ -237,4 +254,4 @@ What this means for the order:
 - With the own relay down, two devices on the same local network cannot open a new connection. They have no way to learn the local address of each other. mDNS (`iroh-mdns-address-lookup`) fixes this. It is a new dependency and a later decision. Pairing is the one exception, because the invite carries a local address.
 - The invite grows, and its QR code grows from version 6 to version 8 or 9.
 - A relay machine holds a relay key without a passphrase.
-- The relay list is one more signed file that a rotation of the root key must sign again.
+- The relay list is one more signed file that a rotation of the root key must sign again. Task 4.1.2a does it in the commit of the rotation, and a recovery does the same.

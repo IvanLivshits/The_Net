@@ -8,7 +8,7 @@ use std::{
 use zeroize::Zeroizing;
 
 use super::{
-    BUNDLE, CURRENT, DEVICES, KEY_LOG, PENDING, PHRASE, QUORUM, RECORD, REVOKED, RootMode,
+    BUNDLE, CURRENT, DEVICES, KEY_LOG, PENDING, PHRASE, QUORUM, RECORD, RELAYS, REVOKED, RootMode,
     RootStore, exists, rotate::enough,
 };
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
     phrase::RecoveryPhrase,
     quorum::QuorumState,
     recover::{LOGS_CONFLICT, NO_KITS, NOT_A_CANDIDATE, OWN_REVOKED, RecoveryKit, TWO_PERSONS},
+    relay::RelayList,
     revocation::RevocationList,
     root::RootKey,
     root_store::RotationReport,
@@ -53,6 +54,7 @@ pub struct RecoveryPlan {
     candidates: Vec<IssuedDevice>,
     revoked: Vec<NodeId>,
     version: u64,
+    relays: Option<RelayList>,
     own: NodeId,
     typed: bool,
 }
@@ -149,6 +151,16 @@ fn revoked(kits: &[RecoveryKit]) -> (Vec<NodeId>, u64) {
     (nodes, version)
 }
 
+fn relays(kits: &[RecoveryKit], log: &KeyLog) -> Option<RelayList> {
+    let mut newest: Option<&RelayList> = None;
+    for list in kits.iter().filter_map(|kit| kit.relays.as_ref()) {
+        if list.verify_stored(log).is_ok() && newest.is_none_or(|held| list.is_newer_than(held)) {
+            newest = Some(list);
+        }
+    }
+    newest.cloned()
+}
+
 fn candidates(kits: &[RecoveryKit], revoked: &[NodeId], own: NodeId) -> Vec<IssuedDevice> {
     let bundles = kits
         .iter()
@@ -232,6 +244,7 @@ impl RootStore {
             return Err(invalid(OWN_REVOKED));
         }
         let candidates = candidates(&kits, &revoked, own);
+        let relays = relays(&kits, &log);
 
         let shares = shares(kits, &log);
         let (revealed, threshold) = match shares.first().map(Share::threshold) {
@@ -264,6 +277,7 @@ impl RootStore {
             threshold,
             candidates,
             revoked,
+            relays,
             own,
             typed: phrase.typed(),
         })
@@ -353,6 +367,10 @@ impl RootStore {
         if !revoked.is_empty() {
             let list = RevocationList::sign(&revealed, &log, plan.version, revoked)?;
             files.push((REVOKED, list.to_canonical_bytes()));
+        }
+        if let Some(held) = &plan.relays {
+            let relays = RelayList::sign(&revealed, &log, held.version(), held.keys().to_vec())?;
+            files.push((RELAYS, relays.to_canonical_bytes()));
         }
         match &sets {
             Some((state, _)) => files.push((QUORUM, state.encode_for(self.recipe.test()))),

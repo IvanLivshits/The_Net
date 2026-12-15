@@ -9,6 +9,7 @@ use crate::{
     id::NodeId,
     own::Own,
     registry::Registry,
+    relay::RelayList,
     revocation::{self, RevocationList},
     shamir::{Share, os_random},
     share::{SEALED, ShareMessage, seal, unseal},
@@ -54,6 +55,7 @@ pub struct RecoveryKit {
     pub(crate) proof: DeviceProof,
     pub(crate) list: Option<RevocationList>,
     pub(crate) bundle: Option<RotationBundle>,
+    pub(crate) relays: Option<RelayList>,
     pub(crate) share: Option<Share>,
 }
 
@@ -217,6 +219,7 @@ pub(crate) fn open(
         proof,
         list,
         bundle,
+        relays: None,
         share,
     })
 }

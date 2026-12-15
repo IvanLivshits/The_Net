@@ -118,6 +118,7 @@ impl World {
             proof: self.proof(self.devices[place]),
             list: self.store.revocation_list().unwrap(),
             bundle: self.store.rotation_bundle().unwrap(),
+            relays: self.store.relay_list().unwrap(),
             share,
         }
     }
@@ -645,6 +646,7 @@ fn the_longest_log_is_used_and_logs_that_conflict_stop_the_recovery() {
         proof: proof_with(1, branch, other_node(seed)),
         list: None,
         bundle: None,
+        relays: None,
         share: None,
     };
     assert!(matches!(
@@ -717,4 +719,61 @@ fn a_crash_before_the_commit_leaves_no_root_directory() {
         store.recovery_plan(vec![world.kit(0)], own, &phrase()),
         Err(Error::RecordExists { .. })
     ));
+}
+
+#[test]
+fn a_recovery_signs_the_newest_relay_list_of_the_helpers_with_the_new_root_key() {
+    use crate::relay::{RelayKey, RelaySecret};
+
+    let relay = |seed: u8| RelaySecret::from_seed([seed; 32]).public();
+    let world = World::new("recover-relays", 2, None);
+    let older = world
+        .store
+        .set_relays(&[relay(7), relay(9)], Some(&pass()))
+        .unwrap();
+    let newer = world.store.set_relays(&[relay(9)], Some(&pass())).unwrap();
+    let stranger = World::new("recover-relays-stranger", 1, None);
+    let foreign = stranger
+        .store
+        .set_relays(&[relay(11)], Some(&pass()))
+        .unwrap();
+    let kit = |place: usize, relays: Option<&crate::relay::RelayList>| RecoveryKit {
+        relays: relays.cloned(),
+        ..world.kit(place)
+    };
+    let (own, keep) = (world.new_id(), world.devices.clone());
+    let recovered = |name_of: &str, kits: Vec<RecoveryKit>| {
+        let store = RootStore::cheap(&world.dir.file(name_of));
+        let plan = store.recovery_plan(kits, own, &phrase()).unwrap();
+        store
+            .recover(plan, &keep, name("laptop"), TIME + 1, &pass())
+            .unwrap();
+        store
+    };
+
+    let store = recovered("both", vec![kit(0, Some(&older)), kit(1, Some(&newer))]);
+    let log = store.key_log().unwrap();
+    let list = store.relay_list().unwrap().unwrap();
+    list.verify(&log).unwrap();
+    assert_eq!((list.root_seq(), list.version()), (2, 2));
+    assert_eq!(list.keys(), [relay(9)]);
+    assert!(list.is_newer_than(&newer));
+    assert!(matches!(
+        newer.verify(&log),
+        Err(Error::OutdatedRootSeq { .. })
+    ));
+    let keys: Vec<RelayKey> = vec![relay(7), relay(9)];
+    assert_eq!(store.set_relays(&keys, Some(&pass())).unwrap().version(), 3);
+
+    let store = recovered("one", vec![kit(0, Some(&older)), kit(1, None)]);
+    let list = store.relay_list().unwrap().unwrap();
+    assert_eq!((list.root_seq(), list.version()), (2, 1));
+    assert_eq!(list.keys().len(), 2);
+
+    let store = recovered("foreign", vec![kit(0, Some(&foreign))]);
+    assert_eq!(store.relay_list().unwrap(), None);
+
+    let store = recovered("none", vec![kit(0, None)]);
+    assert_eq!(store.relay_list().unwrap(), None);
+    assert!(!world.dir.file("none").join("relays.list").exists());
 }

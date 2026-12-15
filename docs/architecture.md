@@ -239,8 +239,10 @@ identity from an older version is asked one time at start, and the identity
 screen has the state and a way to change it. The bridge stops the node and
 starts it again after a change.
 
-Planned: own relays ([ADR 0011](adr/0011-own-relay.md)), lookup through the
-Mainline DHT (phase 1b) and mDNS for nodes on the same LAN.
+Own relays ([ADR 0011](adr/0011-own-relay.md)) have their records and their
+storage, and no node uses them yet: see "Own relays" below. Planned: a node on
+own relays, lookup through the Mainline DHT (phase 1b) and mDNS for nodes on
+the same LAN.
 
 ## Events
 
@@ -628,6 +630,19 @@ After the hello, a node can ping its peer:
 - The other node sends the same bytes back.
 - A request longer than 64 bytes is rejected.
 - Each side waits at most 5 seconds for the other.
+
+## Own relays
+
+A person can run relays of their own. Two signed records say which relays belong to the person and where they are. This part has no network code yet: a node does not read the records.
+
+- `RelayKey` is the public Ed25519 key of one relay. `RelaySecret` is the secret key, which stays on the relay machine. Neither is a node key or a root key. The text form of a relay key starts with `tnr_`.
+- `RelayList` holds the relay keys of a person and a version. The current root key signs it with the tag `thenet/relay-list/v1`. It holds at most 8 keys, sorted. `verify(log)` checks a list from outside: the current root key of the log must have signed it. `verify_stored(log)` checks a list that the device already holds: a root key of the log signed it, also an older one.
+- `AddressRecord` holds the addresses of one relay and a sequence number. The relay key signs it with the tag `thenet/relay-address/v1`. It holds 1 to 4 addresses. An address is an IP address with a port.
+- The order of two lists is the number of the root key, then the version. A rotation signs the list again with the new root key and the same version.
+- `OwnRelays` is what a device knows: the list and the newest record of each relay of the list. `take_list` and `take_record` are the only ways in, and they do the checks. A list that leaves a key out drops the record of that key. `is_usable` tells if the device holds a list and at least one record.
+- `RootStore::set_relays(keys, passphrase)` signs a new list with the next version, and `RootStore::relay_list` reads it. A rotation of the root key and a recovery on a new machine sign the list again.
+- `Locations::relays_file` and `addresses_file` name the two files of a device. `own_relays` reads them, `import_relays` takes a list and records from files, and `seed_relays` copies the list of the root directory to the root machine. `catch_up` calls it and reports it in `CaughtUp::relays_replaced`.
+- The layout of the bytes and the limits are in [ADR 0011](adr/0011-own-relay.md), point 3.
 
 ## Revocation sync
 

@@ -10,6 +10,7 @@ use crate::{
     error::{Error, Result},
     id::NodeId,
     identity::{DeviceReset, Identity},
+    relay::{AddressRecord, OwnRelays, RelayList},
     revocation::RevocationList,
     root_store::RootStore,
     services::PublicServices,
@@ -24,7 +25,9 @@ const BUNDLE: &str = "bundle";
 const SHARE: &str = "share";
 const PENDING_SHARES: &str = "pending-shares";
 const SERVICES: &str = "services";
-const BESIDE: [&str; 5] = [PROOF, REVOKED, BUNDLE, SHARE, SERVICES];
+const RELAYS: &str = "relays";
+const ADDRESSES: &str = "addresses";
+const BESIDE: [&str; 7] = [PROOF, REVOKED, BUNDLE, SHARE, SERVICES, RELAYS, ADDRESSES];
 
 /// Where The Net keeps the files of this machine when nobody names another place.
 ///
@@ -57,7 +60,7 @@ impl Locations {
     /// its name with the extension `proof`: `node.key` gives `node.proof`.
     ///
     /// The files that a node keeps next to its key have the extensions `proof`, `revoked`,
-    /// `bundle`, `share` and `services`. A key file that has one of them keeps its whole name, so
+    /// `bundle`, `share`, `services`, `relays` and `addresses`. A key file that has one of them keeps its whole name, so
     /// `node.proof` gives `node.proof.proof` and no file takes the place of another.
     pub fn proof_file(&self) -> PathBuf {
         let taken = self
@@ -111,6 +114,93 @@ impl Locations {
     /// runs keeps its old choice until it starts again.
     pub fn set_public_services(&self, choice: PublicServices) -> Result<()> {
         choice.store(&self.services_file())
+    }
+
+    /// The file with the relay list of the person. It lies next to the key file and has
+    /// the extension `relays`.
+    pub fn relays_file(&self) -> PathBuf {
+        self.proof_file().with_extension(RELAYS)
+    }
+
+    /// The file with the address records of the relays of the person. It lies next to the
+    /// key file and has the extension `addresses`.
+    pub fn addresses_file(&self) -> PathBuf {
+        self.proof_file().with_extension(ADDRESSES)
+    }
+
+    /// What this device knows about the relays of its person.
+    ///
+    /// The relay list is checked with the key log of the device proof. A device without a
+    /// proof knows no relay. A file that is damaged is an [`Error::InvalidRelayFile`].
+    pub fn own_relays(&self) -> Result<OwnRelays> {
+        match DeviceProof::load(&self.proof_file()) {
+            Ok(proof) => OwnRelays::load(&self.relays_file(), &self.addresses_file(), proof.log()),
+            Err(Error::ProofMissing { .. }) => Ok(OwnRelays::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Takes a relay list and address records from files, and stores them next to the key
+    /// of this node. Returns what the device knows after that.
+    ///
+    /// `list` holds the canonical bytes of a relay list, and each file of `records` holds
+    /// the canonical bytes of one address record. The checks are those of
+    /// [`OwnRelays::take_list`] and [`OwnRelays::take_record`], with the key log of the
+    /// device proof. A list or a record that the device already holds is not an error.
+    /// On an error nothing is stored. A device without a proof gives
+    /// [`Error::ProofMissing`].
+    pub fn import_relays(&self, list: &Path, records: &[PathBuf]) -> Result<OwnRelays> {
+        let proof = DeviceProof::load(&self.proof_file())?;
+        let (list_file, records_file) = (self.relays_file(), self.addresses_file());
+        let mut relays = OwnRelays::load(&list_file, &records_file, proof.log())?;
+
+        let list = RelayList::load(list)?.ok_or_else(|| Error::ReadFile {
+            path: list.to_path_buf(),
+            source: std::io::ErrorKind::NotFound.into(),
+        })?;
+        if relays.list() != Some(&list) {
+            relays.take_list(list, proof.log())?;
+        }
+        for path in records {
+            let record = AddressRecord::load(path)?;
+            if !relays.records().contains(&record) {
+                relays.take_record(record)?;
+            }
+        }
+        relays.store(&list_file, &records_file)?;
+        Ok(relays)
+    }
+
+    /// Stores the relay list of the root directory next to the key of this node, if it
+    /// replaces the list that the node holds. Tells if it stored the list.
+    ///
+    /// Nothing is stored for a node without a proof, for a proof of another node and for a
+    /// proof whose key log is not the key log of the list.
+    pub fn seed_relays(&self, store: &RootStore, own: NodeId) -> Result<bool> {
+        let Some(list) = store.relay_list()? else {
+            return Ok(false);
+        };
+        let proof = match DeviceProof::load(&self.proof_file()) {
+            Ok(proof) => proof,
+            Err(Error::ProofMissing { .. }) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if proof.cert().node() != own {
+            return Ok(false);
+        }
+        let (list_file, records_file) = (self.relays_file(), self.addresses_file());
+        let mut relays = OwnRelays::load(&list_file, &records_file, proof.log())?;
+        match relays.take_list(list, proof.log()) {
+            Ok(()) => {}
+            Err(
+                Error::RelayListNotNewer { .. }
+                | Error::UnknownRootSeq(_)
+                | Error::OutdatedRootSeq { .. },
+            ) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        relays.store(&list_file, &records_file)?;
+        Ok(true)
     }
 
     /// The directory of the root machine with the shares that wait for their devices.
@@ -182,6 +272,7 @@ impl Locations {
         Ok(CaughtUp {
             proof_replaced,
             list: self.seed_list(store, own)?,
+            relays_replaced: self.seed_relays(store, own)?,
         })
     }
 
@@ -278,6 +369,8 @@ impl Locations {
         let reset = Identity::reset(&self.key_file, &self.proof_file(), &self.revocation_file())?;
         let _ = std::fs::remove_file(self.bundle_file());
         let _ = std::fs::remove_file(self.share_file());
+        let _ = std::fs::remove_file(self.relays_file());
+        let _ = std::fs::remove_file(self.addresses_file());
         Ok(reset)
     }
 
@@ -310,6 +403,8 @@ pub struct CaughtUp {
     pub proof_replaced: bool,
     /// The revocation list that was stored next to the key of this node, if one was.
     pub list: Option<RevocationList>,
+    /// The relay list of this node was replaced with the relay list of the root directory.
+    pub relays_replaced: bool,
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {

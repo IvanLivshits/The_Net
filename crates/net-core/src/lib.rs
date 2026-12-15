@@ -39,6 +39,7 @@ mod recover;
 mod recover_tests;
 mod recovery;
 mod registry;
+mod relay;
 mod revocation;
 mod root;
 mod root_store;
@@ -76,6 +77,7 @@ pub use phrase::RecoveryPhrase;
 pub use probe::{Probe, ProbeStatus};
 pub use quorum::{CollectedShares, QuorumState, ShareCall};
 pub use recover::RecoveryKit;
+pub use relay::{AddressRecord, OwnRelays, RelayKey, RelayList, RelaySecret};
 pub use revocation::RevocationList;
 pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};
 pub use root_store::{
