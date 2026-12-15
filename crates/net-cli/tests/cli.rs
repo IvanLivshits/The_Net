@@ -312,6 +312,28 @@ fn the_first_run_reports_the_new_key_file_and_later_runs_do_not() {
 
 #[cfg(unix)]
 #[test]
+fn the_command_runs_with_the_small_main_stack_of_windows() {
+    let dir = TempDir::new("small-stack");
+    let key_file = dir.file("node.key");
+    let binary = env!("CARGO_BIN_EXE_net");
+
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -s 1024 && exec \"$0\" \"$@\""])
+        .arg(binary)
+        .arg("--key-file")
+        .arg(&key_file)
+        .arg("id")
+        .env_remove("NET_KEY_FILE")
+        .env_remove("NET_ROOT_DIR")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(!stdout(&output).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
 fn id_creates_the_directory_of_the_key_for_the_owner_only() {
     use std::os::unix::fs::PermissionsExt;
 

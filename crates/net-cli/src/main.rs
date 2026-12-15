@@ -96,8 +96,24 @@ use crate::{
     },
 };
 
-#[tokio::main]
-async fn main() -> Result<()> {
+const MAIN_STACK: usize = 8 * 1024 * 1024;
+
+fn main() -> Result<()> {
+    let main = std::thread::Builder::new()
+        .stack_size(MAIN_STACK)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(Box::pin(run()))
+        })?;
+    match main.join() {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+async fn run() -> Result<()> {
     fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .init();
