@@ -119,6 +119,7 @@ impl World {
             list: self.store.revocation_list().unwrap(),
             bundle: self.store.rotation_bundle().unwrap(),
             relays: self.store.relay_list().unwrap(),
+            records: Vec::new(),
             share,
         }
     }
@@ -156,6 +157,8 @@ impl World {
             share_file: share,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
         .unwrap()
@@ -647,6 +650,7 @@ fn the_longest_log_is_used_and_logs_that_conflict_stop_the_recovery() {
         list: None,
         bundle: None,
         relays: None,
+        records: Vec::new(),
         share: None,
     };
     assert!(matches!(
@@ -776,4 +780,121 @@ fn a_recovery_signs_the_newest_relay_list_of_the_helpers_with_the_new_root_key()
     let store = recovered("none", vec![kit(0, None)]);
     assert_eq!(store.relay_list().unwrap(), None);
     assert!(!world.dir.file("none").join("relays.list").exists());
+}
+
+#[tokio::test]
+async fn a_recovered_machine_runs_on_the_relay_that_the_helper_gave() {
+    use crate::{
+        Locations, OwnRelayState,
+        relay::{OwnRelays, testing::TestRelay},
+    };
+
+    let world = World::new("recover-own-relay", 1, None);
+    let relay = TestRelay::spawn(7).await;
+    let old = world
+        .store
+        .set_relays(&[relay.key()], Some(&pass()))
+        .unwrap();
+    let mut known = OwnRelays::default();
+    known
+        .take_list(old.clone(), &world.store.key_log().unwrap())
+        .unwrap();
+    known.take_record(relay.record(3)).unwrap();
+    let helper_proof = world.proof(world.devices[0]);
+    let helper_bundle = world.store.rotation_bundle().unwrap();
+    let helper_config = |discovery: Discovery| {
+        let identity = Identity::load_or_create(&world.key_file(0)).unwrap();
+        NodeConfig {
+            proof: Some(helper_proof.clone()),
+            identity,
+            discovery,
+            port: None,
+            revocation: None,
+            revocation_file: None,
+            proof_file: None,
+            bundle: helper_bundle.clone(),
+            bundle_file: None,
+            share_file: None,
+            pending_shares: None,
+            registry_dir: None,
+            relays: known.clone(),
+            relays_files: None,
+        }
+    };
+    let helper = Node::bind(helper_config(Discovery::Local(world.directory.clone())))
+        .await
+        .unwrap();
+    world.lose_the_root_machine();
+    let new = world.new_machine().await;
+    let own = new.id();
+    let store = world.new_store();
+
+    let kit = help(&helper, &new).await;
+    new.close().await;
+    helper.close().await;
+    let plan = store.recovery_plan(vec![kit], own, &phrase()).unwrap();
+    let records = plan.address_records().to_vec();
+    assert_eq!(records, [relay.record(3)]);
+    store
+        .recover(plan, &[world.devices[0]], name("laptop"), TIME + 1, &pass())
+        .unwrap();
+
+    let list = store.relay_list().unwrap().unwrap();
+    list.verify(&store.key_log().unwrap()).unwrap();
+    assert_eq!((list.root_seq(), list.version()), (2, old.version()));
+    assert_eq!(list.keys(), [relay.key()]);
+
+    let locations = Locations {
+        key_file: world.dir.file("new.key"),
+        root_dir: world.dir.file("new-root"),
+    };
+    let bundle = store.rotation_bundle().unwrap().unwrap();
+    let proof = bundle.proof_for(own).unwrap();
+    proof.install(&locations.proof_file(), &own).unwrap();
+    assert_eq!(locations.keep_records(&records).unwrap(), 0);
+    assert!(locations.catch_up(&store, own).unwrap().relays_replaced);
+    assert_eq!(locations.keep_records(&records).unwrap(), 1);
+    assert_eq!(locations.keep_records(&records).unwrap(), 0);
+    let stranger = crate::relay::AddressRecord::sign(
+        &crate::relay::testing::secret(9),
+        1,
+        &["203.0.113.9:443".parse().unwrap()],
+    )
+    .unwrap();
+    assert_eq!(locations.keep_records(&[stranger]).unwrap(), 0);
+
+    let identity = Identity::load_or_create(&locations.key_file).unwrap();
+    let config = locations
+        .node_config(identity, Discovery::default())
+        .unwrap();
+    assert!(matches!(config.discovery, Discovery::OwnRelays));
+    assert_eq!(config.relays.list(), Some(&list));
+    assert_eq!(config.relays.records(), [relay.record(3)]);
+    let machine = Node::bind(config).await.unwrap();
+    let behind = Node::bind(helper_config(Discovery::OwnRelays))
+        .await
+        .unwrap();
+    let online = async {
+        while machine.own_relay_state() != Some(OwnRelayState::Online)
+            || behind.own_relay_state() != Some(OwnRelayState::Online)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), online)
+        .await
+        .expect("the relay did not answer");
+
+    catch_up(&behind, &machine, 2).await;
+    let _open = behind.dial(machine.id()).await.unwrap();
+    let taking = async {
+        while behind.own_relays().list() != Some(&list) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), taking)
+        .await
+        .expect("the device did not take the list of the new root key");
+    assert_eq!(behind.own_relays().records(), [relay.record(3)]);
+    assert!(relay.saw(machine.id()) && relay.saw(behind.id()));
 }

@@ -633,6 +633,7 @@ body {
 }
 
 .node-state.online .node-mark,
+.node-state.ownrelay .node-mark,
 .node-state.local .node-mark {
   background: var(--muted);
 }

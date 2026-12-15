@@ -2,7 +2,7 @@ use std::{io, path::Path, time::Duration};
 
 use net_core::{
     Access, BackupInfo, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId,
-    OpenDirectory, PersonId, RevocationList, RootMode, RootSlot, RootStatus, Route,
+    OpenDirectory, OwnRelayState, PersonId, RevocationList, RootMode, RootSlot, RootStatus, Route,
 };
 
 use crate::status::next_key_text;
@@ -332,6 +332,13 @@ pub fn status_text(status: &RootStatus, dir: &Path) -> String {
     )
 }
 
+pub fn relay_addresses_not_kept(error: &Error) -> String {
+    format!(
+        "note: the addresses of your relays were not stored on this machine: {error}. \
+         Bring them with `net relay import`."
+    )
+}
+
 pub fn event_line(event: &NetEvent) -> Option<String> {
     let line = match event {
         NetEvent::LocalMode => {
@@ -438,6 +445,25 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
             "[!] recovery share not moved with {}: {reason}",
             peer.short()
         ),
+        NetEvent::OwnRelayOnline { relays } => {
+            let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
+            format!("own relay: {}", relays.join(", "))
+        }
+        NetEvent::OwnRelayUnreachable => {
+            format!("warning: {}", OwnRelayState::Unreachable.explain())
+        }
+        NetEvent::OwnRelaysUpdated { from: Some(peer) } => {
+            format!(
+                "relay list and relay addresses updated from {}",
+                peer.short()
+            )
+        }
+        NetEvent::OwnRelaysUpdated { from: None } => {
+            "relay list and relay addresses updated from the files of this device".to_string()
+        }
+        NetEvent::OwnRelaySyncFailed { peer, reason } => {
+            format!("[!] relay list not taken from {}: {reason}", peer.short())
+        }
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
         NetEvent::RouteOpened { peer, route } => {
             format!("  [{}] path opened   {}", peer.short(), route_text(route))
@@ -1422,6 +1448,45 @@ mod tests {
         assert_eq!(
             line(NetEvent::LocalMode),
             "local mode: only nodes of the same local directory find this one"
+        );
+    }
+
+    #[test]
+    fn the_events_of_own_relays_have_their_lines() {
+        use net_core::RelaySecret;
+
+        let relay = RelaySecret::generate().unwrap().public();
+        assert_eq!(
+            line(NetEvent::OwnRelayOnline {
+                relays: vec![relay]
+            }),
+            format!("own relay: {relay}")
+        );
+        assert_eq!(
+            line(NetEvent::OwnRelayUnreachable),
+            "warning: Your own relay does not answer. \
+             Your devices cannot reach each other until it answers."
+        );
+        assert_eq!(
+            line(NetEvent::OwnRelaysUpdated { from: Some(peer()) }),
+            format!(
+                "relay list and relay addresses updated from {}",
+                peer().short()
+            )
+        );
+        assert_eq!(
+            line(NetEvent::OwnRelaysUpdated { from: None }),
+            "relay list and relay addresses updated from the files of this device"
+        );
+        assert_eq!(
+            line(NetEvent::OwnRelaySyncFailed {
+                peer: peer(),
+                reason: "the relay list is not valid"
+            }),
+            format!(
+                "[!] relay list not taken from {}: the relay list is not valid",
+                peer().short()
+            )
         );
     }
 

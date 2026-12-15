@@ -14,6 +14,7 @@ use crate::{
     paths::current_route,
     ping::ping,
     registry::Entry,
+    relay::net::Relays,
 };
 
 pub(crate) const AT_ONCE: usize = 8;
@@ -141,8 +142,13 @@ where
     probes
 }
 
-pub(crate) async fn probe_one(endpoint: Endpoint, hello: Arc<Hello>, id: NodeId) -> ProbeStatus {
-    tokio::time::timeout(ONE_LIMIT, check(&endpoint, &hello, id))
+pub(crate) async fn probe_one(
+    endpoint: Endpoint,
+    relays: Arc<Relays>,
+    hello: Arc<Hello>,
+    id: NodeId,
+) -> ProbeStatus {
+    tokio::time::timeout(ONE_LIMIT, check(&endpoint, &relays, &hello, id))
         .await
         .unwrap_or(Err(NO_ANSWER))
         .unwrap_or_else(ProbeStatus::Offline)
@@ -158,11 +164,12 @@ impl Drop for Closing {
 
 async fn check(
     endpoint: &Endpoint,
+    relays: &Relays,
     hello: &Hello,
     id: NodeId,
 ) -> Result<ProbeStatus, &'static str> {
-    let (conn, _entry) = match greeted(endpoint, hello, id).await? {
-        Err(refusal) if refusal.is_catch_up() => greeted(endpoint, hello, id).await?,
+    let (conn, _entry) = match greeted(endpoint, relays, hello, id).await? {
+        Err(refusal) if refusal.is_catch_up() => greeted(endpoint, relays, hello, id).await?,
         outcome => outcome,
     }
     .map_err(|refusal| reason(&refusal))?;
@@ -182,11 +189,13 @@ async fn check(
 
 pub(crate) async fn greeted(
     endpoint: &Endpoint,
+    relays: &Relays,
     hello: &Hello,
     id: NodeId,
 ) -> Result<Result<(Closing, Entry), Refusal>, &'static str> {
+    let address = relays.dial_address(id).await.map_err(|_| NO_ANSWER)?;
     let conn = endpoint
-        .connect(id.endpoint_id(), ALPN)
+        .connect(address, ALPN)
         .await
         .map_err(|_| NO_ANSWER)?;
     let conn = Closing(conn);
@@ -277,6 +286,8 @@ mod tests {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
         .unwrap()
@@ -578,6 +589,8 @@ mod tests {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
         .unwrap()

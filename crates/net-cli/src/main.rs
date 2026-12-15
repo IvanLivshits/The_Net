@@ -55,7 +55,8 @@ use crate::{
         dial_refusal, ends_the_node, event_line, export_warning, file_exists, identity_exists,
         import_notice, import_prompt, input_refusal, install_notice, issue_notice, not_replaced,
         open_directory_warning, passphrase_refusal, peer_line, person_line, ping_line,
-        revoked_line, root_refusal, save_refusal, show_text, stale_question, status_text,
+        relay_addresses_not_kept, revoked_line, root_refusal, save_refusal, show_text,
+        stale_question, status_text,
     },
     pair::{
         Console, NEW_FALLBACK, Own, ROOT_FALLBACK, confirmed, deadline, host, host_name, issuer,
@@ -1534,6 +1535,7 @@ fn recover_here(
 
     let passphrase = choose().map_err(ask_failed)?;
     let before = plan.mode();
+    let records = plan.address_records().to_vec();
     let report = store
         .recover(plan, &keep, name, issued_at, &passphrase)
         .map_err(refuse_recover)?;
@@ -1544,6 +1546,9 @@ fn recover_here(
         .ok_or_else(|| anyhow!(NO_BUNDLE))?;
     proof.install(path, &own).map_err(refuse_proof)?;
     own_files(dir, key_file, own);
+    if let Err(error) = beside(key_file).keep_records(&records) {
+        eprintln!("{}", relay_addresses_not_kept(&error));
+    }
     let after = store.mode().map_err(refuse)?;
     eprintln!("{}", recovered_notice(&report, before, after, dir));
     Ok(())

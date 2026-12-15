@@ -172,6 +172,8 @@ impl World {
             share_file: share,
             pending_shares: root.then(|| self.store.pending_shares()),
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
         .unwrap()

@@ -4436,6 +4436,33 @@ impl Relays {
 }
 
 #[test]
+fn a_device_with_own_relays_does_not_need_the_public_relays() {
+    let relays = relays("relay-own-mode", 1);
+    let other = node_id(&relays.machine.dir.file("other.key"));
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().to_string()
+    };
+    let list = relays.list(&[0]);
+
+    assert!(relays.import(&list, &[]).status.success());
+    let without_record = relays.machine.run(&["dial", &other]);
+    assert_eq!(stderr(&without_record), SERVICES_OFF);
+
+    let record = relays.record(0, 1, &[&closed]);
+    assert!(relays.import(&list, &[&record]).status.success());
+    let output = relays.machine.run(&["dial", &other]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("no own relay answers"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!stderr(&output).contains("public relays"));
+}
+
+#[test]
 fn relay_import_stores_the_list_and_the_records_next_to_the_key() {
     let relays = relays("relay-import", 2);
     let list = relays.list(&[0, 1]);

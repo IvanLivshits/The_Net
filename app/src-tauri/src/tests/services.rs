@@ -1,11 +1,14 @@
 use std::fs;
 
-use net_core::{Discovery, LocalDirectory, PublicServices};
+use net_core::{
+    AddressRecord, Discovery, LocalDirectory, NetEvent, OwnRelayState, Passphrase, PublicServices,
+    RelaySecret,
+};
 
 use super::{PASSPHRASE, names, pairing::Machine, secret};
 use crate::{
     bridge::services_of,
-    session::{AppEvent, NodeState},
+    session::{AppEvent, NodeState, message_of, state_of},
 };
 
 const OFF: &str = "The public relays and the lookup service are off for this device.";
@@ -199,4 +202,80 @@ fn the_choice_and_the_state_cross_the_bridge_as_plain_words() {
         .unwrap(),
         r#"{"kind":"node","state":"norelay","message":null}"#
     );
+}
+
+#[test]
+fn the_states_of_own_relays_cross_the_bridge_with_the_sentences_of_the_core() {
+    let relay = RelaySecret::generate().unwrap().public();
+    let online = state_of(&NetEvent::OwnRelayOnline {
+        relays: vec![relay],
+    });
+    let down = state_of(&NetEvent::OwnRelayUnreachable);
+
+    assert_eq!(online, Some(NodeState::OwnRelay));
+    assert_eq!(down, Some(NodeState::OwnRelayDown));
+    assert_eq!(
+        message_of(NodeState::OwnRelay).as_deref(),
+        Some(OwnRelayState::Online.explain())
+    );
+    assert_eq!(
+        message_of(NodeState::OwnRelayDown).as_deref(),
+        Some(OwnRelayState::Unreachable.explain())
+    );
+    assert_eq!(
+        message_of(NodeState::NoRelay).as_deref(),
+        Some(PublicServices::explain(Some(PublicServices::Off)))
+    );
+    assert_eq!(message_of(NodeState::Online), None);
+    assert_eq!(
+        serde_json::to_value(NodeState::OwnRelay).unwrap(),
+        "ownrelay"
+    );
+    assert_eq!(
+        serde_json::to_value(NodeState::OwnRelayDown).unwrap(),
+        "ownrelaydown"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_with_own_relays_runs_on_them_without_the_public_relays() {
+    let mut desk = public("services-own-relay").rooted().await;
+    states_until(&mut desk, NodeState::NoRelay).await;
+    desk.session.stop().await;
+
+    let relay = RelaySecret::generate().unwrap();
+    let (store, locations) = (desk.dir.small(), desk.locations());
+    store
+        .set_relays(&[relay.public()], Some(&Passphrase::new(PASSPHRASE.into())))
+        .unwrap();
+    assert!(locations.seed_relays(&store, desk.node()).unwrap());
+    let closed = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap()
+    };
+    let record = AddressRecord::sign(&relay, 1, &[closed]).unwrap();
+    assert_eq!(locations.keep_records(&[record]).unwrap(), 1);
+
+    desk.session.start().await;
+    let down = desk
+        .event(|event| {
+            matches!(
+                event,
+                AppEvent::Node {
+                    state: NodeState::OwnRelayDown | NodeState::NoRelay,
+                    ..
+                }
+            )
+        })
+        .await;
+
+    assert_eq!(
+        down,
+        AppEvent::Node {
+            state: NodeState::OwnRelayDown,
+            message: Some(OwnRelayState::Unreachable.explain().to_string()),
+        }
+    );
+    assert_eq!(desk.session.services().await.unwrap().choice, "unset");
+    desk.session.stop().await;
 }

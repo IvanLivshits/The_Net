@@ -105,6 +105,8 @@ describe("the texts of the app", () => {
       "local",
       "offline",
       "norelay",
+      "ownrelay",
+      "ownrelaydown",
       "failed",
       "removed",
     ] as const;
@@ -113,6 +115,14 @@ describe("the texts of the app", () => {
     expect(new Set(texts).size).toBe(states.length);
     expect(nodeText("online", null)).toBe("Online through public relays");
     expect(nodeText("norelay", null)).toBe("No relay: your devices cannot reach each other");
+    expect(nodeText("ownrelay", null)).toBe("Online through your own relay");
+    expect(nodeText("ownrelay", "This device is online through your own relay.")).toBe(
+      "This device is online through your own relay",
+    );
+    expect(nodeText("ownrelaydown", null)).toBe("Your own relay does not answer");
+    expect(nodeText("ownrelaydown", "Your own relay does not answer. A second sentence.")).toBe(
+      "Your own relay does not answer. A second sentence",
+    );
     expect(nodeText("norelay", "No relay: a sentence of the core.")).toBe(
       "No relay: a sentence of the core",
     );

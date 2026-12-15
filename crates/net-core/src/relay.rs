@@ -732,7 +732,17 @@ fn broken(path: &Path, source: Error) -> Error {
     }
 }
 
+pub(crate) mod net;
 #[cfg(test)]
 mod store_tests;
+pub(crate) mod tls;
+
+pub use net::OwnRelayState;
+
+#[cfg(test)]
+pub(crate) mod testing;
+
+#[cfg(test)]
+mod net_tests;
 #[cfg(test)]
 mod tests;

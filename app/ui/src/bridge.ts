@@ -22,6 +22,8 @@ export type NodeState =
   | "local"
   | "offline"
   | "norelay"
+  | "ownrelay"
+  | "ownrelaydown"
   | "failed"
   | "removed";
 

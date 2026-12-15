@@ -6,7 +6,8 @@ use std::{
 
 use net_core::{
     DeviceActions, DeviceName, DeviceRole, Discovery, Error, Events, Identity, Invite, Locations,
-    NetEvent, Node, NodeId, PairSide, Passphrase, ProbeStatus, PublicServices, RootStore, Route,
+    NetEvent, Node, NodeId, OwnRelayState, PairSide, Passphrase, ProbeStatus, PublicServices,
+    RootStore, Route,
 };
 use serde::Serialize;
 use tokio::{
@@ -48,6 +49,8 @@ pub enum NodeState {
     Local,
     Offline,
     NoRelay,
+    OwnRelay,
+    OwnRelayDown,
     Failed,
     Removed,
 }
@@ -156,15 +159,27 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
-fn state_of(event: &NetEvent) -> Option<NodeState> {
+pub(crate) fn state_of(event: &NetEvent) -> Option<NodeState> {
     match event {
         NetEvent::LocalMode => Some(NodeState::Local),
         NetEvent::Online { .. } => Some(NodeState::Online),
         NetEvent::RelayUnreachable => Some(NodeState::Offline),
         NetEvent::PublicServicesOff => Some(NodeState::NoRelay),
+        NetEvent::OwnRelayOnline { .. } => Some(NodeState::OwnRelay),
+        NetEvent::OwnRelayUnreachable => Some(NodeState::OwnRelayDown),
         NetEvent::ThisDeviceRevoked { .. } => Some(NodeState::Removed),
         _ => None,
     }
+}
+
+pub(crate) fn message_of(state: NodeState) -> Option<String> {
+    let text = match state {
+        NodeState::NoRelay => PublicServices::explain(Some(PublicServices::Off)),
+        NodeState::OwnRelay => OwnRelayState::Online.explain(),
+        NodeState::OwnRelayDown => OwnRelayState::Unreachable.explain(),
+        _ => return None,
+    };
+    Some(text.to_string())
 }
 
 fn role_of(role: &str) -> Option<DeviceRole> {
@@ -672,9 +687,7 @@ async fn watch(mut events: Events, session: Weak<Session>) {
             return;
         };
         if let Some(state) = state_of(&event) {
-            let message = matches!(state, NodeState::NoRelay)
-                .then(|| PublicServices::explain(Some(PublicServices::Off)).to_string());
-            session.set_state(state, message);
+            session.set_state(state, message_of(state));
         }
         if matches!(event, NetEvent::DeviceRecorded { .. }) {
             session.emit(AppEvent::Devices);

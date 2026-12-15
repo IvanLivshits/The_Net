@@ -189,7 +189,7 @@ export function App() {
       </StepScreen>
     );
   }
-  if (askOnce(identity, services)) {
+  if (askOnce(identity, services, node.state)) {
     return (
       <StepScreen>
         <Consent services={services} problem={problem} choose={choose} onAnswered={() => {}} />

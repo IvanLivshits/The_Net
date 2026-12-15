@@ -2861,6 +2861,8 @@ dependencies = [
  "iroh",
  "ml-dsa",
  "n0-future",
+ "rustls",
+ "rustls-webpki",
  "sha2",
  "subtle",
  "thiserror 2.0.21",

@@ -25,6 +25,7 @@ use crate::{
     pair::Pairing,
     ping::PEER_TIMEOUT,
     registry::{REVOKED, Registry, Replaced},
+    relay::net::Relays,
     revocation::{MAX_BYTES, RevocationList},
     service::{BUNDLE, CLOSED_STREAM, SYNC},
 };
@@ -111,6 +112,7 @@ pub(crate) struct Syncer {
     pub(crate) pairing: Arc<Pairing>,
     pub(crate) events: broadcast::Sender<NetEvent>,
     pub(crate) approver: lend::Approver,
+    pub(crate) relays: Arc<Relays>,
 }
 
 impl Syncer {
@@ -242,6 +244,7 @@ impl Syncer {
     pub(crate) async fn greeted(self: Arc<Self>, conn: Connection, peer: NodeId) {
         self.clone().offer(conn.clone(), peer).await;
         self.clone().offer_bundle(conn.clone(), peer).await;
+        self.clone().offer_relays(conn.clone(), peer).await;
         self.offer_share(conn, peer).await;
     }
 
@@ -549,6 +552,7 @@ async fn version(recv: &mut RecvStream) -> Outcome<u64> {
 }
 
 pub(crate) mod lend;
+pub(crate) mod relays;
 mod shares;
 
 #[cfg(test)]
@@ -586,7 +590,7 @@ mod tests {
         revocation::{MAX_BYTES, RevocationList},
         root::RootKey,
         rotation::KeyLog,
-        service::{BUNDLE, PING, SHARE, SHARE_REQUEST, SYNC, UNKNOWN_SERVICE},
+        service::{BUNDLE, PING, RELAYS, SHARE, SHARE_REQUEST, SYNC, UNKNOWN_SERVICE},
     };
 
     const ALICE: u8 = 1;
@@ -642,6 +646,8 @@ mod tests {
                 share_file: None,
                 pending_shares: None,
                 registry_dir: None,
+                relays: Default::default(),
+                relays_files: None,
             })
             .await
             .unwrap()
@@ -1084,7 +1090,7 @@ mod tests {
         };
 
         let conn = raw(&dialer, &listener).await;
-        for service in [0x00, 0x06, 0xff] {
+        for service in [0x00, 0x07, 0xff] {
             let (mut send, mut recv) = conn.open_bi().await.unwrap();
             send.write_all(&[service, 1, 2, 3]).await.unwrap();
             let rest = within(recv.read_to_end(64)).await;
@@ -1092,8 +1098,8 @@ mod tests {
             ping(&conn, u32::from(service)).await.unwrap();
         }
         assert_eq!(
-            [PING, SYNC, BUNDLE, SHARE, SHARE_REQUEST],
-            [0x01, 0x02, 0x03, 0x04, 0x05]
+            [PING, SYNC, BUNDLE, SHARE, SHARE_REQUEST, RELAYS],
+            [0x01, 0x02, 0x03, 0x04, 0x05, 0x06]
         );
 
         let plain = world.node_of(Identity::generate(), None, None, None).await;

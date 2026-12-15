@@ -86,7 +86,28 @@ Task 4.1.2a, part 1, made the two records and their storage. It has no network c
 - A list that leaves a relay key out removes that relay. The device drops the address record of the key in the same step. After that it refuses each record of the key, with each sequence number.
 - The root store makes the list with `RootStore::set_relays`. The call takes the whole set of keys and the passphrase of the store, and the version grows by one. The list is in `relays.list` of the root directory.
 - A device keeps the list in `node.relays` and the records in `node.addresses`, next to its key. `OwnRelays` loads them and holds only checked data. `net relay import` takes a list and records from files. Task 4.1.2b and the tests use it.
-- Recovery on a new machine: the kit of a helper has a place for its relay list. The recovery takes the newest list of the kits and signs it again with the new root key and the same version. Part 2 makes a helper put its list into the kit.
+- Recovery on a new machine: the kit of a helper has a place for its relay list. The recovery takes the newest list of the kits and signs it again with the new root key and the same version.
+
+Task 4.1.2a, part 2, made the node that runs on own relays.
+
+- The mode is `Discovery::OwnRelays`. `Locations::node_config` chooses it when the device holds a valid list and at least one address record. It then ignores the choice for the public services: the node uses only the own relays, also when the public services are on. Without a list, or without a record, a node starts as after task 4.1.3a.
+- The list and the records are in `NodeConfig::relays`, and their files are in `NodeConfig::relays_files`. They are not inside the `Discovery` value, because each node keeps and spreads them. A node on the public relays does it too, and so does a node of a test with a local directory.
+- The endpoint starts with an empty relay map, with no lookup service and with no port mapping. The node makes no DNS query: a relay URL is `https://` with an IP address and a port.
+- The TLS check is a verifier of ours. It reads the key of the certificate through `rustls-webpki`. It accepts only an Ed25519 key that is on the relay list. It ignores the name. It refuses TLS 1.2. It accepts only the Ed25519 signature scheme, and `rustls::crypto::verify_tls13_signature` verifies the handshake signature. A key that matches is never enough alone.
+- Each key of the list is good for each address. The verifier reads the keys of the list at each handshake. So a list that leaves a key out stops the trust in that key at once.
+- The probe: for each relay key, the node opens a TLS 1.3 connection to all addresses of the record at the same time. The check is the same, with one pinned key. It sends no HTTP request. So the relay sees no node key and registers no client: a test counts the clients of the relay. The first address that answers becomes the active URL of that relay, and the node puts it into the relay map. An address has 10 seconds.
+- The node probes each active address again every 30 seconds. It also does this when its own addresses change, when the state of its relay connection changes, and when the list or the records change. An address that does not answer leaves the relay map, and the node probes all addresses of the record again. While a relay has no active address, the pause grows from 1 second to 60 seconds.
+- When the node leaves a relay URL, it closes each connection whose route is that URL. The reason: iroh keeps the old route of an open connection to a peer, and a new dial to that peer fails while the old connection is open. A test showed it. So after a move to another address of the relay, the open connections end and a new dial works. The node does not dial again by itself.
+- The dialling rule of point 5 is in one function. It builds each address that the node dials: the node key with the active URL of each relay. `dial`, the probe of devices, the request for a share, `join` and `recover` use it. With no active URL, a dial fails with `Error::OwnRelayUnreachable` and makes no connection.
+- The hook: `before_connect` of iroh gets the address that our code passes, before any lookup. The hook refuses each address with a relay URL that is not an active URL of the node. A test dials an address with a foreign relay, and that relay sees no connection of the node.
+- The state: `node.own_relay_state()` gives `OwnRelayState::Online` or `OwnRelayState::Unreachable`, and each has one sentence in the core. The events are `NetEvent::OwnRelayOnline` with the relay keys and `NetEvent::OwnRelayUnreachable`. They come when the set of the relays that answer changes.
+- The sync is service byte `0x06` on a connection between two devices of one person. Each side sends all that it holds in one message: the length of the list (2 bytes) and the list, the count of the records (1 byte), and each record behind its length (1 byte). The device that opened the connection starts the exchange after the hello and after the sync of the rotation bundle. Each side has 10 seconds. A node that took something new offers it to its other open connections.
+- The checks of the sync are those of the storage. The node skips four things with no event: a list or a record that is not newer, a record of a key that is not on the list, a list of a root key that the device does not know, and a list of an old root key. A list of another person, a wrong signature and bytes that are not well formed give `NetEvent::OwnRelaySyncFailed`.
+- A running node also reads its two files every 2 seconds, so `net relay import` reaches a node that runs. The node reads the files before it stores, so it never writes over a newer list of the files.
+- A list that leaves a relay out, on a running node: the node drops the record of the key and removes the URL from the relay map. It closes the connections through that relay, and the TLS check stops the trust in that key. A test does this on two devices.
+- The recovery kit carries the relay list and the address records of the helper as one more part, in the layout of the sync. The new machine checks them with the key log of the helper. A part that does not verify makes the whole kit invalid. `RecoveryPlan::address_records` gives the newest record of each relay, and `Locations::keep_records` stores them next to the node key after the recovery. The kit of this version does not open with a helper of an older version, and the reverse.
+- Changed from the plan: the pairing message with the relay list (`0x07`) moves to part 3, together with version 2 of the invite. Until part 3, a new device gets the list by `net relay import` or by the sync from a device that it already reaches.
+- Not done in part 2: a machine with no relay list cannot reach a device that runs on own relays. So `net pair join` and `net root recover` on a new machine reach a host on own relays only after part 3 gives the invite its relay address.
 
 ### 4. Reachability
 
@@ -229,7 +250,7 @@ The task list is not in the repository, so this is a proposal.
 | --- | --- | --- |
 | 4.1.1 | This ADR and the spike | done |
 | 4.1.2a, part 1 | The relay key, the relay list, the address record, their files, the signing in the root store, a rotation and a recovery that sign the list again, `net relay import` | done |
-| 4.1.2a, part 2 | The sync of the list and the records, a node that runs on own relays with no lookup, the pinned TLS check, the probe of the addresses, the hook | large |
+| 4.1.2a, part 2 | The sync of the list and the records, a node that runs on own relays with no lookup, the pinned TLS check, the probe of the addresses, the hook, the kit of a recovery with the list and the records | done |
 | 4.1.2a, part 3 | Version 2 of the invite, and the join through the relay or over the local address | medium |
 | 4.1.2b | The relay in `net-core` behind a feature, the access check, the token of an invite, the port mapping, the status texts, the command of `net` and the button of the app | large |
 | 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | done |
@@ -249,7 +270,7 @@ What this means for the order:
 - `net-core` gets `iroh-relay` as a direct dependency behind a feature, and `portmapper` as a direct dependency. Both are in the lock file today. The feature `server` adds 36 packages.
 - Today the spike takes `iroh-relay` with `server` and `test-utils` as a dev-dependency of `net-core`. The release binary of `net` is the same file, byte for byte, with and without it.
 - The feature `server` brings `serde_json` into the build of the tests of `net-core`. Four older tests compared bytes with `[]`, and the compiler could no longer find the type. They now compare with `[0u8; 0]`.
-- The flag `--relay` and `Discovery::Public { relay }` keep the n0 lookup. Task 4.1.2a replaces them or says what they mean.
+- The flag `--relay` and `Discovery::Public { relay }` keep the n0 lookup. They work only without own relays: a device with a relay list and an address record ignores the flag and uses its own relays.
 - The first version finds only the devices of the same person.
 - With the own relay down, two devices on the same local network cannot open a new connection. They have no way to learn the local address of each other. mDNS (`iroh-mdns-address-lookup`) fixes this. It is a new dependency and a later decision. Pairing is the one exception, because the invite carries a local address.
 - The invite grows, and its QR code grows from version 6 to version 8 or 9.

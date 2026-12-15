@@ -70,6 +70,8 @@ impl World {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
         .unwrap()
@@ -309,6 +311,8 @@ async fn a_node_without_a_proof_does_not_know_the_bundle_service() {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
     };
     let (dialer, listener) = (

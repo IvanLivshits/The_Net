@@ -29,6 +29,7 @@ use crate::{
     node::CONNECT_TIMEOUT,
     person::PersonId,
     ping::PEER_TIMEOUT,
+    relay::net::Relays,
 };
 
 pub(crate) const ALPN: &[u8] = b"thenet/pair/0";
@@ -969,6 +970,7 @@ fn issue(hosted: PairTask, peer: NodeId, name: DeviceName) -> std::result::Resul
 
 pub(crate) async fn join(
     endpoint: &Endpoint,
+    relays: &Relays,
     invite: &Invite,
     name: DeviceName,
     file: Option<PathBuf>,
@@ -976,15 +978,19 @@ pub(crate) async fn join(
 ) -> Result<DeviceProof> {
     let own = NodeId::new(endpoint.id());
     let root = invite.root();
-    let conn = connect(endpoint, root).await?;
+    let conn = connect(endpoint, relays, root).await?;
 
     let outcome = ask(&conn, invite, own, root, name, file, on_code).await;
     conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
     outcome
 }
 
-async fn connect(endpoint: &Endpoint, root: NodeId) -> Result<Connection> {
-    let connecting = endpoint.connect(root.endpoint_id(), ALPN);
+async fn connect(endpoint: &Endpoint, relays: &Relays, root: NodeId) -> Result<Connection> {
+    let address = relays
+        .dial_address(root)
+        .await
+        .map_err(|_| Error::PairFailed(PairFailure::NoConnection))?;
+    let connecting = endpoint.connect(address, ALPN);
     match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
         Ok(Ok(conn)) => Ok(conn),
         Ok(Err(error)) if no_protocol(&error) => Err(Error::PairFailed(PairFailure::NotWaiting)),
@@ -994,12 +1000,13 @@ async fn connect(endpoint: &Endpoint, root: NodeId) -> Result<Connection> {
 
 pub(crate) async fn fetch_kit(
     endpoint: &Endpoint,
+    relays: &Relays,
     invite: &Invite,
     on_code: impl FnOnce(PairCode),
 ) -> Result<(Vec<u8>, [u8; 32])> {
     let own = NodeId::new(endpoint.id());
     let helper = invite.root();
-    let conn = connect(endpoint, helper).await?;
+    let conn = connect(endpoint, relays, helper).await?;
 
     let proof = pair_proof(Role::Recoverer, invite.secret(), own, helper);
     let request = encode_recover(&proof);
@@ -1221,6 +1228,8 @@ mod tests {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
         .unwrap()
@@ -1746,6 +1755,8 @@ mod tests {
             share_file: None,
             pending_shares: None,
             registry_dir: None,
+            relays: Default::default(),
+            relays_files: None,
         })
         .await
         .unwrap()
