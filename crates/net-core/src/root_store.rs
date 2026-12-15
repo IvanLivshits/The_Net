@@ -17,6 +17,7 @@ use crate::{
     passphrase::Passphrase,
     person::{InceptionRecord, PersonId},
     recovery::{self, Recipe},
+    relay::{RelayKey, RelayList},
     revocation::{MAX_BYTES, MAX_NODES, RevocationList},
     root::{RootKey, RootPublicKey},
     rotation::KeyLog,
@@ -34,6 +35,7 @@ const BUNDLE: &str = "rotation.bundle";
 const QUORUM: &str = "quorum.state";
 const PENDING: &str = "pending-shares";
 const PHRASE: &str = "phrase.state";
+const RELAYS: &str = "relays.list";
 
 #[cfg(test)]
 mod backup_tests;
@@ -780,6 +782,72 @@ impl RootStore {
             ));
         }
         Ok(log)
+    }
+
+    /// The relay list of the person, or `None` if the person has no relay.
+    ///
+    /// The store is checked first, as in [`RootStore::status`]. The list is verified with
+    /// the key log. A file that is damaged or does not verify is an error.
+    pub fn relay_list(&self) -> Result<Option<RelayList>> {
+        self.status()?;
+        self.read_relays(&self.load_log()?)
+    }
+
+    /// Makes `keys` the relays of the person and returns the new relay list.
+    ///
+    /// The new list holds exactly `keys`, so a key of the stored list that is not in `keys`
+    /// is removed. Its version is one higher than the version of the stored list, and the
+    /// first list has the version 1. The current root key signs it. The new list replaces
+    /// the stored one in one step, so a crash leaves the old list or the new one. More than
+    /// 8 keys are [`Error::RelayListFull`]. On an error nothing is written.
+    pub fn set_relays(
+        &self,
+        keys: &[RelayKey],
+        passphrase: Option<&Passphrase>,
+    ) -> Result<RelayList> {
+        self.status()?;
+        let log = self.load_log()?;
+
+        let path = self.dir.join(RELAYS);
+        let mut replacing = begin_replace(&path).map_err(|source| match source.kind() {
+            io::ErrorKind::AlreadyExists => Error::RelayListBusy {
+                path: Replacing::tmp(&path),
+            },
+            _ => Error::WriteFile {
+                path: path.clone(),
+                source,
+            },
+        })?;
+
+        let version = match self.read_relays(&log)? {
+            Some(stored) => stored
+                .version()
+                .checked_add(1)
+                .ok_or(Error::RelayListFull)?,
+            None => 1,
+        };
+        let root = self.load_checked(RootSlot::Current, passphrase, &log)?;
+        let list = RelayList::sign(&root, &log, version, keys.to_vec())?;
+
+        let written = replacing
+            .write(&list.to_canonical_bytes())
+            .and_then(|()| replacing.commit());
+        written.map_err(|source| Error::WriteFile { path, source })?;
+        Ok(list)
+    }
+
+    fn read_relays(&self, log: &KeyLog) -> Result<Option<RelayList>> {
+        let path = self.dir.join(RELAYS);
+        match RelayList::load(&path)? {
+            Some(list) => match list.verify(log) {
+                Ok(()) => Ok(Some(list)),
+                Err(source) => Err(Error::InvalidRelayFile {
+                    path,
+                    source: Box::new(source),
+                }),
+            },
+            None => Ok(None),
+        }
     }
 
     fn read_list(&self, log: &KeyLog) -> Result<Option<RevocationList>> {

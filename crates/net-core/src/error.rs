@@ -1,6 +1,6 @@
 use std::{error::Error as StdError, io, path::PathBuf, time::Duration};
 
-use crate::{backup::RootSlot, id::NodeId, pair::PairFailure, person::PersonId};
+use crate::{backup::RootSlot, id::NodeId, pair::PairFailure, person::PersonId, relay::RelayKey};
 
 type Source = Box<dyn StdError + Send + Sync>;
 
@@ -573,6 +573,79 @@ pub enum Error {
     /// The device is the machine that holds the root keys. It cannot revoke itself.
     #[error("the machine that holds the root keys cannot revoke itself")]
     CannotRevokeSelf,
+
+    /// The bytes are not a relay list.
+    #[error("the bytes are not a relay list: {0}")]
+    InvalidRelayList(&'static str),
+
+    /// The relay list names another person than the key log.
+    #[error("the relay list belongs to {found}, not to {expected}")]
+    RelayListPersonMismatch {
+        /// The person of the key log.
+        expected: PersonId,
+        /// The person that the list names.
+        found: PersonId,
+    },
+
+    /// The relay list is not newer than the list that the device holds. A device takes a
+    /// list only with a higher version.
+    #[error("the relay list has the version {found}, and the stored list has {held}")]
+    RelayListNotNewer {
+        /// The version of the list that the device holds.
+        held: u64,
+        /// The version of the list that was refused.
+        found: u64,
+    },
+
+    /// The relay list already holds as many relay keys as it can, or its version cannot grow.
+    #[error("the relay list is full")]
+    RelayListFull,
+
+    /// A temporary file is in the way: another change of the relay list runs now, or an
+    /// earlier one was interrupted. If none runs, remove the file.
+    #[error(
+        "{} exists: another change of the relay list runs now, or an earlier one was interrupted",
+        .path.display()
+    )]
+    RelayListBusy {
+        /// The temporary file.
+        path: PathBuf,
+    },
+
+    /// The bytes are not the key of a relay.
+    #[error("this is not the key of a relay")]
+    InvalidRelayKey,
+
+    /// The bytes are not an address record of a relay, or the relay key did not sign them.
+    #[error("the bytes are not an address record of a relay: {0}")]
+    InvalidRelayRecord(&'static str),
+
+    /// The relay list of the person does not hold the key of this address record. A device
+    /// takes no address of such a relay.
+    #[error("the relay {relay} is not in the relay list")]
+    RelayNotListed {
+        /// The key that signed the record.
+        relay: RelayKey,
+    },
+
+    /// The address record is not newer than the record that the device holds for the same
+    /// relay. A device takes a record only with a higher sequence number.
+    #[error("the address record has the number {found}, and the stored record has {held}")]
+    RelayRecordNotNewer {
+        /// The sequence number of the record that the device holds.
+        held: u64,
+        /// The sequence number of the record that was refused.
+        found: u64,
+    },
+
+    /// The file holds something other than a valid relay list or valid address records.
+    #[error("{} does not hold valid data of the relays", .path.display())]
+    InvalidRelayFile {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with the file.
+        source: Source,
+    },
 
     /// The revocation list already holds as many devices as it can.
     #[error("the revocation list is full")]

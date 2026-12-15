@@ -89,6 +89,30 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: PairCmd,
     },
+    #[command(about = "Work with the own relays of the person on this device")]
+    Relay {
+        #[command(subcommand)]
+        cmd: RelayCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RelayCmd {
+    #[command(
+        about = "Take a relay list and address records of its relays from files, and store them next to the node key"
+    )]
+    Import {
+        #[arg(
+            value_name = "LIST",
+            help = "The file with the relay list of the person"
+        )]
+        list: PathBuf,
+        #[arg(
+            value_name = "RECORD",
+            help = "A file with the address record of one relay of the list"
+        )]
+        records: Vec<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -480,8 +504,8 @@ mod tests {
     use net_core::{DeviceActions, DeviceRole, RootSlot};
 
     use super::{
-        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, ServicesCmd, device_role,
-        export_slot,
+        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RelayCmd, RootCmd, ServicesCmd,
+        device_role, export_slot,
     };
 
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
@@ -877,6 +901,27 @@ mod tests {
             assert!(!reset && !yes);
             assert_eq!(name.as_ref().map(|name| name.as_str()), expected);
         }
+    }
+
+    #[test]
+    fn relay_import_takes_one_list_and_any_number_of_records() {
+        let parsed = |args: &[&str]| match Cli::try_parse_from(args).unwrap().cmd {
+            Cmd::Relay {
+                cmd: RelayCmd::Import { list, records },
+            } => (list, records),
+            other => panic!("{other:?}"),
+        };
+
+        let (list, records) = parsed(&["net", "relay", "import", "a.list"]);
+        assert_eq!(list, PathBuf::from("a.list"));
+        assert!(records.is_empty());
+        let (_, records) = parsed(&["net", "relay", "import", "a.list", "b.record", "c.record"]);
+        assert_eq!(
+            records,
+            [PathBuf::from("b.record"), PathBuf::from("c.record")]
+        );
+        assert!(Cli::try_parse_from(["net", "relay", "import"]).is_err());
+        assert!(Cli::try_parse_from(["net", "relay"]).is_err());
     }
 
     #[test]

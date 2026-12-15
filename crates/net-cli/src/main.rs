@@ -11,6 +11,7 @@ mod proof;
 mod qr;
 mod quorum;
 mod recover;
+mod relay;
 mod reset;
 mod rotate;
 mod services;
@@ -38,8 +39,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     cli::{
-        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RootCmd, ServicesCmd, default_key_file,
-        default_root_dir, device_role, export_slot,
+        Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RelayCmd, RootCmd, ServicesCmd,
+        default_key_file, default_root_dir, device_role, export_slot,
     },
     clock::seconds_since_epoch,
     devices::{
@@ -113,6 +114,9 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Cmd::Services { cmd } => services(key_file(cli.key_file), cmd).await,
+        Cmd::Relay {
+            cmd: RelayCmd::Import { list, records },
+        } => relay_import(key_file(cli.key_file), list, records).await,
         Cmd::Listen => {
             let node = bind(node_args(cli.root_dir, cli.key_file, cli.relay, cli.port)).await?;
             let result = listen(&node).await;
@@ -956,6 +960,7 @@ fn after_rotation(
             eprintln!("{}", seeded_notice(&list));
         }
         seed_bundle(store, key_file, own).map_err(refuse)?;
+        beside(key_file).seed_relays(store, own).map_err(refuse)?;
     }
     eprintln!("{}", own_text(own_proof, &path));
     if let Some(bundle) = store.rotation_bundle().map_err(refuse)? {
@@ -1676,6 +1681,19 @@ fn refuse(error: Error) -> anyhow::Error {
     match text {
         Some(text) => anyhow!(text),
         None => error.into(),
+    }
+}
+
+async fn relay_import(key_file: PathBuf, list: PathBuf, records: Vec<PathBuf>) -> Result<()> {
+    let imported =
+        tokio::task::spawn_blocking(move || beside(&key_file).import_relays(&list, &records))
+            .await?;
+    match imported {
+        Ok(relays) => {
+            println!("{}", relay::imported_text(&relays));
+            Ok(())
+        }
+        Err(error) => bail!(relay::refusal(&error)),
     }
 }
 

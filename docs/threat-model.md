@@ -158,7 +158,18 @@ The servers of n0 that a node uses today ([ADR 0011](adr/0011-own-relay.md)):
 - The record names a relay that the other node chose, and your node connects to that relay. So a node that you dial by key can make your node show its IP address and its `NodeId` to a server of its choice.
 - The flag `--relay` replaces only the relays. The node still publishes to the lookup service of n0 and asks it. So the flag works only while the choice is on.
 - A relay or the lookup service can refuse to serve a node. Devices then do not find each other. They cannot read or change the content, and they cannot make a node accept a wrong key.
-- An own relay with no lookup service removes these servers from the path. ADR 0011 gives the plan. It is not built.
+- An own relay with no lookup service removes these servers from the path. ADR 0011 gives the plan. The records exist, and no node uses them yet.
+
+The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
+
+- A relay has an Ed25519 key of its own. It is never a node key and never a root key.
+- The relay list says which relay keys belong to the person. The root key signs it, with the tag `thenet/relay-list/v1`. A device takes a list only with a valid signature of the current root key of its key log, and only if it replaces the stored list. So a thief of an old root key cannot give a device a list, and nobody can bring an old list back.
+- The address record says where a relay is. The relay key signs it, with the tag `thenet/relay-address/v1`. A device takes a record only for a key of the relay list, and only with a higher sequence number. So nobody can point a device at an address with a key that the person did not list, and nobody can bring an old address back.
+- A record holds IP addresses and no name. A device asks no name server for a relay.
+- The relay key is on the relay machine without a passphrase. A thief of that machine can sign a record with a false address and a high sequence number. The devices then try that address. The person removes the key with a new relay list. Each device that takes the list drops the record of the key and refuses each later record of it.
+- A device that did not get the new list yet still holds the old one and the record of the removed key.
+- The relay list and the address records are not secret. They hold the id of the person, the relay keys and the addresses of the relays. Anyone who reads `node.relays` and `node.addresses` learns where the relays of the person are.
+- The list has no time limit. A device that never gets a newer list uses its list without end.
 
 Cryptography:
 
