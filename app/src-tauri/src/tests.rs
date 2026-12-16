@@ -65,6 +65,15 @@ pub(super) fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+pub(super) fn of_a_running_node(dir: &Path) -> Vec<String> {
+    let mut names = names(dir);
+    let markers = names
+        .extract_if(.., |name| name.starts_with("node.running."))
+        .count();
+    assert_eq!(markers, 1, "{names:?}");
+    names
+}
+
 fn started(store: &RootStore) -> Planting {
     let planting = Planting::default();
     planting

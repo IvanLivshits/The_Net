@@ -1,6 +1,10 @@
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -21,7 +25,7 @@ use crate::{
     event::{ConnectionFailure, Direction, Events, NetEvent},
     hello::{ALPN, Hello, NOT_FINISHED, Refusal, answer, greet, rejected_by_peer},
     id::NodeId,
-    invite::Invite,
+    invite::{Invite, pin_of},
     own::{Files, Own},
     pair::{
         self, Admit, Hosting, Issuer, LIFETIME, PairCode, PairFailure, Pairing, Record,
@@ -34,13 +38,15 @@ use crate::{
     recover::{self, RecoveryKit},
     registry::{Entry, Registry},
     relay::{
-        OwnRelayState, OwnRelays,
+        OwnRelayState, OwnRelays, RelayKey,
+        guests::{self, Guest},
         net::{Guard, Relays},
     },
     revocation::RevocationList,
     root_store::RootStore,
+    running::Marker,
     service::serve,
-    sync::{Source, Syncer, lend::ShareRequests},
+    sync::{FILE_POLL, Source, Syncer, lend::ShareRequests},
 };
 
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,6 +72,10 @@ pub struct Node {
     taking: JoinHandle<()>,
     relays: Arc<Relays>,
     managing: Option<JoinHandle<()>>,
+    marker: Mutex<Option<Arc<Marker>>>,
+    own_relay: Option<(RelayKey, PathBuf)>,
+    paused: Arc<AtomicBool>,
+    pausing: Option<JoinHandle<()>>,
 }
 
 impl Node {
@@ -162,6 +172,23 @@ impl Node {
             }
         };
 
+        let paused = Arc::new(AtomicBool::new(false));
+        let marker = match config.running_file {
+            Some(base) => {
+                let placed = tokio::task::spawn_blocking(move || Marker::place(&base)).await;
+                placed.ok().and_then(|placed| placed.ok()).map(Arc::new)
+            }
+            None => None,
+        };
+        let pausing = marker.clone().map(|marker| {
+            tokio::spawn(watch_marker(
+                marker,
+                paused.clone(),
+                relays.clone(),
+                events.clone(),
+            ))
+        });
+
         let pairing = Arc::new(Pairing::new(endpoint.clone(), relays.clone()));
         let syncer = Arc::new(Syncer {
             registry: registry.clone(),
@@ -210,6 +237,10 @@ impl Node {
             registry,
             relays,
             managing,
+            marker: Mutex::new(marker),
+            own_relay: config.own_relay,
+            paused,
+            pausing,
         })
     }
 
@@ -377,8 +408,12 @@ impl Node {
     /// A probe emits no events, and it does not spread the revocation list: it opens no
     /// stream of the revocation sync. The list goes from device to device only on the
     /// connections of [`Node::dial`].
+    ///
+    /// If this node is paused at the start or at the end of the probe, each node that did
+    /// not answer gets [`ProbeStatus::Paused`] and not an offline status.
     pub async fn probe(&self, nodes: &[NodeId], limit: Duration) -> Vec<Probe> {
-        probe_all(nodes, AT_ONCE, limit, |id| {
+        let before = self.is_paused();
+        let mut probes = probe_all(nodes, AT_ONCE, limit, |id| {
             probe_one(
                 self.endpoint.clone(),
                 self.relays.clone(),
@@ -386,7 +421,59 @@ impl Node {
                 id,
             )
         })
-        .await
+        .await;
+        if before || self.is_paused() {
+            for probe in &mut probes {
+                probe.not_checked_if_offline();
+            }
+        }
+        probes
+    }
+
+    /// Tells the relay of this machine about `invite`, and returns when the relay took it.
+    ///
+    /// Call it after [`Node::host_invite`] or [`Node::host_recovery`] and before the invite
+    /// is shown. A new device has no certificate, so the relay admits it only as the guest
+    /// of an invite that the relay knows. If the device came before the relay knew the
+    /// invite, the relay would refuse it.
+    ///
+    /// The call does something only if the invite names the relay whose key is in the
+    /// configuration of this node. It then writes a file with a hash of the guest token
+    /// and the end time of the invite, and waits at most 5 seconds for the relay process
+    /// to take it. With no answer in that time it removes the file and returns
+    /// [`Error::RelayNotRunning`]: do not show the invite then.
+    pub async fn announce_invite(&self, invite: &Invite) -> Result<()> {
+        let Some((key, base)) = &self.own_relay else {
+            return Ok(());
+        };
+        if invite.relay().is_none_or(|(pin, _)| pin != pin_of(key)) {
+            return Ok(());
+        }
+        let until = guests::now() + Invite::LIFETIME.as_secs();
+        let (guest, base) = (Guest::of(&invite.guest_token(), until), base.clone());
+        tokio::task::spawn_blocking(move || guests::announce(&base, guest, guests::ANSWER))
+            .await
+            .unwrap_or(Err(Error::RelayNotRunning))
+    }
+
+    /// One sentence for the person while the node is paused. It names no command and no
+    /// button.
+    pub const PAUSED: &str =
+        "Another command of The Net is using this device. This one is paused until it ends.";
+
+    /// One sentence for the person when the pause ends. It names no command and no button.
+    pub const RESUMED: &str = "The other command of The Net ended. This one works again.";
+
+    /// Tells if this node is paused: another process on this machine started a node with
+    /// the same key file after this one, and it still runs.
+    ///
+    /// A relay keeps one connection for each node key and sends everything to the newest
+    /// one. So a paused node gets no connection, and its own dials can fail. The node looks
+    /// every 2 seconds, emits [`NetEvent::NodePaused`] and [`NetEvent::NodeResumed`], and
+    /// works again when the other process ends. A process that ended without a clean exit
+    /// does not pause anything: its marker is a file that no process holds a lock on.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
     }
 
     /// Lets the person on this node approve the requests for its share of the quorum.
@@ -612,6 +699,11 @@ impl Node {
         if let Some(managing) = &self.managing {
             managing.abort();
         }
+        if let Some(pausing) = &self.pausing {
+            pausing.abort();
+        }
+        let marker = self.marker.lock().ok().and_then(|mut marker| marker.take());
+        drop(marker);
         self.syncer.halt().await;
     }
 
@@ -716,6 +808,29 @@ pub(crate) async fn bind_local(
     directory.register(EndpointAddr::from_parts(endpoint.id(), sockets));
 
     Ok(endpoint)
+}
+
+async fn watch_marker(
+    marker: Arc<Marker>,
+    paused: Arc<AtomicBool>,
+    relays: Arc<Relays>,
+    events: broadcast::Sender<NetEvent>,
+) {
+    loop {
+        tokio::time::sleep(FILE_POLL).await;
+        let looking = marker.clone();
+        let behind = tokio::task::spawn_blocking(move || looking.is_behind_another()).await;
+        let Ok(behind) = behind else {
+            continue;
+        };
+        if paused.swap(behind, Ordering::SeqCst) != behind {
+            relays.rest(behind);
+            let _ = events.send(match behind {
+                true => NetEvent::NodePaused,
+                false => NetEvent::NodeResumed,
+            });
+        }
+    }
 }
 
 async fn announce(endpoint: Endpoint, events: broadcast::Sender<NetEvent>) {
@@ -887,6 +1002,8 @@ mod tests {
             relays: Default::default(),
             relays_files: None,
             places: Default::default(),
+            running_file: None,
+            own_relay: None,
         }
     }
 

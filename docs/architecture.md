@@ -257,6 +257,7 @@ into lines of text:
 - `Online`, `RelayUnreachable`: if the node reached its relays. `Online` with no relay means online without a relay. It never means local mode.
 - `PublicServicesOff`: the person did not turn the public relays and the public lookup service on, so the node uses no server of another party and reaches no other device. It is not `RelayUnreachable`: no relay was tried. It is not `LocalMode`: there is no directory.
 - `OwnRelayOnline`, `OwnRelayUnreachable`: the node runs on own relays, and the set of the relays that answer changed. `OwnRelayOnline` names their keys. `node.own_relay_state()` gives the same fact at any time, and `OwnRelayState::explain` gives one sentence for the person.
+- `NodePaused`, `NodeResumed`: another process on this machine started a node with the same key, or that process ended. `node.is_paused()` gives the same fact at any time, and `Node::PAUSED` and `Node::RESUMED` are the sentences for the person.
 - `OwnRelaysUpdated`: the node took a newer relay list or a newer address record, from a peer or from its files. `OwnRelaySyncFailed`: a peer sent a list or a record that does not verify.
 - `OpenDirectory::check(dir)` is not an event. It tells if the group or other users can write a directory of secrets, and gives the path and the mode. The CLI prints the warning.
 - `Connected`, `Disconnected`: a connection with a peer opened or closed.
@@ -318,7 +319,7 @@ A node checks a certificate that it receives in three steps. The bytes parse. Th
 - Each side has 5 seconds for the whole hello.
 - If the hello fails, the node closes the connection with the error code 1. A hello fails if it is late, if it is not well formed or if a certificate is not valid. The code 0 is a normal close. The code 3 is a conflict of key logs, and the code 4 ends a catch-up.
 - The acceptor answers pings only after it admits the dialer. `Node::dial` returns only after both nodes admit each other.
-- `Node::probe(nodes, limit)` finds out which nodes are online. For each node it connects, does the hello, sends one ping and closes the connection. It returns a `Probe` for each node, in the order of `nodes`: `ProbeStatus::Online` with the route and the time of the ping, or `ProbeStatus::Offline` with a fixed reason (`no answer`, `rejected`, `hello failed`, `not checked in time`). `ProbeStatus::explain` gives one sentence for a person, for example "Online, direct, 12 ms." or "Did not answer.".
+- `Node::probe(nodes, limit)` finds out which nodes are online. For each node it connects, does the hello, sends one ping and closes the connection. It returns a `Probe` for each node, in the order of `nodes`: `ProbeStatus::Online` with the route and the time of the ping, or `ProbeStatus::Offline` with a fixed reason (`no answer`, `rejected`, `hello failed`, `not checked in time`). `ProbeStatus::explain` gives one sentence for a person, for example "Online, direct, 12 ms." or "Did not answer.". A node that is paused gives `ProbeStatus::Paused` in place of `Offline`: it could not check.
 - A probe checks at most 8 nodes at once. Each node has 5 seconds, and `limit` is the time for all nodes together. If the route is still a relay after the first ping, the probe waits up to 1 second for a direct route and sends a second ping.
 - A probe emits no events and opens no stream of the revocation sync or of the rotation bundle. It does not spread the revocation list. `net devices` uses it.
 - A hello of a probe can end in a catch-up, as in `Node::dial`. The probe then connects one more time. So `net devices` on the root machine brings each device that is online up to date. Two more reasons exist for a device that is not online: `key log conflict` and `not re-issued`.
@@ -672,6 +673,22 @@ A new device and a node on own relays (`invite.rs`, `pair.rs`, `relay/net.rs`):
 - If the new device holds no relay list with an address record after the answer, `join` still returns the proof, and the node emits `NetEvent::RelayListNotTaken` before `join` returns. `OwnRelays::NOT_TAKEN` is the sentence for the person. `net pair join` prints it with the command that brings the list. The app shows it in the state line until the app closes.
 - `net relay key` prints the relay key of the machine. `net relay add <KEY>` and `net relay remove <KEY>` change the relay list on the root machine and copy it next to the node key.
 - [ADR 0011](adr/0011-own-relay.md), point 3, has the layout of the invite and the limits.
+
+The relay of a person (`relay/server.rs`, `relay/guests.rs`), behind the Cargo feature `relay`:
+
+- `RelayServer::spawn(config)` starts `iroh-relay` in this process. `RelayServerConfig` holds the relay key, the address and the port to listen on, the root directory and the base name of the guest files. The default port is 7842, for TCP and for UDP.
+- The TCP port serves TLS 1.3 with a self-signed certificate on the relay key. The UDP port serves QUIC address discovery. The plain HTTP listener of `iroh-relay` is bound to the loopback address, and there is no metrics port. The relay makes no connection of its own and no DNS query.
+- The access check admits a node key of the registry that the revocation list does not hold. A task reads both every 2 seconds and disconnects each client that lost its place.
+- `RelayServer::admit_guest(invite)` lets the device that holds the invite in for the life of the invite. Another process on the machine uses `Node::announce_invite(invite)`: it writes a file next to the node key and returns when the relay took it, or with `Error::RelayNotRunning` after 5 seconds. `NodeConfig::own_relay` holds the key of the relay of the machine and the base name of these files, and `Locations::node_config` fills it when the machine has a relay key.
+- `Locations::sign_relay_record(secret, addresses, now)` signs a new address record of the relay of the machine and stores it next to the node key.
+- A node on own relays asks the relay for its outside UDP address, on the port of the address record.
+- `net relay serve` runs the relay and the node of the machine. A build of `net` without the feature has no such command.
+
+Two processes with one node key (`running.rs`):
+
+- `NodeConfig::running_file` is the base name of the marker of a running node, and `Locations::running_file` gives it. A node writes `node.running.<process id>.<start time>` and holds a lock of the operating system on it.
+- Every 2 seconds the node reads the markers. A marker that it can lock belongs to no process, and the node removes it. While another process holds a marker with a later start, the node is paused. A paused node on own relays leaves its relays.
+- [ADR 0011](adr/0011-own-relay.md) says why, and names the later fix: one process for each machine.
 
 ## Revocation sync
 

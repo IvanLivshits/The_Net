@@ -192,6 +192,7 @@ describe("the question for an identity from before the choice", () => {
     expect(askOnce(device, services("unset"), "norelay")).toBe(true);
     expect(askOnce(device, services("unset"), "ownrelay")).toBe(false);
     expect(askOnce(device, services("unset"), "ownrelaydown")).toBe(false);
+    expect(askOnce(device, services("unset"), "paused")).toBe(false);
   });
 });
 
@@ -311,6 +312,8 @@ describe("the dots and the check of the devices", () => {
     expect(probeKey(root, "ownrelaydown")).toBeNull();
     expect(keepsChecks("ownrelay")).toBe(true);
     expect(keepsChecks("ownrelaydown")).toBe(true);
+    expect(probeKey(root, "paused")).toBeNull();
+    expect(keepsChecks("paused")).toBe(true);
     expect(keepsChecks("norelay")).toBe(false);
     expect((["online", "local", "offline", "starting", "stopped"] as const).map(keepsChecks)).toEqual([
       true,

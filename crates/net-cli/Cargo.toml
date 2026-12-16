@@ -10,6 +10,10 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+default = ["relay"]
+relay = ["net-core/relay"]
+
 [dependencies]
 net-core.workspace = true
 

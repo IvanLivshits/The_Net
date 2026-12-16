@@ -24,11 +24,11 @@ use crate::{
     root_store::RootStore,
 };
 
-fn relay_only() -> Adjust {
+pub(super) fn relay_only() -> Adjust {
     Box::new(|builder| builder.clear_ip_transports())
 }
 
-fn hosted(node: &Node, root: &Path) -> Hosting {
+pub(super) fn hosted(node: &Node, root: &Path) -> Hosting {
     let root = root.to_path_buf();
     node.host_invite(
         DeviceRole::Full,
@@ -41,7 +41,7 @@ fn hosted(node: &Node, root: &Path) -> Hosting {
     .unwrap()
 }
 
-fn new_device(world: &World, name: &str, invites: &[Invite]) -> NodeConfig {
+pub(super) fn new_device(world: &World, name: &str, invites: &[Invite]) -> NodeConfig {
     NodeConfig {
         identity: Identity::load_or_create(&world.dir.file(&format!("{name}.key"))).unwrap(),
         discovery: Discovery::OwnRelays,
@@ -58,10 +58,12 @@ fn new_device(world: &World, name: &str, invites: &[Invite]) -> NodeConfig {
         relays: OwnRelays::default(),
         relays_files: Some(world.files(name)),
         places: InvitePlaces::of(invites),
+        running_file: None,
+        own_relay: None,
     }
 }
 
-async fn join(
+pub(super) async fn join(
     hosting: &mut Hosting,
     new: &Node,
     invite: &Invite,
@@ -83,7 +85,7 @@ async fn join(
     joined
 }
 
-fn copy(invite: &Invite) -> Invite {
+pub(super) fn copy(invite: &Invite) -> Invite {
     Invite::parse(&invite.to_text()).unwrap()
 }
 
@@ -532,4 +534,156 @@ fn a_damaged_relay_part_of_the_answer_leaves_the_device_without_a_list() {
     let other = World::new("join-damaged-other");
     let foreign = encode(Some(&other.list(&[7])), &[]);
     assert!(!took_relays(&fresh(), Some(foreign), &log));
+}
+
+fn with_marker(mut config: NodeConfig, world: &World) -> NodeConfig {
+    config.running_file = Some(world.dir.file("laptop.running"));
+    config
+}
+
+async fn next_pause(events: &mut crate::event::Events) -> NetEvent {
+    super::net_tests::event(events, |event| {
+        matches!(event, NetEvent::NodePaused | NetEvent::NodeResumed)
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_node_is_paused_while_a_later_process_with_its_key_runs_and_says_so() {
+    let world = World::new("pause-events");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let (laptop, phone) = (world.device("laptop"), world.device("phone"));
+    let config = || with_marker(laptop.config(Discovery::OwnRelays, known.clone()), &world);
+    let first = Node::bind_adjusted(config(), relay_only()).await.unwrap();
+    let mut events = first.events();
+    online(&first).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!first.is_paused());
+    let unknown = phone.proof.cert().node();
+    let offline = first.probe(&[unknown], Duration::from_secs(2)).await;
+    assert!(matches!(
+        offline[0].status(),
+        crate::ProbeStatus::Offline(_)
+    ));
+
+    let second = Node::bind_adjusted(config(), relay_only()).await.unwrap();
+    assert_eq!(next_pause(&mut events).await, NetEvent::NodePaused);
+    assert!(first.is_paused() && !second.is_paused());
+    super::net_tests::until("the paused node left its relay", || {
+        first.own_relay_state() == Some(crate::OwnRelayState::Unreachable)
+    })
+    .await;
+    online(&second).await;
+    assert_eq!(
+        first.own_relay_state(),
+        Some(crate::OwnRelayState::Unreachable)
+    );
+    assert!(Node::PAUSED.starts_with("Another command of The Net is using this device."));
+
+    let paused = first.probe(&[unknown], Duration::from_secs(2)).await;
+    assert_eq!(*paused[0].status(), crate::ProbeStatus::Paused);
+    assert!(paused[0].status().explain().starts_with("Not checked"));
+    let by_second = second.probe(&[unknown], Duration::from_secs(2)).await;
+    assert!(matches!(
+        by_second[0].status(),
+        crate::ProbeStatus::Offline(_)
+    ));
+
+    second.close().await;
+    assert_eq!(next_pause(&mut events).await, NetEvent::NodeResumed);
+    assert!(!first.is_paused());
+    online(&first).await;
+    let files: Vec<_> = std::fs::read_dir(world.dir.file("x").parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("laptop.running"))
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    first.close().await;
+    assert!(
+        !std::fs::read_dir(world.dir.file("x").parent().unwrap())
+            .unwrap()
+            .any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("laptop.running")
+            })
+    );
+}
+
+#[tokio::test]
+async fn a_node_without_a_marker_file_is_never_paused() {
+    let world = World::new("pause-none");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let laptop = world.device("laptop");
+    let first = laptop.relay_only(known.clone()).await;
+    let _second = laptop.relay_only(known).await;
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    assert!(!first.is_paused());
+}
+
+#[tokio::test]
+async fn an_invite_of_a_second_process_works_for_its_whole_life_beside_a_paused_node() {
+    let world = World::new("pause-invite");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let laptop = world.device("laptop");
+    let config = || with_marker(laptop.config(Discovery::OwnRelays, known.clone()), &world);
+    let serving = Node::bind_adjusted(config(), relay_only()).await.unwrap();
+    let mut events = serving.events();
+    online(&serving).await;
+
+    let inviting = Node::bind_adjusted(config(), relay_only()).await.unwrap();
+    online(&inviting).await;
+    assert_eq!(next_pause(&mut events).await, NetEvent::NodePaused);
+    let life = Duration::from_secs(6);
+    let root = world.dir.file("root");
+    let mut hosting = inviting
+        .host_invite_for(life, DeviceRole::Full, move |node, role, name| {
+            RootStore::cheap(&root).issue_device(node, role, name, TIME, Some(&pass()))
+        })
+        .unwrap();
+    let invite = copy(hosting.invite());
+    super::net_tests::until("both nodes of the key are connected to the relay", || {
+        relay.visits(serving.id()) == 2
+    })
+    .await;
+    let visits = relay.visits(serving.id());
+
+    tokio::time::sleep(life - Duration::from_millis(1500)).await;
+    assert!(serving.is_paused());
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    let proof = join(&mut hosting, &new, &invite).await.unwrap();
+
+    assert_eq!(proof.cert().node(), new.id());
+    assert_eq!(relay.visits(serving.id()), visits);
+    drop(hosting);
+    inviting.close().await;
+    assert_eq!(next_pause(&mut events).await, NetEvent::NodeResumed);
+
+    let tablet = Device {
+        key_file: world.dir.file("tablet.key"),
+        proof,
+    };
+    new.close().await;
+    let paired = tablet.relay_only(new_relays(&world)).await;
+    online(&paired).await;
+    let mut conn = tokio::time::timeout(LIMIT, paired.dial(serving.id()))
+        .await
+        .unwrap()
+        .unwrap();
+    conn.ping().await.unwrap();
+}
+
+fn new_relays(world: &World) -> OwnRelays {
+    let files = world.files("tablet");
+    let log = world.store.key_log().unwrap();
+    OwnRelays::load(&files.0, &files.1, &log).unwrap()
 }

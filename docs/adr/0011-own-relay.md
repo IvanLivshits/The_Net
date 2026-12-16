@@ -128,16 +128,16 @@ Task 4.1.2a, part 3, made version 2 of the invite and the join side. With it, ta
 
 What task 4.1.2b must still open:
 
-- The UDP port of the relay and QUIC address discovery. Until then two devices behind different NATs can stay on the relay path.
-- The port mapping for the relay machine.
-- The relay side of the guest token. The relay takes the token and the end time of an invite from the root machine. It admits one unknown key for each token. It cuts that key off when the invite ends, unless the registry holds the key by then. When the relay is not on the root machine, the token goes there over a connection of The Net. Until 4.1.2b only the relay of the tests admits a guest.
+- The UDP port of the relay and QUIC address discovery. Part 2 of 4.1.2b opened it.
+- The port mapping for the relay machine. Part 3 does it.
+- The relay side of the guest token. The relay takes the token and the end time of an invite from the root machine. It admits one unknown key for each token. It cuts that key off when the invite ends, unless the registry holds the key by then. Part 2 of 4.1.2b made this for a relay on the root machine. When the relay is not on the root machine, the token goes there over a connection of The Net: part 4.
 
 Task 4.1.2b makes the relay itself. It has five parts:
 
 | Part | Content | State |
 | --- | --- | --- |
 | 1 | The file of the relay key, `net relay key`, `net relay add`, `net relay remove`, the event of a pairing that brings no relay list | done |
-| 2 | The server behind the Cargo feature `relay`, on the root machine: TLS on the relay key, the UDP port with QUIC address discovery, the access check, the guest token, the limits, `net relay serve` | open |
+| 2 | The server behind the Cargo feature `relay`, on the root machine: TLS on the relay key, the UDP port with QUIC address discovery, the access check, the guest token, the limits, `net relay serve`. Also the pause of a node while another process uses its key | done |
 | 3 | The addresses and the address record, the port mapping, the three states of reachability with the check from outside, `net relay status` | open |
 | 4 | A relay that is not on the root machine: the signed list of admitted node keys, and the guest token over a connection of The Net | open |
 | 5 | The button of the app, the guides and the size of the binary | open |
@@ -148,9 +148,34 @@ Decided before the code of 4.1.2b:
 - `RootStore::add_relay` and `RootStore::remove_relay` sign a new relay list with one key more or one key less. The list reaches the devices by the sync of point 3.
 - TCP and UDP use one port number. The default is 7842. So an address record keeps its format.
 - A relay that is not on the root machine gets a list of admitted node keys. The root key signs the list, and it travels like the relay list. Part 4 writes it and records what a thief of the relay machine gains.
-- `net relay serve` also runs the node of its machine. On the same machine, another command gives the guest token of an invite to the relay through a file next to the node key. The command shows the invite only after the relay took the token.
+- `net relay serve` also runs the node of its machine. On the same machine, another command gives a hash of the guest token of an invite to the relay through a file next to the node key. The command shows the invite only after the relay took the entry.
 - Two nodes with one node key on one relay, checked with the relay of the tests: the relay sends each packet to the node that connected last. The first node gets nothing, its dials fail, and it gets no event. When the second node closes, the first one works again without a new connection. In the check the second node got 20 of 20 dials and the first got none; after the second closed, the first got 8 of 8.
 - A pairing through an invite of version 2 that brings no usable relay list does not end silently. The new device emits `NetEvent::RelayListNotTaken`, and `OwnRelays::NOT_TAKEN` is the sentence for the person. The pairing itself stays valid: the device has its proof, and it takes the list later from files.
+
+Part 2 as built:
+
+- The server is `RelayServer` in `net-core`, behind the Cargo feature `relay`. `net` has the feature by default. A build of `net` with `--no-default-features` has no relay code and no `net relay serve`. The app gets the feature with its button, in part 5.
+- The feature turns on the feature `server` of `iroh-relay`. That brings an ACME client (`tokio-rustls-acme`) into the binary. The Net never configures it, so it makes no request: the relay gets its certificate only through `CertConfig::Manual`.
+- The relay serves TLS 1.3 only, with a self-signed certificate on the relay key. `iroh-relay` also needs a plain HTTP listener. It is bound to `127.0.0.1` on a free port, so no other machine reaches it. There is no metrics port.
+- The UDP port has the number of the TCP port and serves QUIC address discovery with the same certificate. A node on own relays now asks it: the node sets the QUIC port of each relay to the port of the address that it uses. The pinned TLS check of point 2 covers this connection too. A test shows that the network report of a node gets its UDP address from the relay, and that two nodes then open a direct path. With the relay of the tests, which has no UDP port, the same node gets no report and still works through the relay. On localhost this cannot show two different NATs.
+- Access. The relay admits a node key only if the registry of the root directory holds it and the revocation list does not. It reads both every 2 seconds. When an unknown key connects, it reads them once more, at most one time in a second, so a device that was issued a moment ago is not refused. A revoked device is disconnected at the next read: within about 2 seconds, not at once. The reason that a refused node gets names no key.
+- Guests. The relay holds a tagged hash of each guest token (`thenet/relay-guest/v1`) with the end time of its invite, and at most 16 of them. It admits one unknown key for each token: a second key with the same token is refused. The rule for the end is simple: a guest stays while the relay holds any live invite. When the last one ends, the relay disconnects each guest that the registry does not hold. So the guest of a recovery with two invites on one relay stays for both. The cost: a guest of an invite that ended can stay until the last live invite of that relay ends, which is at most 10 minutes later.
+- The token on one machine. `net pair invite` and `net device help-recover` run in another process than the relay. `Node::announce_invite` writes `node.guest.<id>`: a version, the hash of the token and the end time. The relay looks every 250 milliseconds, takes the entry and renames the file to `node.guest.<id>.taken`. The command waits at most 5 seconds for that name, removes the file and only then shows the invite. With no answer it shows no invite and returns `Error::RelayNotRunning`. The call does nothing if the invite does not name the relay of this machine. The file holds a hash, so its reader cannot act as the guest. A process that runs the relay and the node in one calls `RelayServer::admit_guest`.
+- Limits. The relay reads at most 4 MiB in a second from one client, with a burst of 8 MiB. Not limited: the number of connections of admitted keys, the rate of new connections and TLS handshakes, and the sum of the traffic.
+- `net relay serve` runs the relay and the node of the machine until Ctrl-C. Under this command `--port` is the port of the relay, and the node takes a free UDP port. The command makes the relay key on first use, adds it to the relay list, and makes the machine a device of the person if it is not one. It asks for the passphrase only for these two steps. `--address IP:PORT`, up to 4 times, is the address that the devices use: the relay signs an address record with it. Without an address and without a stored record the command refuses. Part 3 finds the address.
+- The log of `iroh-relay` for each connection is off by default. The probe of a node is a handshake with no request, and the server reports each one as an error.
+- The tests of part 2 run the real server. The tests of 4.1.2a stay on the relay of the tests: they count its visitors and change its access at run time, and the real server has no such hooks.
+
+Two processes with one node key (part 2):
+
+- Each process that starts a node writes a marker next to the node key: `node.running.<process id>.<start time>`. The start time is in nanoseconds since 1970. The process holds a lock of the operating system on the file and removes the file when the node closes.
+- A marker counts only while its process runs. The check is the same on Linux, macOS and Windows: the reader tries to take the lock (`File::try_lock` of the standard library: `flock` on Linux and macOS, `LockFileEx` on Windows). The system releases the lock when the process ends, also after a crash or a kill. A marker that the reader can lock belongs to no process: the reader ignores it and removes it, unless it is younger than 5 seconds and may still be on its way to the lock. The process id in the name is for people, and no code asks the system about it. A network file system that does not support locks breaks this check.
+- A running node reads the markers every 2 seconds, with its other files. While a marker with a later start belongs to another process, the node is paused: `Node::is_paused`, `NetEvent::NodePaused` and `NetEvent::NodeResumed`, and the sentences `Node::PAUSED` and `Node::RESUMED`. So the process that started last is the active one, for each pair of processes: `net listen` and `net pair invite`, the app and a `net` command, `net relay serve` and the app.
+- A paused node on own relays leaves its relays, and it joins them again when the pause ends. So a new connection of the paused node cannot take the place of the active one on the relay. On the public relays the paused node stays connected.
+- A paused node does not report a device as offline from its own failed dials: `Node::probe` gives `ProbeStatus::Paused` for each device that it could not reach.
+- `net listen` and `net relay serve` print the sentence one time when the pause starts and one time when it ends. The app shows it in the state line and goes back to the earlier state after the pause.
+- The pause can take up to 2 seconds to start. In that time the first process still believes that it is online.
+- The later fix is a single process for each machine: a daemon that holds the node, and that the other commands ask.
 
 ### 4. Reachability
 
@@ -163,7 +188,7 @@ A relay is a TCP listener. A node behind a router makes an outgoing connection, 
   - IPv6 with an inbound rule in the firewall of the router. The PCP code of `portmapper` takes only IPv4 addresses (`pcp.rs`), so the software cannot open an IPv6 rule. The person does it.
 - What does not work: carrier NAT without IPv6. The router of the provider takes no request from us. Two routers in a row have the same effect.
 - QUIC address discovery on the relay gives the other devices their outside UDP address. Without it they have only their local addresses and the address of a port mapping as candidates for a direct path. So the relay opens the UDP port too. Not checked in the spike.
-- Task 4.1.2a leaves QUIC address discovery off, and task 4.1.2b opens the UDP port. Until 4.1.2b, a direct path between two devices behind different NATs is not guaranteed, and their traffic goes through the relay.
+- Task 4.1.2a left QUIC address discovery off. Part 2 of task 4.1.2b opened the UDP port, and the nodes on own relays use it. Not checked: two devices behind two real NATs.
 - The software cannot see from inside that the machine is reachable. It says what it knows:
   - No router answered, or the outside address of the mapping is a private or a carrier NAT address (`100.64.0.0/10`): "This machine cannot be a relay: no one outside your network can reach it."
   - A mapping exists: "A port is open on your router. This is not tested from outside."
@@ -196,7 +221,7 @@ An own relay does not find a device. Today `bind_public` in `net-core` uses `pre
 ### 7. Abuse and limits
 
 - The relay serves only the devices of its person. `server::AccessControl::on_connect` runs after the handshake proved the key of the node, and it can answer `Access::Deny` with a reason. Our check admits a key only if the registry of devices holds it and the revocation list does not. The spike shows the refusal: the node reads the reason through `RelayStatus::auth_denied_reason`.
-- The relay cuts off a revoked device at once: `RelayService::clients` gives `Clients::disconnect`.
+- The relay cuts off a revoked device with `Clients::disconnect` of `RelayService::clients`, at its next read of the revocation list: within about 2 seconds.
 - So the relay runs on a machine that has the registry: the root machine, or a machine that gets a signed list of admitted keys. The second form is a decision of task 4.1.2b.
 - A person with a grant, later, is one more key on the list.
 - Limits that exist: `ClientRateLimit` limits the bytes per second that the relay reads from one client, and `RelayService::set_client_rate_limit` changes it at run time. A new connection has 30 seconds for the upgrade and the handshake (`http_server.rs`, `ESTABLISH_TIMEOUT`).

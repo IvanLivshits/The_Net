@@ -108,6 +108,8 @@ impl World {
             relays: Default::default(),
             relays_files: None,
             places: Default::default(),
+            running_file: None,
+            own_relay: None,
         })
         .await
         .unwrap()

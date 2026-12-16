@@ -51,6 +51,7 @@ pub enum NodeState {
     NoRelay,
     OwnRelay,
     OwnRelayDown,
+    Paused,
     Failed,
     Removed,
 }
@@ -138,6 +139,7 @@ struct Inner {
     hosted: Option<Hosted>,
     joining: Option<JoinHandle<()>>,
     without_list: bool,
+    behind_pause: Option<(NodeState, Option<String>)>,
     telling: Option<JoinHandle<()>>,
 }
 
@@ -174,6 +176,18 @@ pub(crate) fn state_of(event: &NetEvent) -> Option<NodeState> {
     }
 }
 
+fn state_runs(state: NodeState) -> bool {
+    matches!(
+        state,
+        NodeState::Online
+            | NodeState::Local
+            | NodeState::Offline
+            | NodeState::NoRelay
+            | NodeState::OwnRelay
+            | NodeState::OwnRelayDown
+    )
+}
+
 pub(crate) fn message_for(state: NodeState, without_list: bool) -> Option<String> {
     match (state, without_list) {
         (NodeState::NoRelay, true) => Some(OwnRelays::NOT_TAKEN.to_string()),
@@ -186,6 +200,7 @@ pub(crate) fn message_of(state: NodeState) -> Option<String> {
         NodeState::NoRelay => PublicServices::explain(Some(PublicServices::Off)),
         NodeState::OwnRelay => OwnRelayState::Online.explain(),
         NodeState::OwnRelayDown => OwnRelayState::Unreachable.explain(),
+        NodeState::Paused => Node::PAUSED,
         _ => return None,
     };
     Some(text.to_string())
@@ -238,6 +253,7 @@ impl Session {
                 hosted: None,
                 joining: None,
                 without_list: false,
+                behind_pause: None,
                 telling: None,
             }),
         })
@@ -272,8 +288,39 @@ impl Session {
     }
 
     fn set_state(&self, state: NodeState, message: Option<String>) {
-        self.inner().state = (state, message.clone());
+        {
+            let mut inner = self.inner();
+            if inner.behind_pause.is_some() && state_runs(state) {
+                inner.behind_pause = Some((state, message));
+                return;
+            }
+            inner.behind_pause = None;
+            inner.state = (state, message.clone());
+        }
         self.emit(AppEvent::Node { state, message });
+    }
+
+    fn pause(&self) {
+        let message = message_of(NodeState::Paused);
+        {
+            let mut inner = self.inner();
+            if inner.behind_pause.is_some() || !state_runs(inner.state.0) {
+                return;
+            }
+            let shown = (NodeState::Paused, message.clone());
+            inner.behind_pause = Some(std::mem::replace(&mut inner.state, shown));
+        }
+        self.emit(AppEvent::Node {
+            state: NodeState::Paused,
+            message,
+        });
+    }
+
+    fn resume(&self) {
+        let Some((state, message)) = self.inner().behind_pause.take() else {
+            return;
+        };
+        self.set_state(state, message);
     }
 
     fn node(&self) -> Option<Arc<Node>> {
@@ -442,6 +489,9 @@ impl Session {
                 move |proof| recording.record_device(proof).map(drop),
             )
             .map_err(|error| told(&error, PairSide::Root))?;
+        node.announce_invite(hosting.invite())
+            .await
+            .map_err(|error| sentence(&error.to_string()))?;
         let text = hosting.invite().to_text();
         let qr = of_invite(&text).ok_or_else(|| NO_QR.to_string())?;
         let shown = InviteShown {
@@ -710,8 +760,11 @@ async fn watch(mut events: Events, session: Weak<Session>) {
             let without_list = session.inner().without_list;
             session.set_state(state, message_for(state, without_list));
         }
-        if matches!(event, NetEvent::DeviceRecorded { .. }) {
-            session.emit(AppEvent::Devices);
+        match event {
+            NetEvent::NodePaused => session.pause(),
+            NetEvent::NodeResumed => session.resume(),
+            NetEvent::DeviceRecorded { .. } => session.emit(AppEvent::Devices),
+            _ => {}
         }
     }
 }

@@ -800,9 +800,14 @@ pub use net::{InvitePlaces, OwnRelayState};
 #[cfg(test)]
 pub(crate) mod testing;
 
+pub(crate) mod guests;
 #[cfg(test)]
 mod join_tests;
 #[cfg(test)]
 mod net_tests;
+#[cfg(any(feature = "relay", test))]
+pub mod server;
+#[cfg(test)]
+mod server_tests;
 #[cfg(test)]
 mod tests;

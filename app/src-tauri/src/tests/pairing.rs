@@ -1,7 +1,7 @@
 use std::{fs, sync::Arc, time::Duration};
 
 use net_core::{
-    DeviceProof, Discovery, Error, Identity, Invite, LocalDirectory, Locations, NodeId,
+    DeviceProof, Discovery, Error, Identity, Invite, LocalDirectory, Locations, Node, NodeId,
     PairFailure, PairSide, Passphrase, RootStore,
 };
 use tokio::{
@@ -10,7 +10,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{PASSPHRASE, TempDir, names, secret};
+use super::{PASSPHRASE, TempDir, names, of_a_running_node, secret};
 use crate::{
     bridge::IdentityState,
     qr::{QUIET_ZONE, of_invite},
@@ -203,7 +203,7 @@ async fn a_new_device_joins_through_the_two_bridges_and_both_sides_show_it() {
     proof.verify().unwrap();
     assert_eq!(proof.cert().node(), tablet.node());
     assert_eq!(proof.cert().person_id().to_string(), person);
-    assert_eq!(names(&tablet.dir.0), ["node.key", "node.proof"]);
+    assert_eq!(of_a_running_node(&tablet.dir.0), ["node.key", "node.proof"]);
     tablet
         .event(|event| {
             matches!(
@@ -439,7 +439,10 @@ async fn a_machine_without_a_node_cannot_invite_and_a_machine_with_an_identity_c
         desk.join("desk", &invite).await.unwrap().unwrap_err(),
         "This device already has an identity."
     );
-    assert_eq!(names(&desk.dir.0), ["node.key", "node.proof", "root"]);
+    assert_eq!(
+        of_a_running_node(&desk.dir.0),
+        ["node.key", "node.proof", "root"]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -488,6 +491,58 @@ async fn the_stream_gives_the_state_of_the_node_from_the_first_moment() {
             state: NodeState::Stopped,
             message: None
         })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_state_line_says_paused_while_another_process_uses_the_device() {
+    let directory = LocalDirectory::new();
+    let mut desk = Machine::root("pause-desk", &directory).await;
+    desk.event(|event| {
+        matches!(
+            event,
+            AppEvent::Node {
+                state: NodeState::Local,
+                ..
+            }
+        )
+    })
+    .await;
+
+    let locations = desk.locations();
+    let identity = Identity::load_or_create(&locations.key_file).unwrap();
+    let config = locations
+        .node_config(identity, Discovery::Local(directory.clone()))
+        .unwrap();
+    let other = Node::bind(config).await.unwrap();
+
+    let paused = desk
+        .event(|event| matches!(event, AppEvent::Node { .. }))
+        .await;
+    assert_eq!(
+        paused,
+        AppEvent::Node {
+            state: NodeState::Paused,
+            message: Some(Node::PAUSED.to_string())
+        }
+    );
+    assert_eq!(
+        serde_json::to_string(&paused).unwrap(),
+        format!(
+            r#"{{"kind":"node","state":"paused","message":"{}"}}"#,
+            Node::PAUSED
+        )
+    );
+
+    other.close().await;
+
+    assert_eq!(
+        desk.event(|event| matches!(event, AppEvent::Node { .. }))
+            .await,
+        AppEvent::Node {
+            state: NodeState::Local,
+            message: None
+        }
     );
 }
 

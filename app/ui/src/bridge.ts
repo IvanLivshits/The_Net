@@ -24,6 +24,7 @@ export type NodeState =
   | "norelay"
   | "ownrelay"
   | "ownrelaydown"
+  | "paused"
   | "failed"
   | "removed";
 

@@ -44,6 +44,7 @@ mod revocation;
 mod root;
 mod root_store;
 mod rotation;
+mod running;
 mod sealed;
 mod service;
 mod services;
@@ -77,6 +78,10 @@ pub use phrase::RecoveryPhrase;
 pub use probe::{Probe, ProbeStatus};
 pub use quorum::{CollectedShares, QuorumState, ShareCall};
 pub use recover::RecoveryKit;
+#[cfg(feature = "relay")]
+pub use relay::server::{
+    CLIENT_BURST_BYTES, CLIENT_BYTES_PER_SECOND, MAX_GUESTS, RelayServer, RelayServerConfig,
+};
 pub use relay::{
     AddressRecord, InvitePlaces, OwnRelayState, OwnRelays, RelayKey, RelayList, RelaySecret,
 };

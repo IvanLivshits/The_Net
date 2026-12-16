@@ -107,6 +107,8 @@ impl Device {
             relays,
             relays_files: None,
             places: Default::default(),
+            running_file: None,
+            own_relay: None,
         }
     }
 
@@ -895,4 +897,80 @@ async fn a_node_does_not_start_with_a_list_that_its_key_log_does_not_sign() {
         Err(Error::RelayListPersonMismatch { .. })
     ));
     assert!(matches!(local, Err(Error::RelayListPersonMismatch { .. })));
+}
+
+#[test]
+fn the_relay_of_a_machine_signs_a_newer_record_for_each_new_set_of_addresses() {
+    use crate::{Locations, relay::testing::secret as relay_secret};
+
+    let dir = TempDir::new("relays-sign-record");
+    let locations = Locations {
+        key_file: dir.file("node.key"),
+        root_dir: dir.file("root"),
+    };
+    let store = RootStore::cheap(&locations.root_dir);
+    store.init(&pass()).unwrap();
+    let own = Identity::load_or_create(&locations.key_file).unwrap().id();
+    let home: Vec<SocketAddr> = vec!["203.0.113.7:7842".parse().unwrap()];
+    assert!(matches!(
+        locations.sign_relay_record(&relay_secret(7), &home, 100),
+        Err(Error::ProofMissing { .. })
+    ));
+    store
+        .own_device(
+            own,
+            &locations.proof_file(),
+            "desk".parse().unwrap(),
+            TIME,
+            Some(&pass()),
+        )
+        .unwrap();
+    store.set_relays(&[relay_key(7)], Some(&pass())).unwrap();
+    assert!(locations.seed_relays(&store, own).unwrap());
+    assert!(matches!(
+        locations.sign_relay_record(&relay_secret(8), &home, 100),
+        Err(Error::RelayNotListed { .. })
+    ));
+    assert!(!locations.guests_file().exists());
+    assert_eq!(locations.guests_file(), dir.file("node.guest"));
+    assert_eq!(locations.running_file(), dir.file("node.running"));
+
+    let first = locations
+        .sign_relay_record(&relay_secret(7), &home, 100)
+        .unwrap()
+        .unwrap();
+    assert_eq!((first.seq(), first.addresses()), (100, home.as_slice()));
+    first.verify().unwrap();
+    assert_eq!(
+        locations.own_relays().unwrap().records(),
+        std::slice::from_ref(&first)
+    );
+    assert_eq!(
+        locations
+            .sign_relay_record(&relay_secret(7), &home, 500)
+            .unwrap(),
+        None
+    );
+    assert_eq!(locations.own_relays().unwrap().records(), [first]);
+
+    let moved: Vec<SocketAddr> = vec!["203.0.113.8:443".parse().unwrap()];
+    let behind_the_clock = locations
+        .sign_relay_record(&relay_secret(7), &moved, 50)
+        .unwrap()
+        .unwrap();
+    assert_eq!(behind_the_clock.seq(), 101);
+    let later = locations
+        .sign_relay_record(&relay_secret(7), &home, 900)
+        .unwrap()
+        .unwrap();
+    assert_eq!(later.seq(), 900);
+    assert_eq!(locations.own_relays().unwrap().records(), [later]);
+
+    let many: Vec<SocketAddr> = (1..=5)
+        .map(|port| SocketAddr::from(([203, 0, 113, 7], port)))
+        .collect();
+    assert!(matches!(
+        locations.sign_relay_record(&relay_secret(7), &many, 1000),
+        Err(Error::InvalidRelayRecord(_))
+    ));
 }

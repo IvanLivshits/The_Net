@@ -1,3 +1,5 @@
+#[cfg(feature = "relay")]
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{ArgGroup, Parser, Subcommand};
@@ -129,6 +131,19 @@ pub enum RelayCmd {
     Remove {
         #[arg(value_name = "KEY", help = "The key of the relay: tnr_...")]
         key: RelayKey,
+    },
+    #[cfg(feature = "relay")]
+    #[command(
+        about = "Run the relay of this machine and its node, on the machine with the root keys, until Ctrl-C. \
+                 Here `--port` is the port of the relay, for TCP and for UDP [default: 7842]"
+    )]
+    Serve {
+        #[arg(
+            long,
+            value_name = "IP:PORT",
+            help = "An address that the devices reach this relay at, up to 4. It goes into the address record of the relay"
+        )]
+        address: Vec<SocketAddr>,
     },
 }
 
