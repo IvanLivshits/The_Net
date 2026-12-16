@@ -507,6 +507,11 @@ impl Node {
     /// no proof file confirms and returns the proof, and the caller keeps it. A proof that
     /// cannot be stored is an error, and the root machine gets no confirmation.
     ///
+    /// An invite of a node on own relays also brings the relay list and the address records
+    /// of the person. The node stores them before it confirms. If it holds no list with a
+    /// record after that, the pairing still ends well, and the node emits
+    /// [`NetEvent::RelayListNotTaken`] before this call returns.
+    ///
     /// This node does not use the new proof: start a new node with it.
     pub async fn join(
         &self,
@@ -519,7 +524,14 @@ impl Node {
         }
         self.reachable()?;
         let file = self.own.files().proof.clone();
-        join(&self.endpoint, &self.relays, invite, name, file, on_code).await
+        let (proof, without_list) =
+            join(&self.endpoint, &self.relays, invite, name, file, on_code).await?;
+        if without_list {
+            let _ = self.events.send(NetEvent::RelayListNotTaken {
+                peer: invite.root(),
+            });
+        }
+        Ok(proof)
     }
 
     /// Makes an invite for one machine that recovers the identity of the person, after the

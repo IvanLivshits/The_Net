@@ -646,7 +646,8 @@ A person can run relays of their own. Two signed records say which relays belong
 - `AddressRecord` holds the addresses of one relay and a sequence number. The relay key signs it with the tag `thenet/relay-address/v1`. It holds 1 to 4 addresses. An address is an IP address with a port.
 - The order of two lists is the number of the root key, then the version. A rotation signs the list again with the new root key and the same version.
 - `OwnRelays` is what a device knows: the list and the newest record of each relay of the list. `take_list` and `take_record` are the only ways in, and they do the checks. A list that leaves a key out drops the record of that key. `is_usable` tells if the device holds a list and at least one record.
-- `RootStore::set_relays(keys, passphrase)` signs a new list with the next version, and `RootStore::relay_list` reads it. A rotation of the root key and a recovery on a new machine sign the list again.
+- `RelaySecret::load_or_create(path)` reads the relay key of a machine from `Locations::relay_key_file`, and makes the key and the file on first use. The file has mode `0600` and no passphrase. `RelaySecret::load` only reads.
+- `RootStore::set_relays(keys, passphrase)` signs a new list with the next version, and `RootStore::relay_list` reads it. `RootStore::add_relay` and `RootStore::remove_relay` change the list by one key. A key that is already in the list is `Error::RelayAlreadyListed`, and a key that is not in it is `Error::RelayNotListed`. A rotation of the root key and a recovery on a new machine sign the list again.
 - `Locations::relays_file` and `addresses_file` name the two files of a device. `own_relays` reads them, `import_relays` takes a list and records from files, and `seed_relays` copies the list of the root directory to the root machine. `catch_up` calls it and reports it in `CaughtUp::relays_replaced`.
 - `Locations::keep_records` stores address records next to the node key. A recovery uses it: `RecoveryPlan::address_records` gives the records of the helpers.
 - The layout of the bytes and the limits are in [ADR 0011](adr/0011-own-relay.md), point 3.
@@ -668,6 +669,8 @@ A new device and a node on own relays (`invite.rs`, `pair.rs`, `relay/net.rs`):
 - `Locations::node_config_for_join(identity, discovery, invites)` builds the node of the new device. If an invite names a place, the node runs on own relays with `NodeConfig::places` and with no list of its own. `InvitePlaces` is opaque, and its `Debug` shows no secret.
 - The node trusts the relay of an invite by the hash of its key, with the same TLS check. It sends the guest token of the invite to that relay: the hex text of `hash("thenet/relay-admit/v1", secret)`.
 - `join` and `recover` dial the node key of the invite with the relay URL and the local address in one address. With a local address the node waits at most 3 seconds for the relay.
+- If the new device holds no relay list with an address record after the answer, `join` still returns the proof, and the node emits `NetEvent::RelayListNotTaken` before `join` returns. `OwnRelays::NOT_TAKEN` is the sentence for the person. `net pair join` prints it with the command that brings the list. The app shows it in the state line until the app closes.
+- `net relay key` prints the relay key of the machine. `net relay add <KEY>` and `net relay remove <KEY>` change the relay list on the root machine and copy it next to the node key.
 - [ADR 0011](adr/0011-own-relay.md), point 3, has the layout of the invite and the limits.
 
 ## Revocation sync

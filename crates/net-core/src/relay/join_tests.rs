@@ -6,16 +6,17 @@ use std::{
 };
 
 use super::{
-    OwnRelayState, OwnRelays,
+    AddressRecord, OwnRelayState, OwnRelays,
     net::InvitePlaces,
     net_tests::{Device, LIMIT, TIME, World, online, pass, until},
-    testing::{TestRelay, relay_key},
+    testing::{TestRelay, relay_key, secret},
 };
 use crate::{
     config::{Discovery, NodeConfig},
     device_cert::DeviceRole,
     device_proof::DeviceProof,
     error::Error,
+    event::NetEvent,
     identity::Identity,
     invite::{Invite, pin_of},
     node::{Adjust, Node},
@@ -438,4 +439,97 @@ fn the_config_of_a_new_device_follows_the_places_of_its_invites() {
     let debug = format!("{places:?}");
     assert!(debug.contains(&host.to_string()) || debug.contains("roots"));
     assert!(!debug.contains(plain().guest_token().as_str()));
+}
+
+#[tokio::test]
+async fn a_pairing_that_brings_no_relay_list_says_so_with_an_event() {
+    let world = World::new("join-no-list");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let host = Node::bind_adjusted(
+        world.device("laptop").config(Discovery::OwnRelays, known),
+        relay_only(),
+    )
+    .await
+    .unwrap();
+    online(&host).await;
+    let mut hosting = hosted(&host, &world.dir.file("root"));
+    let invite = copy(hosting.invite());
+    host.relays().forget();
+
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    let mut events = new.events();
+
+    let proof = join(&mut hosting, &new, &invite).await.unwrap();
+
+    assert_eq!(proof.cert().node(), new.id());
+    assert!(!new.own_relays().is_usable());
+    let told = super::net_tests::event(&mut events, |event| {
+        matches!(event, NetEvent::RelayListNotTaken { .. })
+    })
+    .await;
+    assert_eq!(told, NetEvent::RelayListNotTaken { peer: host.id() });
+    assert!(OwnRelays::NOT_TAKEN.contains("did not get the list of your relays"));
+    assert!(!world.files("tablet").0.exists());
+}
+
+#[tokio::test]
+async fn a_pairing_that_brings_the_relay_list_raises_no_such_event() {
+    let world = World::new("join-with-list");
+    let relay = TestRelay::spawn(7).await;
+    let known = world.known(&world.list(&[7]), &[relay.record(1)]);
+    let host = Node::bind_adjusted(
+        world.device("laptop").config(Discovery::OwnRelays, known),
+        relay_only(),
+    )
+    .await
+    .unwrap();
+    online(&host).await;
+    let mut hosting = hosted(&host, &world.dir.file("root"));
+    let invite = copy(hosting.invite());
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    let mut events = new.events();
+
+    join(&mut hosting, &new, &invite).await.unwrap();
+    new.close().await;
+
+    while let Some(event) = events.next().await {
+        assert!(
+            !matches!(event, NetEvent::RelayListNotTaken { .. }),
+            "{event:?}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_relay_part_of_the_answer_leaves_the_device_without_a_list() {
+    use crate::{pair::took_relays, relay::net::Relays, sync::relays::encode};
+
+    let world = World::new("join-damaged-part");
+    let list = world.list(&[7]);
+    let record =
+        AddressRecord::sign(&secret(7), 1, &["203.0.113.7:7842".parse().unwrap()]).unwrap();
+    let log = world.store.key_log().unwrap();
+    let good = encode(Some(&list), std::slice::from_ref(&record));
+    let fresh = || Relays::new(OwnRelays::default(), None, true, InvitePlaces::default());
+
+    assert!(took_relays(&fresh(), Some(good.clone()), &log));
+    assert!(!took_relays(&fresh(), None, &log));
+    assert!(!took_relays(&fresh(), Some(Vec::new()), &log));
+    assert!(!took_relays(
+        &fresh(),
+        Some(good[..good.len() - 1].to_vec()),
+        &log
+    ));
+    let mut flipped = good.clone();
+    flipped[40] ^= 1;
+    assert!(!took_relays(&fresh(), Some(flipped), &log));
+    assert!(!took_relays(&fresh(), Some(encode(Some(&list), &[])), &log));
+    assert!(!took_relays(&fresh(), Some(encode(None, &[record])), &log));
+
+    let other = World::new("join-damaged-other");
+    let foreign = encode(Some(&other.list(&[7])), &[]);
+    assert!(!took_relays(&fresh(), Some(foreign), &log));
 }

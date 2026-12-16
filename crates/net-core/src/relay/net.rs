@@ -252,6 +252,11 @@ impl Relays {
     }
 
     #[cfg(test)]
+    pub(crate) fn forget(&self) {
+        *self.known.lock().unwrap() = OwnRelays::default();
+    }
+
+    #[cfg(test)]
     pub(crate) fn trusted(&self) -> Vec<RelayKey> {
         self.listed.read().unwrap().clone()
     }

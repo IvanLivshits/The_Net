@@ -2,7 +2,8 @@ use std::{io, path::Path, time::Duration};
 
 use net_core::{
     Access, BackupInfo, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId,
-    OpenDirectory, OwnRelayState, PersonId, RevocationList, RootMode, RootSlot, RootStatus, Route,
+    OpenDirectory, OwnRelayState, OwnRelays, PersonId, RevocationList, RootMode, RootSlot,
+    RootStatus, Route,
 };
 
 use crate::status::next_key_text;
@@ -464,6 +465,7 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         NetEvent::OwnRelaySyncFailed { peer, reason } => {
             format!("[!] relay list not taken from {}: {reason}", peer.short())
         }
+        NetEvent::RelayListNotTaken { .. } => format!("[!] {}", OwnRelays::NOT_TAKEN),
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
         NetEvent::RouteOpened { peer, route } => {
             format!("  [{}] path opened   {}", peer.short(), route_text(route))
@@ -1477,6 +1479,10 @@ mod tests {
         assert_eq!(
             line(NetEvent::OwnRelaysUpdated { from: None }),
             "relay list and relay addresses updated from the files of this device"
+        );
+        assert_eq!(
+            line(NetEvent::RelayListNotTaken { peer: peer() }),
+            format!("[!] {}", net_core::OwnRelays::NOT_TAKEN)
         );
         assert_eq!(
             line(NetEvent::OwnRelaySyncFailed {
