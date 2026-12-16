@@ -1044,7 +1044,7 @@ pub(crate) async fn join(
     name: DeviceName,
     file: Option<PathBuf>,
     on_code: impl FnOnce(PairCode),
-) -> Result<DeviceProof> {
+) -> Result<(DeviceProof, bool)> {
     let own = NodeId::new(endpoint.id());
     let root = invite.root();
     let conn = connect(endpoint, relays, root).await?;
@@ -1136,7 +1136,8 @@ async fn ask(
     name: DeviceName,
     file: Option<PathBuf>,
     on_code: impl FnOnce(PairCode),
-) -> Result<DeviceProof> {
+) -> Result<(DeviceProof, bool)> {
+    let named = invite.names_a_place();
     let proof = pair_proof(Role::Device, invite.secret(), own, root);
     let request = encode_request(&proof, &name);
     let code = pair_code(invite.secret(), own, root);
@@ -1154,10 +1155,8 @@ async fn ask(
                 if let Some(path) = file {
                     proof.install(&path, &own)?;
                 }
-                if let Some((list, records)) = given.and_then(|given| relays::decode(&given).ok()) {
-                    relays.take(list, records, proof.log());
-                }
-                Ok(proof)
+                let without_list = named && !took_relays(&relays, given, proof.log());
+                Ok((proof, without_list))
             })
             .await
             .unwrap_or(Err(Error::PairFailed(PairFailure::NotChecked)))?;
@@ -1165,6 +1164,17 @@ async fn ask(
             Ok(stored)
         }
     }
+}
+
+pub(crate) fn took_relays(
+    relays: &Relays,
+    given: Option<Vec<u8>>,
+    log: &crate::rotation::KeyLog,
+) -> bool {
+    if let Some((list, records)) = given.and_then(|given| relays::decode(&given).ok()) {
+        relays.take(list, records, log);
+    }
+    relays.known().is_usable()
 }
 
 fn accept(

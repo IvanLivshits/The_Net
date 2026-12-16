@@ -616,6 +616,20 @@ pub enum Error {
     #[error("this is not the key of a relay")]
     InvalidRelayKey,
 
+    /// The file of the relay key holds something other than a relay key.
+    #[error("{} does not hold the key of a relay", .path.display())]
+    InvalidRelayKeyFile {
+        /// The file.
+        path: PathBuf,
+    },
+
+    /// The relay list of the person already holds this key.
+    #[error("the relay {relay} is already in the relay list")]
+    RelayAlreadyListed {
+        /// The key.
+        relay: RelayKey,
+    },
+
     /// The bytes are not an address record of a relay, or the relay key did not sign them.
     #[error("the bytes are not an address record of a relay: {0}")]
     InvalidRelayRecord(&'static str),

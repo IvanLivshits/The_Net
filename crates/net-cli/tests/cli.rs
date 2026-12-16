@@ -4645,3 +4645,148 @@ fn a_rotation_gives_the_root_machine_the_list_of_the_new_root_key_and_keeps_its_
         signed_again
     );
 }
+
+#[test]
+fn relay_key_makes_the_key_once_and_prints_only_the_key_on_stdout() {
+    let dir = TempDir::new("relay-key");
+    let key_file = dir.file("node.key");
+    let run = || {
+        net(&key_file)
+            .args(["relay", "key"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let first = run();
+    let second = run();
+
+    assert!(first.status.success(), "{}", stderr(&first));
+    let key: net_core::RelayKey = stdout(&first).trim().parse().unwrap();
+    assert_eq!(stdout(&first), format!("{key}\n"));
+    assert!(stderr(&first).contains("new relay key"));
+    assert!(stderr(&first).contains("net relay add"));
+    assert_eq!(stdout(&second), stdout(&first));
+    assert!(stderr(&second).is_empty(), "{}", stderr(&second));
+    let path = dir.file("node.relay-key");
+    let stored = net_core::RelaySecret::load(&path).unwrap().unwrap();
+    assert_eq!(stored.public(), key);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    std::fs::write(&path, [7u8; 32]).unwrap();
+    let damaged = run();
+    assert_eq!(damaged.status.code(), Some(1));
+    assert!(stdout(&damaged).is_empty());
+    assert!(
+        stderr(&damaged).contains("node.relay-key does not hold the key of a relay"),
+        "{}",
+        stderr(&damaged)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), [7u8; 32]);
+}
+
+#[test]
+fn relay_add_and_remove_change_the_list_of_the_root_and_of_the_node() {
+    let relays = relays("relay-add", 2);
+    let (first, second) = (relays.secrets[0].public(), relays.secrets[1].public());
+    let run = |args: &[&str]| relays.machine.run(args);
+    let own_list = || {
+        let bytes = std::fs::read(relays.machine.dir.file("node.relays")).unwrap();
+        net_core::RelayList::from_canonical_bytes(&bytes).unwrap()
+    };
+
+    let added = run(&["relay", "add", &first.to_string()]);
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert_eq!(stdout(&added), "relay list: version 1, 1 relay\n");
+    assert_eq!(own_list().keys(), [first]);
+    assert_eq!(
+        std::fs::read(relays.machine.dir.file("node.relays")).unwrap(),
+        std::fs::read(relays.machine.dir.file("root").join("relays.list")).unwrap()
+    );
+
+    let again = run(&["relay", "add", &second.to_string()]);
+    assert_eq!(stdout(&again), "relay list: version 2, 2 relays\n");
+    assert!(own_list().contains(&first) && own_list().contains(&second));
+
+    let before = (
+        relays.beside(),
+        plain_files(&relays.machine.dir.file("root")),
+    );
+    let twice = run(&["relay", "add", &first.to_string()]);
+    assert_eq!(twice.status.code(), Some(1));
+    assert!(stdout(&twice).is_empty());
+    assert_eq!(
+        stderr(&twice),
+        format!("Error: the relay {first} is already in the relay list. Nothing was changed.\n")
+    );
+    let unknown = net_core::RelaySecret::generate().unwrap().public();
+    let missing = run(&["relay", "remove", &unknown.to_string()]);
+    assert_eq!(
+        stderr(&missing),
+        format!("Error: the relay {unknown} is not in the relay list. Nothing was changed.\n")
+    );
+    let not_a_key = run(&["relay", "add", "tnr_abc"]);
+    assert_eq!(not_a_key.status.code(), Some(2));
+    assert!(stderr(&not_a_key).contains("this is not the key of a relay"));
+    let wrong = net_env(
+        &relays.machine.dir.file("node.key"),
+        &relays.machine.dir.file("root"),
+    )
+    .env("NET_ROOT_PASSPHRASE", "another passphrase")
+    .args(["relay", "remove", &first.to_string()])
+    .stdin(Stdio::null())
+    .output()
+    .unwrap();
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(stdout(&wrong).is_empty());
+    assert_eq!(
+        (
+            relays.beside(),
+            plain_files(&relays.machine.dir.file("root"))
+        ),
+        before
+    );
+
+    let removed = run(&["relay", "remove", &first.to_string()]);
+    assert!(removed.status.success(), "{}", stderr(&removed));
+    assert_eq!(stdout(&removed), "relay list: version 3, 1 relay\n");
+    assert_eq!(own_list().keys(), [second]);
+    let last = run(&["relay", "remove", &second.to_string()]);
+    assert_eq!(stdout(&last), "relay list: version 4, no relay\n");
+    assert!(own_list().keys().is_empty());
+}
+
+#[test]
+fn relay_add_on_a_machine_without_a_proof_keeps_the_list_in_the_root_directory() {
+    let dir = TempDir::new("relay-add-no-proof");
+    person(&dir);
+    let key = net_core::RelaySecret::generate().unwrap().public();
+
+    let added = net_env(&dir.file("node.key"), &dir.file("root"))
+        .args(["relay", "add", &key.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    assert!(added.status.success(), "{}", stderr(&added));
+    assert_eq!(stdout(&added), "relay list: version 1, 1 relay\n");
+    assert!(stderr(&added).contains("has no device proof"));
+    assert!(dir.file("root").join("relays.list").exists());
+    assert!(!dir.file("node.relays").exists());
+
+    let no_root = TempDir::new("relay-add-no-root");
+    let refused = net_env(&no_root.file("node.key"), &no_root.file("root"))
+        .args(["relay", "add", &key.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(stdout(&refused).is_empty());
+    assert!(!no_root.file("node.key").exists());
+}

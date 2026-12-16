@@ -96,6 +96,15 @@ pub enum NetEvent {
         /// What went wrong. The text holds nothing that the peer sent.
         reason: &'static str,
     },
+    /// The node joined a person through an invite that says where the root machine is, and
+    /// it holds no relay list with an address record after that: the answer carried none,
+    /// or the list in it was damaged or did not pass its check. The pairing itself ended
+    /// well. [`OwnRelays::NOT_TAKEN`](crate::OwnRelays::NOT_TAKEN) is the sentence for the
+    /// person.
+    RelayListNotTaken {
+        /// The machine that issued the proof.
+        peer: NodeId,
+    },
     /// A connection with a peer opened. The hello comes next.
     Connected {
         /// The key of the peer.

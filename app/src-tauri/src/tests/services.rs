@@ -8,7 +8,7 @@ use net_core::{
 use super::{PASSPHRASE, names, pairing::Machine, secret};
 use crate::{
     bridge::services_of,
-    session::{AppEvent, NodeState, message_of, state_of},
+    session::{AppEvent, NodeState, message_for, message_of, state_of},
 };
 
 const OFF: &str = "The public relays and the lookup service are off for this device.";
@@ -227,6 +227,21 @@ fn the_states_of_own_relays_cross_the_bridge_with_the_sentences_of_the_core() {
         Some(PublicServices::explain(Some(PublicServices::Off)))
     );
     assert_eq!(message_of(NodeState::Online), None);
+    assert_eq!(
+        message_for(NodeState::NoRelay, true).as_deref(),
+        Some(net_core::OwnRelays::NOT_TAKEN)
+    );
+    assert_eq!(
+        message_for(NodeState::NoRelay, false),
+        message_of(NodeState::NoRelay)
+    );
+    for state in [
+        NodeState::Online,
+        NodeState::OwnRelay,
+        NodeState::OwnRelayDown,
+    ] {
+        assert_eq!(message_for(state, true), message_of(state));
+    }
     assert_eq!(
         serde_json::to_value(NodeState::OwnRelay).unwrap(),
         "ownrelay"

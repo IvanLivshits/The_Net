@@ -30,9 +30,9 @@ use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
     CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Invite,
-    NetEvent, Node, NodeId, OpenDirectory, PairFailure, Passphrase, PersonId, PublicServices,
-    RecoveryKit, RecoveryPhrase, RelayAddr, RootMode, RootSlot, RootStore, RotationReport,
-    ShareRequests,
+    NetEvent, Node, NodeId, OpenDirectory, OwnRelays, PairFailure, Passphrase, PersonId,
+    PublicServices, RecoveryKit, RecoveryPhrase, RelayAddr, RelayKey, RelaySecret, RootMode,
+    RootSlot, RootStore, RotationReport, ShareRequests,
 };
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
@@ -134,6 +134,13 @@ async fn run() -> Result<()> {
         Cmd::Relay {
             cmd: RelayCmd::Import { list, records },
         } => relay_import(key_file(cli.key_file), list, records).await,
+        Cmd::Relay { cmd: RelayCmd::Key } => relay_key(key_file(cli.key_file)).await,
+        Cmd::Relay {
+            cmd: RelayCmd::Add { key },
+        } => relay_change(cli.root_dir, key_file(cli.key_file), key, true).await,
+        Cmd::Relay {
+            cmd: RelayCmd::Remove { key },
+        } => relay_change(cli.root_dir, key_file(cli.key_file), key, false).await,
         Cmd::Listen => {
             let node = bind(node_args(cli.root_dir, cli.key_file, cli.relay, cli.port)).await?;
             let result = listen(&node).await;
@@ -1610,14 +1617,26 @@ async fn join_and_install(
     name: DeviceName,
 ) -> Result<DeviceProof> {
     let node = bind_for(args, std::slice::from_ref(invite)).await?;
+    let mut events = node.events();
     let joined = node
         .join(invite, name, |code| eprintln!("{}", code_notice(code)))
         .await;
+    if joined.is_ok() && without_relay_list(&mut events).await {
+        eprintln!("{}\n{}", OwnRelays::NOT_TAKEN, relay::HOW_TO_BRING);
+    }
     node.close().await;
     joined.map_err(|error| match pair_refusal(&error) {
         Some(text) => anyhow!(text),
         None => refuse_proof(error),
     })
+}
+
+async fn without_relay_list(events: &mut Events) -> bool {
+    let mut found = false;
+    while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, events.next()).await {
+        found |= matches!(event, NetEvent::RelayListNotTaken { .. });
+    }
+    found
 }
 
 struct ResetFirst {
@@ -1725,6 +1744,69 @@ async fn relay_import(key_file: PathBuf, list: PathBuf, records: Vec<PathBuf>) -
         }
         Err(error) => bail!(relay::refusal(&error)),
     }
+}
+
+async fn relay_key(key_file: PathBuf) -> Result<()> {
+    let (key, made) = tokio::task::spawn_blocking(move || {
+        let path = beside(&key_file).relay_key_file();
+        let made = !path.try_exists()?;
+        let secret = RelaySecret::load_or_create(&path)?;
+        Ok::<_, anyhow::Error>((secret.public(), made))
+    })
+    .await??;
+    println!("{key}");
+    if made {
+        eprintln!("{}", relay::KEY_MADE);
+    }
+    Ok(())
+}
+
+async fn relay_change(
+    root_dir: Option<PathBuf>,
+    key_file: PathBuf,
+    key: RelayKey,
+    add: bool,
+) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    tokio::task::spawn_blocking(move || change_relays(&dir, &key_file, key, add)).await?
+}
+
+fn change_relays(dir: &Path, key_file: &Path, key: RelayKey, add: bool) -> Result<()> {
+    let store = root_store(dir);
+    let held = store.relay_list().map_err(refuse)?;
+    let listed = held.is_some_and(|list| list.contains(&key));
+    let early = match (add, listed) {
+        (true, true) => Some(Error::RelayAlreadyListed { relay: key }),
+        (false, false) => Some(Error::RelayNotListed { relay: key }),
+        _ => None,
+    };
+    if let Some(error) = early {
+        bail!(relay::change_refusal(&error).unwrap_or_else(|| error.to_string()));
+    }
+    let own = load_identity(key_file)?.id();
+
+    let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
+    let changed = match add {
+        true => store.add_relay(key, passphrase.as_ref()),
+        false => store.remove_relay(key, passphrase.as_ref()),
+    };
+    let list = changed.map_err(|error| match relay::change_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => refuse(error),
+    })?;
+    println!("{}", relay::changed_text(&list));
+
+    let locations = beside(key_file);
+    match locations.seed_relays(&store, own) {
+        Ok(true) => {}
+        Ok(false)
+            if locations
+                .own_relays()
+                .is_ok_and(|held| held.list() == Some(&list)) => {}
+        Ok(false) => eprintln!("{}", relay::NOT_COPIED),
+        Err(error) => bail!(relay::refusal(&error)),
+    }
+    Ok(())
 }
 
 async fn services(key_file: PathBuf, cmd: Option<ServicesCmd>) -> Result<()> {

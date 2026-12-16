@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::{
     domain::frame,
     error::{Error, Result},
-    fs::{promote, read_limited, stage},
+    fs::{create, promote, read_limited, read_secret, stage},
     person::PersonId,
     root::{RootKey, RootSignature},
     rotation::KeyLog,
@@ -33,6 +33,7 @@ const IPV6: u8 = 0x06;
 
 /// The most relay keys that a relay list holds.
 pub(crate) const MAX_KEYS: usize = 8;
+const SECRET_FILE_VERSION: u8 = 0x01;
 /// The most addresses that an address record holds.
 pub(crate) const MAX_ADDRESSES: usize = 4;
 pub(crate) const MAX_LIST_BYTES: u64 =
@@ -119,6 +120,59 @@ impl RelaySecret {
     /// The public key of the relay.
     pub fn public(&self) -> RelayKey {
         RelayKey(self.0.verifying_key().to_bytes())
+    }
+
+    /// Reads the relay key of this machine from its file. `None`: the file does not exist.
+    ///
+    /// The file holds a format version (`0x01`) and the 32 bytes of the key, with no
+    /// passphrase. A file with other content is an [`Error::InvalidRelayKeyFile`].
+    pub fn load(path: &Path) -> Result<Option<Self>> {
+        let bytes = match read_secret(path) {
+            Ok(bytes) => bytes,
+            Err(source) => {
+                return match source.kind() {
+                    io::ErrorKind::NotFound => Ok(None),
+                    io::ErrorKind::InvalidData => Err(Error::InvalidRelayKeyFile {
+                        path: path.to_path_buf(),
+                    }),
+                    _ => Err(Error::ReadFile {
+                        path: path.to_path_buf(),
+                        source,
+                    }),
+                };
+            }
+        };
+        match bytes.split_first() {
+            Some((&SECRET_FILE_VERSION, seed)) => <&[u8; KEY_LENGTH]>::try_from(seed)
+                .map(|seed| Some(Self(SigningKey::from_bytes(seed))))
+                .map_err(|_| Error::InvalidRelayKeyFile {
+                    path: path.to_path_buf(),
+                }),
+            _ => Err(Error::InvalidRelayKeyFile {
+                path: path.to_path_buf(),
+            }),
+        }
+    }
+
+    /// Reads the relay key of this machine from its file, and makes the key and the file
+    /// on first use.
+    ///
+    /// The new file is readable by its owner only. It holds the key with no passphrase, so
+    /// a relay starts with no person at the machine. Someone who reads the file can sign
+    /// address records of this relay.
+    pub fn load_or_create(path: &Path) -> Result<Self> {
+        if let Some(secret) = Self::load(path)? {
+            return Ok(secret);
+        }
+        let secret = Self::generate()?;
+        let mut bytes = Zeroizing::new([0u8; 1 + KEY_LENGTH]);
+        bytes[0] = SECRET_FILE_VERSION;
+        bytes[1..].copy_from_slice(secret.0.as_bytes());
+        create(path, bytes.as_slice()).map_err(|source| Error::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        Ok(secret)
     }
 
     #[cfg(test)]
@@ -547,6 +601,10 @@ pub struct OwnRelays {
 }
 
 impl OwnRelays {
+    /// One sentence for the person after [`NetEvent::RelayListNotTaken`](crate::NetEvent):
+    /// what happened and what the device needs. It names no command and no button.
+    pub const NOT_TAKEN: &str = "This device joined, but it did not get the list of your relays, so it cannot reach your other devices yet. Bring the relay list and an address record of one relay to this device from the machine that holds the root keys.";
+
     /// Reads the relay list and the address records of a device from their two files.
     ///
     /// A file that does not exist holds nothing. The list must be a list of the person of

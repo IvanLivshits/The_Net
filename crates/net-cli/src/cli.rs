@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Parser, Subcommand};
 use net_core::{
-    DeviceActions, DeviceName, DeviceRole, Locations, NodeId, PersonId, RelayAddr, RootSlot,
+    DeviceActions, DeviceName, DeviceRole, Locations, NodeId, PersonId, RelayAddr, RelayKey,
+    RootSlot,
 };
 
 #[derive(Parser, Debug)]
@@ -112,6 +113,22 @@ pub enum RelayCmd {
             help = "A file with the address record of one relay of the list"
         )]
         records: Vec<PathBuf>,
+    },
+    #[command(about = "Print the key of the relay of this machine, and make the key on first use")]
+    Key,
+    #[command(
+        about = "Add the key of a relay to the relay list of the person, on the machine with the root keys"
+    )]
+    Add {
+        #[arg(value_name = "KEY", help = "The key of the relay: tnr_...")]
+        key: RelayKey,
+    },
+    #[command(
+        about = "Remove the key of a relay from the relay list of the person, on the machine with the root keys"
+    )]
+    Remove {
+        #[arg(value_name = "KEY", help = "The key of the relay: tnr_...")]
+        key: RelayKey,
     },
 }
 

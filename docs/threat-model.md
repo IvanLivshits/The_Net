@@ -166,7 +166,7 @@ The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
 - The relay list says which relay keys belong to the person. The root key signs it, with the tag `thenet/relay-list/v1`. A device takes a list only with a valid signature of the current root key of its key log, and only if it replaces the stored list. So a thief of an old root key cannot give a device a list, and nobody can bring an old list back.
 - The address record says where a relay is. The relay key signs it, with the tag `thenet/relay-address/v1`. A device takes a record only for a key of the relay list, and only with a higher sequence number. So nobody can point a device at an address with a key that the person did not list, and nobody can bring an old address back.
 - A record holds IP addresses and no name. A device asks no name server for a relay.
-- The relay key is on the relay machine without a passphrase. A thief of that machine can sign a record with a false address and a high sequence number. The devices then try that address. The person removes the key with a new relay list. Each device that takes the list drops the record of the key and refuses each later record of it.
+- The relay key is on the relay machine without a passphrase, in the file `node.relay-key` with mode `0600`. Each program that runs as the same user can read it. A thief of that machine can sign a record with a false address and a high sequence number. The devices then try that address. The person removes the key with a new relay list. Each device that takes the list drops the record of the key and refuses each later record of it.
 - A device that did not get the new list yet still holds the old one and the record of the removed key.
 - The relay list and the address records are not secret. They hold the id of the person, the relay keys and the addresses of the relays. Anyone who reads `node.relays` and `node.addresses` learns where the relays of the person are.
 
@@ -192,6 +192,7 @@ An invite of a node on own relays ([ADR 0011](adr/0011-own-relay.md)):
 - The local address of the invite is the private IPv4 address of the interface that holds the default route. A public address never goes into the local part.
 - The relay list and the address records that the root machine sends at the end of a pairing pass the same checks as in the sync. A root machine cannot make the new device take a list that the root key did not sign.
 - Until task 4.1.2b, no relay of The Net checks the guest token. Only the relay of the tests does.
+- A root machine that is damaged or hostile can leave the relay list out of the answer of a pairing. The new device then has its proof and no list. It does not hide this: it raises an event, and the person reads that the device cannot reach the other devices yet.
 - The list has no time limit. A device that never gets a newer list uses its list without end.
 
 Cryptography:

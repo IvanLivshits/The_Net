@@ -28,6 +28,7 @@ const PENDING_SHARES: &str = "pending-shares";
 const SERVICES: &str = "services";
 const RELAYS: &str = "relays";
 const ADDRESSES: &str = "addresses";
+const RELAY_KEY: &str = "relay-key";
 const BESIDE: [&str; 7] = [PROOF, REVOKED, BUNDLE, SHARE, SERVICES, RELAYS, ADDRESSES];
 
 /// Where The Net keeps the files of this machine when nobody names another place.
@@ -127,6 +128,12 @@ impl Locations {
     /// key file and has the extension `addresses`.
     pub fn addresses_file(&self) -> PathBuf {
         self.proof_file().with_extension(ADDRESSES)
+    }
+
+    /// The file with the secret key of the relay that this machine runs. It lies next to
+    /// the key file and has the extension `relay-key`.
+    pub fn relay_key_file(&self) -> PathBuf {
+        self.proof_file().with_extension(RELAY_KEY)
     }
 
     /// What this device knows about the relays of its person.
@@ -438,14 +445,16 @@ impl Locations {
         Ok(true)
     }
 
-    /// Resets this device, as [`Identity::reset`] does, and also removes its rotation bundle
-    /// and its share of the quorum. The root directory is not touched.
+    /// Resets this device, as [`Identity::reset`] does, and also removes its rotation bundle,
+    /// its share of the quorum, its relay list with the address records, and the key of
+    /// its relay. The root directory is not touched.
     pub fn reset_device(&self) -> Result<DeviceReset> {
         let reset = Identity::reset(&self.key_file, &self.proof_file(), &self.revocation_file())?;
         let _ = std::fs::remove_file(self.bundle_file());
         let _ = std::fs::remove_file(self.share_file());
         let _ = std::fs::remove_file(self.relays_file());
         let _ = std::fs::remove_file(self.addresses_file());
+        let _ = std::fs::remove_file(self.relay_key_file());
         Ok(reset)
     }
 

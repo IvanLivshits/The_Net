@@ -477,3 +477,128 @@ fn a_reset_of_the_device_removes_the_files_of_the_relays() {
     assert!(!locations.relays_file().exists() && !locations.addresses_file().exists());
     assert_eq!(locations.own_relays().unwrap(), OwnRelays::default());
 }
+
+#[test]
+fn the_relay_key_is_made_once_and_its_file_holds_a_version_and_the_key() {
+    let dir = TempDir::new("relay-key-file");
+    let locations = Locations {
+        key_file: dir.file("keys").join("node.key"),
+        root_dir: dir.file("root"),
+    };
+    let path = locations.relay_key_file();
+    assert_eq!(path, dir.file("keys").join("node.relay-key"));
+    assert!(RelaySecret::load(&path).unwrap().is_none());
+
+    let made = RelaySecret::load_or_create(&path).unwrap();
+    let again = RelaySecret::load_or_create(&path).unwrap();
+    let loaded = RelaySecret::load(&path).unwrap().unwrap();
+
+    assert_eq!(made.public(), again.public());
+    assert_eq!(made.public(), loaded.public());
+    assert!(made.public().to_string().starts_with("tnr_"));
+    let bytes = read(&path).unwrap();
+    assert_eq!(bytes.len(), 33);
+    assert_eq!(bytes[0], 0x01);
+    let seed: [u8; 32] = bytes[1..].try_into().unwrap();
+    assert_eq!(RelaySecret::from_seed(seed).public(), made.public());
+    assert_ne!(
+        RelaySecret::load_or_create(&dir.file("other.relay-key"))
+            .unwrap()
+            .public(),
+        made.public()
+    );
+    let record = AddressRecord::sign(&loaded, 1, &["203.0.113.7:7842".parse().unwrap()]).unwrap();
+    assert_eq!(record.relay(), made.public());
+    assert!(!format!("{made:?}").contains(&data_encoding::HEXLOWER.encode(&seed)));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mode =
+            |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&dir.file("keys")), 0o700);
+    }
+}
+
+#[test]
+fn a_file_that_holds_no_relay_key_is_refused_and_not_replaced() {
+    let dir = TempDir::new("relay-key-damaged");
+    let path = dir.file("node.relay-key");
+    let good = [&[0x01][..], &[7u8; 32]].concat();
+    let node_key = vec![7u8; 32];
+    let other_version = [&[0x02][..], &[7u8; 32]].concat();
+    let longer = [&good[..], &[0]].concat();
+    let huge = vec![1u8; 1 << 20];
+
+    for bytes in [&node_key, &other_version, &longer, &Vec::new(), &huge] {
+        write(&path, bytes).unwrap();
+        for result in [
+            RelaySecret::load(&path).map(drop),
+            RelaySecret::load_or_create(&path).map(drop),
+        ] {
+            assert!(
+                matches!(&result, Err(Error::InvalidRelayKeyFile { path: named }) if *named == path),
+                "{result:?}"
+            );
+        }
+        assert_eq!(read(&path).unwrap(), *bytes);
+    }
+
+    write(&path, &good).unwrap();
+    assert_eq!(
+        RelaySecret::load(&path).unwrap().unwrap().public(),
+        relay(7)
+    );
+}
+
+#[test]
+fn a_relay_key_is_added_to_the_list_and_removed_from_it() {
+    let machine = Machine::new("relay-add-remove");
+    let store = &machine.store;
+    assert!(store.relay_list().unwrap().is_none());
+
+    let first = store.add_relay(relay(9), Some(&pass())).unwrap();
+    assert_eq!((first.version(), first.keys()), (1, &[relay(9)][..]));
+    let second = store.add_relay(relay(7), Some(&pass())).unwrap();
+    assert_eq!(second.version(), 2);
+    assert!(second.contains(&relay(7)) && second.contains(&relay(9)));
+    assert_eq!(second.keys().len(), 2);
+    second.verify(&store.key_log().unwrap()).unwrap();
+
+    let twice = store.add_relay(relay(7), Some(&pass()));
+    assert!(matches!(twice, Err(Error::RelayAlreadyListed { relay: key }) if key == relay(7)));
+    let unknown = store.remove_relay(relay(11), Some(&pass()));
+    assert!(matches!(unknown, Err(Error::RelayNotListed { relay: key }) if key == relay(11)));
+    let wrong = Passphrase::new("another passphrase".to_string());
+    assert!(store.add_relay(relay(11), Some(&wrong)).is_err());
+    assert!(store.remove_relay(relay(7), None).is_err());
+    assert_eq!(store.relay_list().unwrap().unwrap(), second);
+
+    let third = store.remove_relay(relay(9), Some(&pass())).unwrap();
+    assert_eq!((third.version(), third.keys()), (3, &[relay(7)][..]));
+    let empty = store.remove_relay(relay(7), Some(&pass())).unwrap();
+    assert_eq!((empty.version(), empty.keys().len()), (4, 0));
+    assert_eq!(store.relay_list().unwrap().unwrap(), empty);
+
+    for seed in 20..28 {
+        store.add_relay(relay(seed), Some(&pass())).unwrap();
+    }
+    assert!(matches!(
+        store.add_relay(relay(40), Some(&pass())),
+        Err(Error::RelayListFull)
+    ));
+    assert_eq!(store.relay_list().unwrap().unwrap().version(), 12);
+}
+
+#[test]
+fn a_reset_of_the_device_removes_the_key_of_its_relay() {
+    let machine = Machine::new("relay-key-reset");
+    let path = machine.locations.relay_key_file();
+    RelaySecret::load_or_create(&path).unwrap();
+
+    machine.locations.reset_device().unwrap();
+
+    assert!(!path.exists());
+}

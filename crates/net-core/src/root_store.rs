@@ -805,6 +805,46 @@ impl RootStore {
         keys: &[RelayKey],
         passphrase: Option<&Passphrase>,
     ) -> Result<RelayList> {
+        self.change_relays(passphrase, |_| Ok(keys.to_vec()))
+    }
+
+    /// Adds one relay key to the relays of the person and returns the new relay list.
+    ///
+    /// The list changes as in [`RootStore::set_relays`]. A key that the list already holds
+    /// is [`Error::RelayAlreadyListed`], and a ninth key is [`Error::RelayListFull`]. On an
+    /// error nothing is written.
+    pub fn add_relay(&self, key: RelayKey, passphrase: Option<&Passphrase>) -> Result<RelayList> {
+        self.change_relays(passphrase, |held| {
+            if held.contains(&key) {
+                return Err(Error::RelayAlreadyListed { relay: key });
+            }
+            Ok(held.iter().copied().chain([key]).collect())
+        })
+    }
+
+    /// Removes one relay key from the relays of the person and returns the new relay list.
+    ///
+    /// The list changes as in [`RootStore::set_relays`]. A device that takes the new list
+    /// stops using that relay and drops its address record. A key that the list does not
+    /// hold is [`Error::RelayNotListed`]. On an error nothing is written.
+    pub fn remove_relay(
+        &self,
+        key: RelayKey,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<RelayList> {
+        self.change_relays(passphrase, |held| {
+            if !held.contains(&key) {
+                return Err(Error::RelayNotListed { relay: key });
+            }
+            Ok(held.iter().copied().filter(|one| *one != key).collect())
+        })
+    }
+
+    fn change_relays(
+        &self,
+        passphrase: Option<&Passphrase>,
+        change: impl FnOnce(&[RelayKey]) -> Result<Vec<RelayKey>>,
+    ) -> Result<RelayList> {
         self.status()?;
         let log = self.load_log()?;
 
@@ -819,15 +859,18 @@ impl RootStore {
             },
         })?;
 
-        let version = match self.read_relays(&log)? {
+        let stored = self.read_relays(&log)?;
+        let version = match &stored {
             Some(stored) => stored
                 .version()
                 .checked_add(1)
                 .ok_or(Error::RelayListFull)?,
             None => 1,
         };
+        let held = stored.as_ref().map(RelayList::keys).unwrap_or_default();
+        let keys = change(held)?;
         let root = self.load_checked(RootSlot::Current, passphrase, &log)?;
-        let list = RelayList::sign(&root, &log, version, keys.to_vec())?;
+        let list = RelayList::sign(&root, &log, version, keys)?;
 
         let written = replacing
             .write(&list.to_canonical_bytes())

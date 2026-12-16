@@ -6,8 +6,8 @@ use std::{
 
 use net_core::{
     DeviceActions, DeviceName, DeviceRole, Discovery, Error, Events, Identity, Invite, Locations,
-    NetEvent, Node, NodeId, OwnRelayState, PairSide, Passphrase, ProbeStatus, PublicServices,
-    RootStore, Route,
+    NetEvent, Node, NodeId, OwnRelayState, OwnRelays, PairSide, Passphrase, ProbeStatus,
+    PublicServices, RootStore, Route,
 };
 use serde::Serialize;
 use tokio::{
@@ -137,6 +137,7 @@ struct Inner {
     watching: Option<JoinHandle<()>>,
     hosted: Option<Hosted>,
     joining: Option<JoinHandle<()>>,
+    without_list: bool,
     telling: Option<JoinHandle<()>>,
 }
 
@@ -170,6 +171,13 @@ pub(crate) fn state_of(event: &NetEvent) -> Option<NodeState> {
         NetEvent::OwnRelayUnreachable => Some(NodeState::OwnRelayDown),
         NetEvent::ThisDeviceRevoked { .. } => Some(NodeState::Removed),
         _ => None,
+    }
+}
+
+pub(crate) fn message_for(state: NodeState, without_list: bool) -> Option<String> {
+    match (state, without_list) {
+        (NodeState::NoRelay, true) => Some(OwnRelays::NOT_TAKEN.to_string()),
+        _ => message_of(state),
     }
 }
 
@@ -229,6 +237,7 @@ impl Session {
                 watching: None,
                 hosted: None,
                 joining: None,
+                without_list: false,
                 telling: None,
             }),
         })
@@ -531,6 +540,7 @@ impl Session {
         let (session, root) = (Arc::downgrade(self), invite.root());
         let (done, finished) = oneshot::channel();
         let task = tokio::spawn(async move {
+            let mut events = node.events();
             let joined = node
                 .join(&invite, name, |code| {
                     if let Some(session) = session.upgrade() {
@@ -542,12 +552,16 @@ impl Session {
                 .await
                 .map(drop)
                 .map_err(|error| told(&error, PairSide::Device));
-            let _ = done.send(joined);
+            let mut without_list = false;
+            while let Ok(Some(event)) = timeout(Duration::ZERO, events.next()).await {
+                without_list |= matches!(event, NetEvent::RelayListNotTaken { .. });
+            }
+            let _ = done.send(joined.map(|()| without_list));
         });
         self.inner().joining = Some(task);
         let outcome = finished.await.unwrap_or_else(|_| Err(STOPPED.to_string()));
         self.stop().await;
-        outcome?;
+        self.inner().without_list = outcome?;
         self.start().await;
         if let Some(node) = self.node() {
             let _ = timeout(TELL_LIMIT, node.dial(root)).await;
@@ -693,7 +707,8 @@ async fn watch(mut events: Events, session: Weak<Session>) {
             return;
         };
         if let Some(state) = state_of(&event) {
-            session.set_state(state, message_of(state));
+            let without_list = session.inner().without_list;
+            session.set_state(state, message_for(state, without_list));
         }
         if matches!(event, NetEvent::DeviceRecorded { .. }) {
             session.emit(AppEvent::Devices);

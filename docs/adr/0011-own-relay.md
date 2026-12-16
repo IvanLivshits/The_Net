@@ -132,6 +132,26 @@ What task 4.1.2b must still open:
 - The port mapping for the relay machine.
 - The relay side of the guest token. The relay takes the token and the end time of an invite from the root machine. It admits one unknown key for each token. It cuts that key off when the invite ends, unless the registry holds the key by then. When the relay is not on the root machine, the token goes there over a connection of The Net. Until 4.1.2b only the relay of the tests admits a guest.
 
+Task 4.1.2b makes the relay itself. It has five parts:
+
+| Part | Content | State |
+| --- | --- | --- |
+| 1 | The file of the relay key, `net relay key`, `net relay add`, `net relay remove`, the event of a pairing that brings no relay list | done |
+| 2 | The server behind the Cargo feature `relay`, on the root machine: TLS on the relay key, the UDP port with QUIC address discovery, the access check, the guest token, the limits, `net relay serve` | open |
+| 3 | The addresses and the address record, the port mapping, the three states of reachability with the check from outside, `net relay status` | open |
+| 4 | A relay that is not on the root machine: the signed list of admitted node keys, and the guest token over a connection of The Net | open |
+| 5 | The button of the app, the guides and the size of the binary | open |
+
+Decided before the code of 4.1.2b:
+
+- The relay key is in `node.relay-key`, next to the node key: a format version (`0x01`) and the 32 bytes of the key, with mode `0600` and no passphrase. So a relay starts with no person at the machine. `RelaySecret::load_or_create` makes the file on first use. A reset of the device removes it.
+- `RootStore::add_relay` and `RootStore::remove_relay` sign a new relay list with one key more or one key less. The list reaches the devices by the sync of point 3.
+- TCP and UDP use one port number. The default is 7842. So an address record keeps its format.
+- A relay that is not on the root machine gets a list of admitted node keys. The root key signs the list, and it travels like the relay list. Part 4 writes it and records what a thief of the relay machine gains.
+- `net relay serve` also runs the node of its machine. On the same machine, another command gives the guest token of an invite to the relay through a file next to the node key. The command shows the invite only after the relay took the token.
+- Two nodes with one node key on one relay, checked with the relay of the tests: the relay sends each packet to the node that connected last. The first node gets nothing, its dials fail, and it gets no event. When the second node closes, the first one works again without a new connection. In the check the second node got 20 of 20 dials and the first got none; after the second closed, the first got 8 of 8.
+- A pairing through an invite of version 2 that brings no usable relay list does not end silently. The new device emits `NetEvent::RelayListNotTaken`, and `OwnRelays::NOT_TAKEN` is the sentence for the person. The pairing itself stays valid: the device has its proof, and it takes the list later from files.
+
 ### 4. Reachability
 
 A relay is a TCP listener. A node behind a router makes an outgoing connection, and a relay must take an incoming one.

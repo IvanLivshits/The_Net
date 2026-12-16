@@ -1,6 +1,6 @@
 use std::error::Error as _;
 
-use net_core::{Error, OwnRelays};
+use net_core::{Error, OwnRelays, RelayList};
 
 pub const NO_PROOF: &str = "no device proof installed, so this device cannot check a relay list. \
      Get one with `net device issue` on the root machine.";
@@ -34,6 +34,34 @@ pub fn imported_text(relays: &OwnRelays) -> String {
         });
     }
     lines.join("\n")
+}
+
+pub const KEY_MADE: &str = "This machine has a new relay key. It is stored with no passphrase, so keep the machine safe. \
+     To make it a relay of yours, run `net relay add` with this key on the machine that holds the root keys.";
+pub const NOT_COPIED: &str = "The relay list is in the root directory. This machine has no device proof, so its node has no copy of the list.";
+pub const HOW_TO_BRING: &str =
+    "Copy the relay list and an address record to this device and run `net relay import`.";
+
+pub fn changed_text(list: &RelayList) -> String {
+    let count = match list.keys().len() {
+        0 => "no relay".to_string(),
+        1 => "1 relay".to_string(),
+        count => format!("{count} relays"),
+    };
+    format!("relay list: version {}, {count}", list.version())
+}
+
+pub fn change_refusal(error: &Error) -> Option<String> {
+    let reason = match error {
+        Error::RelayAlreadyListed { relay } => {
+            format!("the relay {relay} is already in the relay list.")
+        }
+        Error::RelayNotListed { relay } => format!("the relay {relay} is not in the relay list."),
+        Error::RelayListFull => "the relay list holds 8 relays, and that is the limit.".to_string(),
+        Error::RelayListBusy { .. } => format!("{error}."),
+        _ => return None,
+    };
+    Some(format!("{reason} {NOTHING}"))
 }
 
 pub fn refusal(error: &Error) -> String {
