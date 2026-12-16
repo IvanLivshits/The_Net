@@ -16,6 +16,7 @@ iroh.workspace = true
 iroh-relay = { workspace = true, optional = true, features = ["server"] }
 ml-dsa.workspace = true
 n0-future.workspace = true
+portmapper = { workspace = true, optional = true }
 rcgen = { workspace = true, optional = true }
 rustls.workspace = true
 rustls-webpki.workspace = true
@@ -26,9 +27,10 @@ tokio.workspace = true
 zeroize.workspace = true
 
 [features]
-relay = ["dep:iroh-relay", "dep:rcgen"]
+relay = ["dep:iroh-relay", "dep:portmapper", "dep:rcgen"]
 
 [dev-dependencies]
+portmapper.workspace = true
 iroh = { workspace = true, features = ["unstable-net-report"] }
 iroh-relay = { workspace = true, features = ["server", "test-utils"] }
 rcgen.workspace = true

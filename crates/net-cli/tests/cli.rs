@@ -37,6 +37,7 @@ fn binary() -> Command {
         .env_remove("RUST_BACKTRACE")
         .env_remove("RUST_LIB_BACKTRACE")
         .env("NET_TEST_SMALL_RECOVERY", "1")
+        .env("NET_TEST_NO_PORT_MAPPING", "1")
         .env("NET_RECOVERY_PHRASE", PHRASE);
     #[cfg(windows)]
     {
@@ -4927,6 +4928,32 @@ fn relay_serve_runs_the_relay_and_a_new_device_pairs_through_it_and_talks() {
     assert!(err.contains("This machine is now a device of"), "{err}");
     assert!(err.contains("relay list: version 1, 1 relay"), "{err}");
     assert!(dir.file("node.relay-key").exists());
+    assert!(
+        out.contains(&format!("address  : 127.0.0.1:{port}\n")),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "reach    : The relay uses the addresses that you gave. This is not tested from outside."
+        ),
+        "{out}"
+    );
+    let status = || {
+        let output = net_env(&key, &root_dir)
+            .args(["relay", "status"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        stdout(&output)
+    };
+    let while_running = status();
+    assert!(
+        while_running.contains(&format!(
+            "relay on : port {port}, TCP and UDP\naddress  : 127.0.0.1:{port}\nreach    : The relay uses"
+        )),
+        "{while_running}"
+    );
+    assert!(!while_running.contains("does not run"), "{while_running}");
     let names = |dir: &TempDir, start: &str| -> Vec<String> {
         std::fs::read_dir(&dir.0)
             .unwrap()
@@ -4992,11 +5019,19 @@ fn relay_serve_runs_the_relay_and_a_new_device_pairs_through_it_and_talks() {
     assert!(dial.out().contains("connected in"), "{}", dial.out());
     assert_eq!(serve.out().matches(RESUMED).count(), 1, "{}", serve.out());
     assert!(!serve.out().contains("ERROR"), "{}", serve.out());
+
+    drop(serve);
+    let stopped = status();
+    assert!(
+        stopped.contains(&format!("address  : 127.0.0.1:{port}\n"))
+            && stopped.ends_with("[!] The relay of this machine does not run now.\n"),
+        "{stopped}"
+    );
 }
 
 #[cfg(feature = "relay")]
 #[test]
-fn relay_serve_refuses_without_an_identity_without_an_address_and_on_a_busy_port() {
+fn relay_serve_refuses_without_an_identity_on_a_busy_port_and_with_too_many_addresses() {
     let dir = TempDir::new("serve-refusals");
     let (key, root_dir) = (dir.file("node.key"), dir.file("root"));
     let serve = |args: &[&str]| {
@@ -5027,14 +5062,36 @@ fn relay_serve_refuses_without_an_identity_without_an_address_and_on_a_busy_port
     assert!(!dir.file("node.relay-key").exists());
 
     person(&dir);
-    let no_address = serve(&[]);
-    assert_eq!(no_address.status.code(), Some(1));
-    let err = stderr(&no_address);
-    assert!(
-        err.contains("No address of this relay is known") && err.contains("--address IP:PORT"),
-        "{err}"
+    let never = net_env(&key, &root_dir)
+        .args(["relay", "status"])
+        .output()
+        .unwrap();
+    assert!(never.status.success(), "{}", stderr(&never));
+    assert_eq!(
+        stdout(&never),
+        "This machine has run no relay yet. Start one with `net relay serve`.\n"
     );
-    assert!(stdout(&no_address).is_empty());
+
+    let mut alone = net_env(&key, &root_dir);
+    let port = free_port().to_string();
+    alone.args(["relay", "serve", "--no-port-mapping", "--port", &port]);
+    let alone = Running::start(alone);
+    alone.until("the relay says what it found", |out, err| {
+        out.contains("reach    : ") || err.contains("The relay found no address")
+    });
+    let (out, err) = (alone.out(), alone.err());
+    match out.contains("reach    : ") {
+        true => {
+            assert!(
+                out.contains("This relay works only for devices on this network")
+                    || out.contains("This machine has a public address"),
+                "{out}"
+            );
+            assert!(!out.contains("A port is open on your router"), "{out}");
+        }
+        false => assert!(err.contains("--address IP:PORT"), "{err}"),
+    }
+    drop(alone);
 
     let taken = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
     let port = taken.local_addr().unwrap().port().to_string();
@@ -5061,7 +5118,7 @@ fn relay_serve_refuses_without_an_identity_without_an_address_and_on_a_busy_port
     ]);
     assert_eq!(many.status.code(), Some(1));
     assert!(
-        stderr(&many).contains("Nothing was changed."),
+        stderr(&many).contains("a relay has at most 4 addresses. Nothing was changed."),
         "{}",
         stderr(&many)
     );

@@ -21,18 +21,26 @@ use rustls::{
     sign::CertifiedKey,
 };
 use subtle::ConstantTimeEq;
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::{oneshot, watch},
+    task::JoinHandle,
+};
 use zeroize::Zeroizing;
 
 use super::{
     RelayKey, RelaySecret,
     guests::{self, Guest},
+    publish::{PortMapping, Publisher},
+    reach::{RelayReach, RelayStatus, running_file},
 };
 use crate::{
     error::{Error, Result},
     id::NodeId,
     invite::Invite,
+    locations::Locations,
+    node::Node,
     root_store::RootStore,
+    running::Marker,
 };
 
 const PKCS8_HEAD: [u8; 16] = [
@@ -60,6 +68,7 @@ pub const CLIENT_BYTES_PER_SECOND: u32 = 4 * 1024 * 1024;
 pub const CLIENT_BURST_BYTES: u32 = 8 * 1024 * 1024;
 /// How many invites a relay holds a guest token for at one time.
 pub const MAX_GUESTS: usize = 16;
+const ASK_AT_ONCE: usize = 8;
 
 /// What a relay needs to start.
 #[derive(Debug)]
@@ -76,9 +85,20 @@ pub struct RelayServerConfig {
     /// The root directory of the person. The relay admits each device of its registry
     /// that the revocation list does not hold.
     pub store: RootStore,
-    /// The base name of the files that bring the guest token of an invite from another
-    /// process on this machine. Without it, only [`RelayServer::admit_guest`] brings one.
-    pub guests_file: Option<PathBuf>,
+    /// The paths of this machine. With them the relay signs its address record and stores
+    /// it next to the node key, writes its status there, and takes from there the guest
+    /// token of an invite of another process and the report of a device that reached the
+    /// relay from outside. Without them, only [`RelayServer::admit_guest`] brings a guest,
+    /// and the relay signs and writes nothing.
+    pub locations: Option<Locations>,
+    /// The addresses that the person gave for this relay, at most 4. With them the relay
+    /// asks no router. The relay adds the local address of the machine unless one of them
+    /// is a local address. Without them the relay finds its addresses: a public address of
+    /// the machine, or else a port on the router, and the local address of the machine.
+    pub addresses: Vec<SocketAddr>,
+    /// How the relay gets a port on the router. [`RelayServerConfig::new`] sets
+    /// [`PortMapping::Off`]: the relay asks a router only when the caller says so.
+    pub mapping: PortMapping,
 }
 
 impl RelayServerConfig {
@@ -92,7 +112,9 @@ impl RelayServerConfig {
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: Self::DEFAULT_PORT,
             store,
-            guests_file: None,
+            locations: None,
+            addresses: Vec::new(),
+            mapping: PortMapping::Off,
         }
     }
 }
@@ -345,6 +367,12 @@ pub struct RelayServer {
     quic: SocketAddr,
     door: Arc<Door>,
     keeping: JoinHandle<()>,
+    publishing: JoinHandle<()>,
+    stop: oneshot::Sender<()>,
+    status: watch::Receiver<RelayStatus>,
+    running: Option<Marker>,
+    #[cfg(test)]
+    passes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl RelayServer {
@@ -390,7 +418,28 @@ impl RelayServer {
         let tls = server.https_addr().ok_or_else(missing)?;
         let quic = server.quic_addr().ok_or_else(missing)?;
         let service = server.relay_service().ok_or_else(missing)?.clone();
-        let keeping = tokio::spawn(keep(door.clone(), service, config.guests_file));
+        let base = config.locations.as_ref().map(Locations::guests_file);
+        let keeping = tokio::spawn(keep(door.clone(), service, base.clone()));
+        let running = match base {
+            Some(base) => {
+                let placed =
+                    tokio::task::spawn_blocking(move || Marker::place(&running_file(&base)));
+                placed.await.ok().and_then(|placed| placed.ok())
+            }
+            None => None,
+        };
+        let (mut publisher, status) = Publisher::new(
+            config.secret,
+            config.locations,
+            config.addresses,
+            config.mapping,
+            (tls.port(), quic.port()),
+        );
+        publisher.first().await;
+        #[cfg(test)]
+        let passes = publisher.passes.clone();
+        let (stop, stopped) = oneshot::channel();
+        let publishing = tokio::spawn(publisher.run(stopped));
         Ok(Self {
             server,
             key,
@@ -398,6 +447,12 @@ impl RelayServer {
             quic,
             door,
             keeping,
+            publishing,
+            stop,
+            status,
+            running,
+            #[cfg(test)]
+            passes,
         })
     }
 
@@ -426,10 +481,65 @@ impl RelayServer {
         self.door.admit(Guest::of(&invite.guest_token(), until))
     }
 
-    /// Stops the relay and disconnects its clients.
+    #[cfg(test)]
+    pub(crate) fn passes(&self) -> u64 {
+        self.passes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What the relay says about itself now: its addresses and its reach from outside.
+    pub fn status(&self) -> RelayStatus {
+        self.status.borrow().clone()
+    }
+
+    /// Waits until the status is another one than `seen`, and returns it. Returns `None`
+    /// when the relay stops.
+    pub async fn status_after(&self, seen: &RelayStatus) -> Option<RelayStatus> {
+        let mut status = self.status.clone();
+        let next = status.wait_for(|status| status != seen).await.ok()?;
+        Some(next.clone())
+    }
+
+    /// Asks the devices of the person to report how they reach this relay, and returns
+    /// what the relay knows after that.
+    ///
+    /// `node` dials each device of the registry that is not revoked, at most 8 at one
+    /// time, and holds each connection until a report came or `limit` passed. A device
+    /// reports by itself on each connection: it does so only if it uses an outside address
+    /// of this relay and is itself on another network. So a device at home says nothing,
+    /// and the result stays [`RelayReach::NotTested`].
+    pub async fn ask_devices(&self, node: &Node, limit: Duration) -> RelayReach {
+        let members: Vec<NodeId> = match self.door.members.read() {
+            Ok(members) => members.iter().copied().map(NodeId::new).collect(),
+            Err(_) => Vec::new(),
+        };
+        let confirmed = |status: &RelayStatus| matches!(status.reach, RelayReach::Confirmed { .. });
+        let asking = async {
+            let mut open = Vec::new();
+            for group in members.chunks(ASK_AT_ONCE) {
+                let mut dials = n0_future::FuturesUnordered::new();
+                for id in group.iter().filter(|id| **id != node.id()) {
+                    dials.push(node.dial(*id));
+                }
+                while let Some(dialed) = n0_future::StreamExt::next(&mut dials).await {
+                    open.extend(dialed.ok());
+                }
+            }
+            let mut status = self.status.clone();
+            let _ = status.wait_for(confirmed).await;
+            drop(open);
+        };
+        let _ = tokio::time::timeout(limit, asking).await;
+        self.status().reach
+    }
+
+    /// Stops the relay and disconnects its clients. It also asks the router to close the
+    /// ports that it opened for the relay, and waits at most 3 seconds for that.
     pub async fn shutdown(self) {
         self.keeping.abort();
+        let _ = self.stop.send(());
+        let _ = self.publishing.await;
         let _ = self.server.shutdown().await;
+        drop(self.running);
     }
 
     #[cfg(test)]

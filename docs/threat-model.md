@@ -168,6 +168,10 @@ The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
 - A record holds IP addresses and no name. A device asks no name server for a relay.
 - The relay key is on the relay machine without a passphrase, in the file `node.relay-key` with mode `0600`. Each program that runs as the same user can read it. A thief of that machine can sign a record with a false address and a high sequence number. The devices then try that address. The person removes the key with a new relay list. Each device that takes the list drops the record of the key and refuses each later record of it.
 - A device that did not get the new list yet still holds the old one and the record of the removed key.
+- The port mapping. The relay asks the router of its network to open one TCP port and one UDP port. The requests go only to that router. After that, anyone on the internet can connect to the relay port. The relay admits only the node keys of the person and the guest of a live invite, after the TLS handshake. Not limited: the rate of handshakes from strangers.
+- A program on the local network can answer the UPnP search in place of the router and give a false outside address. The relay then signs a record with that address. The devices try it, the TLS check on the relay key fails there, and they use the other addresses of the record. The cost is a relay that devices outside cannot reach, and a state that says "not tested".
+- The report that a device reached the relay from outside comes only from a device of the same person, after the hello. A device of the person that lies can make the status say "confirmed". It gains nothing else: the status opens no access. A stranger cannot send the report.
+- The address record now holds the local address of the relay machine. A reader of `node.addresses` on any device of the person learns it.
 - The relay list and the address records are not secret. They hold the id of the person, the relay keys and the addresses of the relays. Anyone who reads `node.relays` and `node.addresses` learns where the relays of the person are.
 
 A node on own relays ([ADR 0011](adr/0011-own-relay.md)):

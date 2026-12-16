@@ -17,6 +17,7 @@ pub(crate) const BUNDLE: u8 = 0x03;
 pub(crate) const SHARE: u8 = 0x04;
 pub(crate) const SHARE_REQUEST: u8 = 0x05;
 pub(crate) const RELAYS: u8 = 0x06;
+pub(crate) const REACH: u8 = 0x08;
 pub(crate) const CLOSED_STREAM: u32 = 1;
 pub(crate) const UNKNOWN_SERVICE: u32 = 2;
 
@@ -71,6 +72,10 @@ async fn dispatch(
         }
         [RELAYS] if syncer.own.person().is_some() => {
             syncer.answer_relays(send, recv, peer).await;
+            Ok(())
+        }
+        [REACH] if syncer.own.person().is_some() => {
+            syncer.answer_reach(send, recv, peer).await;
             Ok(())
         }
         _ => {

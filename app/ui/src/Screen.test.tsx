@@ -317,8 +317,8 @@ describe("the screen of an identity", () => {
     expect(line("ownrelay", "This device is online through your own relay.")).toContain(
       "This device is online through your own relay<",
     );
-    expect(line("ownrelaydown", "Your own relay does not answer.")).toContain(
-      "Your own relay does not answer<",
+    expect(line("ownrelaydown", "This device cannot reach your own relay.")).toContain(
+      "This device cannot reach your own relay<",
     );
     expect(line("starting")).toContain("Starting");
     expect(line("failed", "This device is revoked.")).toContain(
@@ -482,7 +482,7 @@ describe("the steps of adding a device", () => {
   });
 
   it("show the note of the core when the invite works only on the local network", () => {
-    const note = "Your relay does not answer. Pair the device on the same local network.";
+    const note = "This device cannot reach your relay. Pair the device on the same local network.";
     const html = renderToStaticMarkup(
       <InviteStep invite={{ ...INVITE, note }} onCopy={nothing} onCancel={nothing} />,
     );

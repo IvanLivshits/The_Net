@@ -83,8 +83,8 @@ impl OwnRelayState {
         match self {
             Self::Online => "This device is online through your own relay.",
             Self::Unreachable => {
-                "Your own relay does not answer. \
-                 Your devices cannot reach each other until it answers."
+                "This device cannot reach your own relay. \
+                 It cannot reach your other devices until it can."
             }
         }
     }
@@ -286,6 +286,16 @@ impl Relays {
             .read()
             .map(|active| active.clone())
             .unwrap_or_default()
+    }
+
+    pub(crate) fn in_use(&self) -> Vec<(RelayKey, SocketAddr)> {
+        self.active()
+            .into_iter()
+            .filter_map(|one| match one.who {
+                Who::Key(key) => Some((key, one.address)),
+                Who::Pin(_) => None,
+            })
+            .collect()
     }
 
     pub(crate) fn online(&self) -> Vec<RelayKey> {

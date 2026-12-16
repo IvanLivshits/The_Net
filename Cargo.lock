@@ -1968,6 +1968,7 @@ dependencies = [
  "iroh-relay",
  "ml-dsa",
  "n0-future",
+ "portmapper",
  "rcgen",
  "rustls",
  "rustls-webpki",

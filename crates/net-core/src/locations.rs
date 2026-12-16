@@ -12,7 +12,7 @@ use crate::{
     id::NodeId,
     identity::{DeviceReset, Identity},
     invite::Invite,
-    relay::{AddressRecord, InvitePlaces, OwnRelays, RelayList, RelaySecret},
+    relay::{AddressRecord, InvitePlaces, OwnRelays, RelayList, RelaySecret, reach::RelayStatus},
     revocation::RevocationList,
     root_store::RootStore,
     services::PublicServices,
@@ -150,6 +150,13 @@ impl Locations {
     /// this machine. It lies next to the key file and has the extension `guest`.
     pub fn guests_file(&self) -> PathBuf {
         self.proof_file().with_extension(GUEST)
+    }
+
+    /// What the relay of this machine said about itself last, and if a relay process runs
+    /// now. `None` if this machine never ran a relay. A file that is damaged is an
+    /// [`Error::InvalidRelayStatus`].
+    pub fn relay_status(&self) -> Result<Option<RelayStatus>> {
+        RelayStatus::load(&self.guests_file())
     }
 
     /// What this device knows about the relays of its person.
@@ -503,6 +510,8 @@ impl Locations {
         let _ = std::fs::remove_file(self.relays_file());
         let _ = std::fs::remove_file(self.addresses_file());
         let _ = std::fs::remove_file(self.relay_key_file());
+        let _ = std::fs::remove_file(crate::relay::reach::status_file(&self.guests_file()));
+        let _ = std::fs::remove_file(crate::relay::reach::seen_file(&self.guests_file()));
         Ok(reset)
     }
 
