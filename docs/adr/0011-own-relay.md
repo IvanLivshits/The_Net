@@ -138,7 +138,7 @@ Task 4.1.2b makes the relay itself. It has five parts:
 | --- | --- | --- |
 | 1 | The file of the relay key, `net relay key`, `net relay add`, `net relay remove`, the event of a pairing that brings no relay list | done |
 | 2 | The server behind the Cargo feature `relay`, on the root machine: TLS on the relay key, the UDP port with QUIC address discovery, the access check, the guest token, the limits, `net relay serve`. Also the pause of a node while another process uses its key | done |
-| 3 | The addresses and the address record, the port mapping, the three states of reachability with the check from outside, `net relay status` | open |
+| 3 | The addresses and the address record, the port mapping, the three states of reachability with the check from outside, `net relay status` | done |
 | 4 | A relay that is not on the root machine: the signed list of admitted node keys, and the guest token over a connection of The Net | open |
 | 5 | The button of the app, the guides and the size of the binary | open |
 
@@ -177,6 +177,26 @@ Two processes with one node key (part 2):
 - The pause can take up to 2 seconds to start. In that time the first process still believes that it is online.
 - The later fix is a single process for each machine: a daemon that holds the node, and that the other commands ask.
 
+Part 3 as built:
+
+- The relay finds its addresses and signs its address record itself. The source of the outside address is one of three, in this order: the addresses that the person gave (`--address`), a public address on the interface with the default route, a port on the router. With addresses of the person the relay asks no router.
+- The record also holds the local address of the machine on the interface with the default route, when that address is private. A device at home behind a router without hairpin NAT cannot use the outside address, and the probe of point 8 then finds the local one. With addresses of the person the relay adds the local address unless the person gave a local one. The order of the addresses in a record means nothing to the probe.
+- When the relay has no outside address, it still signs a record with the local address alone. Then it serves the devices on its network. With no address at all, `net relay serve` refuses.
+- The port mapping uses `portmapper` 0.20.2 with one client for TCP and one for UDP. The crate sends its requests only to the router of the local network: PCP and NAT-PMP to the gateway, UPnP to the device that answers the search on the local network. It makes no DNS query and contacts no other machine.
+- The crate cannot ask for an outside port number. The router chooses it. So the outside TCP port can differ from 7842, and the outside UDP port can differ from the outside TCP port. The record holds the address of the TCP mapping. When the UDP mapping has another port or does not exist, a device outside cannot ask the relay for its own outside address, so it gets no hint for a direct path. The status says so with `RelayStatus::NO_DIRECT_HINT`. The record keeps its format.
+- A mapping whose outside address is private or a carrier NAT address (`100.64.0.0/10`) is not an outside address. The relay ignores it.
+- The lease of a mapping: 2 hours with UPnP and NAT-PMP, 1 hour with PCP. The crate renews it at half of that time. `net relay serve` releases both mappings on Ctrl-C and waits at most 3 seconds for that. After a kill or a crash the mappings stay on the router until the lease ends: at most 2 hours.
+- The relay looks at its addresses every second. When the set changes, it signs a new record with a higher number, and the node of the machine takes it from the file and gives it to the devices by the sync of point 3.
+- The three states are `RelayReach`: `NotReachable`, `NotTested` with the source of the address, and `Confirmed` with the device and the time. Each has one sentence in the core. In `NotReachable` the relay keeps running, and it looks for a mapping again.
+- The check from outside. The relay cannot see the source address of a client: `iroh-relay` does not give it. So the device reports. A device says "I reached relay K at address A of record N" only when all of this holds: it is connected to the relay through A, A is an outside address, the device has at least one public address of its own, and none of its addresses is on the network of A (the same IPv4 address, or the same `/64` for IPv6). The last two rules stop a false success through hairpin NAT: a device at home that reaches the outside address through its own router has either no public address of its own, or the address of the relay.
+- The limit of this rule: a device learns its public address from the UDP port of the relay. If the UDP port is not reachable, or the device is behind a carrier NAT that the relay shares with it, the device says nothing. The state then stays `NotTested`. The rule can miss a success, and it does not invent one.
+- The report goes to the node of the relay machine, over a connection of The Net, with the service byte `0x08`. Each device sends it after the hello of each connection. The node takes it only from a device of the same person, only for its own relay key, only for the number of its current record, and only for an outside address of that record. It writes `node.relay-seen`, and the relay reads and removes the file. `RelayServer::ask_devices` dials the devices of the registry, so that an online device reports at once. `net relay serve` calls it 15 seconds after the start and then every 10 minutes while the state is `NotTested`.
+- A confirmation ends when its address leaves the record. It does not end with time: the status shows when it was made.
+- `net relay status` reads `node.relay-status`, which the relay writes at each change. A lock of the operating system on `node.relay-running.<process id>.<start time>` tells whether a relay process runs, as for the marker of a node.
+- The sentence for a device whose relay is silent now says only what the device knows: "This device cannot reach your own relay. It cannot reach your other devices until it can." The relay may run and serve other devices.
+- `net relay serve --no-port-mapping` asks no router. A debug build also reads `NET_TEST_NO_PORT_MAPPING`, and the tests of the command line set it for each process, so no test can ask a router.
+- Not checked: the port mapping against a real router, and the report of a device from another network. The tests use a fake router and the address rule alone.
+
 ### 4. Reachability
 
 A relay is a TCP listener. A node behind a router makes an outgoing connection, and a relay must take an incoming one.
@@ -190,9 +210,9 @@ A relay is a TCP listener. A node behind a router makes an outgoing connection, 
 - QUIC address discovery on the relay gives the other devices their outside UDP address. Without it they have only their local addresses and the address of a port mapping as candidates for a direct path. So the relay opens the UDP port too. Not checked in the spike.
 - Task 4.1.2a left QUIC address discovery off. Part 2 of task 4.1.2b opened the UDP port, and the nodes on own relays use it. Not checked: two devices behind two real NATs.
 - The software cannot see from inside that the machine is reachable. It says what it knows:
-  - No router answered, or the outside address of the mapping is a private or a carrier NAT address (`100.64.0.0/10`): "This machine cannot be a relay: no one outside your network can reach it."
+  - No router answered, or the outside address of the mapping is a private or a carrier NAT address (`100.64.0.0/10`): "This relay works only for devices on this network: no one outside your network can reach it."
   - A mapping exists: "A port is open on your router. This is not tested from outside."
-  - Another own device that is outside the network asks `/ping` of the relay: then the result is a fact, and the status shows it.
+  - Another own device that is outside the network reports that it uses the relay: then the result is a fact, and the status shows it. Part 3 of task 4.1.2b gives the rule.
 - Not checked: `portmapper` with `Protocol::Tcp` against a real router.
 
 ### 5. Discovery
@@ -215,7 +235,7 @@ An own relay does not find a device. Today `bind_public` in `net-core` uses `pre
   - A device dials it again and again, with a pause that grows to 16 seconds (`build_backoff`).
   - `Endpoint::online` does not return. `net-core` reports `NetEvent::RelayUnreachable` after 10 seconds.
   - An open direct connection goes on. A new connection to a device has no path, also on the same local network.
-  - The person sees: "Your relay does not answer. Your devices cannot find each other." The software does not switch to a public relay without consent.
+  - The person sees: "This device cannot reach your own relay. It cannot reach your other devices until it can." The sentence says only what the device knows: the relay may run and serve other devices. The software does not switch to a public relay without consent.
 - Two own relays, for example at home and on a VPS, remove this single point.
 
 ### 7. Abuse and limits
@@ -302,7 +322,7 @@ How the relay admits the new device:
 When the relay does not run on the root machine:
 
 - The root machine is a device, and so it has a connection to the relay. It sends the token and the end time to the relay machine over a connection of The Net. The relay machine accepts this message only from a device with a full role of the same person.
-- If the root machine cannot reach the relay machine, the invite names no relay. The person reads: "Your relay does not answer. Pair the device on the same local network." The pairing then uses the local address only.
+- If the root machine cannot reach the relay machine, the invite names no relay. The person reads: "This device cannot reach your relay. Pair the device on the same local network." The pairing then uses the local address only.
 
 Pairing on the same local network without the relay:
 

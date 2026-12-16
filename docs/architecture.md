@@ -690,6 +690,14 @@ Two processes with one node key (`running.rs`):
 - Every 2 seconds the node reads the markers. A marker that it can lock belongs to no process, and the node removes it. While another process holds a marker with a later start, the node is paused. A paused node on own relays leaves its relays.
 - [ADR 0011](adr/0011-own-relay.md) says why, and names the later fix: one process for each machine.
 
+The addresses and the reach of a relay (`relay/reach.rs`, `relay/publish.rs`, `sync/reach.rs`):
+
+- `RelayServerConfig::locations` gives the relay the paths of its machine. `RelayServerConfig::addresses` holds the addresses of the person, and `RelayServerConfig::mapping` is a `PortMapping`: `Router` or `Off`.
+- Every second the relay finds its addresses, signs a new address record through `Locations::sign_relay_record` when they changed, and writes its `RelayStatus`. `RelayServer::status` gives the status and `RelayServer::status_after` waits for the next one. `Locations::relay_status` reads the file in another process.
+- `RelayReach` is the state: `NotReachable`, `NotTested` with its `AddressSource`, or `Confirmed`. `RelayReach::explain` gives the sentence.
+- A device reports that it reached the relay from outside over the service byte `0x08`. `NodeConfig::own_relay` tells the node of the relay machine which reports to take. `RelayServer::ask_devices` dials the devices so that they report.
+- A test never uses `PortMapping::Router`. The tests of the core use a fake router, and each test process of the command line sets `NET_TEST_NO_PORT_MAPPING`.
+
 ## Revocation sync
 
 Two devices of one person compare their revocation lists, and the device with the newer list gives it to the other. Only a node with a device proof takes part, so both nodes belong to the same person.

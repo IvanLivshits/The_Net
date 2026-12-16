@@ -141,10 +141,20 @@ pub enum RelayCmd {
         #[arg(
             long,
             value_name = "IP:PORT",
-            help = "An address that the devices reach this relay at, up to 4. It goes into the address record of the relay"
+            help = "An address that the devices reach this relay at, up to 4. With it the relay asks no router. \
+                    Without it the relay finds its addresses: a public address of this machine, or a port that it asks the router of this network to open"
         )]
         address: Vec<SocketAddr>,
+        #[arg(
+            long,
+            help = "Do not ask the router of this network to open a port. Without an address the relay then serves only the devices on this network"
+        )]
+        no_port_mapping: bool,
     },
+    #[command(
+        about = "Print what the relay of this machine said about itself last: its addresses and whether a device reached it from outside"
+    )]
+    Status,
 }
 
 #[derive(Subcommand, Debug)]

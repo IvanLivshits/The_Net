@@ -1,7 +1,7 @@
 use std::{
     cmp::Ordering,
     future::Future,
-    path::Path,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -25,7 +25,7 @@ use crate::{
     pair::Pairing,
     ping::PEER_TIMEOUT,
     registry::{REVOKED, Registry, Replaced},
-    relay::net::Relays,
+    relay::{RelayKey, net::Relays},
     revocation::{MAX_BYTES, RevocationList},
     service::{BUNDLE, CLOSED_STREAM, SYNC},
 };
@@ -113,6 +113,7 @@ pub(crate) struct Syncer {
     pub(crate) events: broadcast::Sender<NetEvent>,
     pub(crate) approver: lend::Approver,
     pub(crate) relays: Arc<Relays>,
+    pub(crate) own_relay: Option<(RelayKey, PathBuf)>,
 }
 
 impl Syncer {
@@ -245,6 +246,7 @@ impl Syncer {
         self.clone().offer(conn.clone(), peer).await;
         self.clone().offer_bundle(conn.clone(), peer).await;
         self.clone().offer_relays(conn.clone(), peer).await;
+        tokio::spawn(self.clone().offer_reach(conn.clone()));
         self.offer_share(conn, peer).await;
     }
 
@@ -552,6 +554,7 @@ async fn version(recv: &mut RecvStream) -> Outcome<u64> {
 }
 
 pub(crate) mod lend;
+pub(crate) mod reach;
 pub(crate) mod relays;
 mod shares;
 

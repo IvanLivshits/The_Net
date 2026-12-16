@@ -1,6 +1,5 @@
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
-    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -11,6 +10,8 @@ use super::{
     guests::now,
     join_tests::{copy, hosted, join, new_device, relay_only},
     net_tests::{Device, LIMIT, World, event, online, pass, until},
+    publish::PortMapping,
+    reach::{AddressSource, RelayReach, RelayStatus},
     server::{RelayServer, RelayServerConfig},
     testing::{TestRelay, secret},
 };
@@ -20,6 +21,7 @@ use crate::{
     event::{NetEvent, Route},
     id::NodeId,
     invite::Invite,
+    locations::Locations,
     node::Node,
     pair::PairFailure,
 };
@@ -34,13 +36,15 @@ fn free_port() -> u16 {
     }
 }
 
-async fn serve(world: &World, guests_file: Option<PathBuf>) -> RelayServer {
+async fn serve(world: &World, locations: Option<Locations>) -> RelayServer {
     RelayServer::spawn(RelayServerConfig {
         secret: secret(7),
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: free_port(),
         store: world.store.clone(),
-        guests_file,
+        locations,
+        addresses: Vec::new(),
+        mapping: PortMapping::Off,
     })
     .await
     .unwrap()
@@ -93,7 +97,9 @@ async fn the_relay_serves_tls_on_its_key_with_one_port_number_and_plain_http_on_
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: server.port(),
         store: world.store.clone(),
-        guests_file: None,
+        locations: None,
+        addresses: Vec::new(),
+        mapping: PortMapping::Off,
     })
     .await;
     assert!(matches!(busy, Err(Error::RelayStart(_))), "{busy:?}");
@@ -274,8 +280,12 @@ async fn a_relay_holds_a_limited_number_of_invites() {
 async fn two_devices_pair_through_the_relay_and_then_talk() {
     let world = World::new("server-pair");
     let base = world.dir.file("laptop.guest");
+    let locations = Locations {
+        key_file: world.dir.file("laptop.key"),
+        root_dir: world.dir.file("root"),
+    };
     let laptop = world.device("laptop");
-    let server = serve(&world, Some(base.clone())).await;
+    let server = serve(&world, Some(locations)).await;
     let known = known(&world, &server);
     let mut config = laptop.config(Discovery::OwnRelays, known.clone());
     config.own_relay = Some((server.key(), base));
@@ -384,4 +394,388 @@ async fn a_node_learns_its_udp_address_from_the_relay_and_finds_a_direct_path() 
     let report = without.endpoint().net_report().get();
     assert!(!report.is_some_and(|report| report.udp_v4));
     assert_eq!(without.own_relay_state(), Some(OwnRelayState::Online));
+}
+
+type Outside = Option<std::net::SocketAddrV4>;
+
+struct Router {
+    tcp: tokio::sync::watch::Sender<Outside>,
+    udp: tokio::sync::watch::Sender<Outside>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<(&'static str, u16)>>>,
+}
+
+fn fake_router(tcp: Outside, udp: Outside, routed: Option<&str>) -> (Router, PortMapping) {
+    let (tcp, tcp_seen) = tokio::sync::watch::channel(tcp);
+    let (udp, udp_seen) = tokio::sync::watch::channel(udp);
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let fake = super::publish::FakeRouter {
+        tcp: tcp_seen,
+        udp: udp_seen,
+        asked: asked.clone(),
+        routed: routed.map(|ip| ip.parse().unwrap()),
+    };
+    (Router { tcp, udp, asked }, PortMapping::Fake(fake))
+}
+
+fn machine(world: &World, name: &str) -> (Locations, Device) {
+    let locations = Locations {
+        key_file: world.dir.file(&format!("{name}.key")),
+        root_dir: world.dir.file("root"),
+    };
+    let own = crate::Identity::load_or_create(&locations.key_file)
+        .unwrap()
+        .id();
+    world
+        .store
+        .own_device(
+            own,
+            &locations.proof_file(),
+            name.parse().unwrap(),
+            super::net_tests::TIME,
+            Some(&pass()),
+        )
+        .unwrap();
+    world.list(&[7]);
+    assert!(locations.seed_relays(&world.store, own).unwrap());
+    let device = Device {
+        key_file: locations.key_file.clone(),
+        proof: crate::DeviceProof::load(&locations.proof_file()).unwrap(),
+    };
+    (locations, device)
+}
+
+async fn publishing(
+    world: &World,
+    locations: &Locations,
+    addresses: &[SocketAddr],
+    mapping: PortMapping,
+    port: u16,
+) -> RelayServer {
+    RelayServer::spawn(RelayServerConfig {
+        secret: secret(7),
+        bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        port,
+        store: world.store.clone(),
+        locations: Some(locations.clone()),
+        addresses: addresses.to_vec(),
+        mapping,
+    })
+    .await
+    .unwrap()
+}
+
+fn record_of(locations: &Locations) -> AddressRecord {
+    let relays = locations.own_relays().unwrap();
+    relays
+        .records()
+        .iter()
+        .find(|record| record.relay() == secret(7).public())
+        .unwrap()
+        .clone()
+}
+
+async fn status_with(
+    server: &RelayServer,
+    what: &str,
+    wanted: impl Fn(&RelayStatus) -> bool,
+) -> RelayStatus {
+    until(what, || wanted(&server.status())).await;
+    server.status()
+}
+
+async fn tell(from: &Node, to: &Node, report: crate::sync::reach::Report) -> Option<u8> {
+    let _conn = tokio::time::timeout(LIMIT, from.dial(to.id()))
+        .await
+        .unwrap()
+        .unwrap();
+    from.tell_reach(to.id(), report).await
+}
+
+async fn looked(server: &RelayServer) {
+    let from = server.passes();
+    until(
+        "the relay looked at its addresses and its files one full time",
+        || server.passes() >= from + 2,
+    )
+    .await;
+}
+
+fn at(text: &str) -> SocketAddr {
+    text.parse().unwrap()
+}
+
+#[tokio::test]
+async fn the_relay_maps_both_ports_and_signs_a_new_record_when_the_router_changes() {
+    let world = World::new("server-mapping");
+    let (locations, _) = machine(&world, "laptop");
+    let port = free_port();
+    let outside: Outside = Some("203.0.113.7:40001".parse().unwrap());
+    let (router, mapping) = fake_router(outside, outside, Some("192.168.1.139"));
+    assert_eq!(locations.relay_status().unwrap(), None);
+
+    let server = publishing(&world, &locations, &[], mapping, port).await;
+
+    assert_eq!(
+        *router.asked.lock().unwrap(),
+        [("tcp", port), ("udp", server.quic_port())]
+    );
+    let local = SocketAddr::from(([192, 168, 1, 139], port));
+    let first = server.status();
+    assert_eq!(first.addresses, [at("203.0.113.7:40001"), local]);
+    assert_eq!(
+        first.reach,
+        RelayReach::NotTested {
+            source: AddressSource::Router
+        }
+    );
+    assert!(first.direct_hint && first.running);
+    assert_eq!((first.key, first.port), (secret(7).public(), port));
+    let signed = record_of(&locations);
+    assert_eq!(signed.addresses(), first.addresses);
+    signed.verify().unwrap();
+    assert_eq!(locations.relay_status().unwrap(), Some(first.clone()));
+
+    router
+        .tcp
+        .send_replace(Some("203.0.113.8:40002".parse().unwrap()));
+    let moved = status_with(
+        &server,
+        "the relay took the new outside address",
+        |status| status.addresses.first() == Some(&at("203.0.113.8:40002")),
+    )
+    .await;
+    assert_eq!(moved.addresses, [at("203.0.113.8:40002"), local]);
+    assert!(!moved.direct_hint);
+    let again = record_of(&locations);
+    assert_eq!(again.addresses(), moved.addresses);
+    assert!(again.seq() > signed.seq());
+    assert_eq!(server.status_after(&first).await, Some(moved.clone()));
+
+    router.tcp.send_replace(None);
+    let inside = status_with(&server, "the relay lost its port on the router", |status| {
+        status.reach == RelayReach::NotReachable
+    })
+    .await;
+    assert_eq!(inside.addresses, [local]);
+    assert!(inside.direct_hint);
+    let alone = record_of(&locations);
+    assert_eq!(alone.addresses(), [local]);
+    assert!(alone.seq() > again.seq());
+
+    for not_outside in ["100.64.0.5:40001", "192.168.0.1:40001"] {
+        router.tcp.send_replace(Some(not_outside.parse().unwrap()));
+        looked(&server).await;
+        assert_eq!(server.status(), inside, "{not_outside}");
+        assert_eq!(record_of(&locations), alone);
+    }
+
+    router.udp.send_replace(None);
+    router.tcp.send_replace(outside);
+    let back = status_with(&server, "the router opened the port again", |status| {
+        status.reach != RelayReach::NotReachable
+    })
+    .await;
+    assert!(!back.direct_hint);
+    assert_eq!(locations.relay_status().unwrap(), Some(back));
+
+    server.shutdown().await;
+    let after = locations.relay_status().unwrap().unwrap();
+    assert!(!after.running);
+    assert_eq!(after.addresses, [at("203.0.113.7:40001"), local]);
+}
+
+#[tokio::test]
+async fn the_addresses_of_the_person_are_used_as_given_and_no_router_is_asked() {
+    let world = World::new("server-given");
+    let (locations, _) = machine(&world, "laptop");
+    let port = free_port();
+    let outside: Outside = Some("203.0.113.7:40001".parse().unwrap());
+    let (router, mapping) = fake_router(outside, outside, Some("192.168.1.139"));
+    let given = [at("198.51.100.1:443")];
+
+    let server = publishing(&world, &locations, &given, mapping, port).await;
+
+    assert!(router.asked.lock().unwrap().is_empty());
+    let status = server.status();
+    let local = SocketAddr::from(([192, 168, 1, 139], port));
+    assert_eq!(status.addresses, [given[0], local]);
+    assert_eq!(
+        status.reach,
+        RelayReach::NotTested {
+            source: AddressSource::Person
+        }
+    );
+    assert!(status.direct_hint);
+    assert_eq!(record_of(&locations).addresses(), status.addresses);
+    server.shutdown().await;
+
+    let (_, mapping) = fake_router(None, None, Some("192.168.1.139"));
+    let own_local = [at("198.51.100.1:443"), at("10.0.0.5:7000")];
+    let server = publishing(&world, &locations, &own_local, mapping, free_port()).await;
+    assert_eq!(server.status().addresses, own_local);
+    server.shutdown().await;
+
+    let (_, mapping) = fake_router(None, None, Some("203.0.113.9"));
+    let port = free_port();
+    let server = publishing(&world, &locations, &[], mapping, port).await;
+    let status = server.status();
+    assert_eq!(
+        status.addresses,
+        [SocketAddr::from(([203, 0, 113, 9], port))]
+    );
+    assert_eq!(
+        status.reach,
+        RelayReach::NotTested {
+            source: AddressSource::Interface
+        }
+    );
+    server.shutdown().await;
+
+    let (_, mapping) = fake_router(None, None, None);
+    let server = publishing(&world, &locations, &[], mapping, free_port()).await;
+    let status = server.status();
+    assert!(status.addresses.is_empty());
+    assert_eq!(status.reach, RelayReach::NotReachable);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_device_uses_the_local_address_and_its_report_from_outside_confirms_the_relay() {
+    for outside_first in [true, false] {
+        let world = World::new(&format!("server-confirm-{outside_first}"));
+        let (locations, laptop) = machine(&world, "laptop");
+        let phone = world.device("phone");
+        let port = free_port();
+        let (outside, local) = (
+            at("203.0.113.7:40001"),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        );
+        let given = match outside_first {
+            true => [outside, local],
+            false => [local, outside],
+        };
+        let (_, mapping) = fake_router(None, None, None);
+        let server = publishing(&world, &locations, &given, mapping, port).await;
+        let record = record_of(&locations);
+        assert_eq!(record.addresses(), given);
+
+        let known = locations.own_relays().unwrap();
+        let mut config = laptop.config(Discovery::OwnRelays, known.clone());
+        config.own_relay = Some((server.key(), locations.guests_file()));
+        let laptop = Node::bind_adjusted(config, relay_only()).await.unwrap();
+        let phone = phone.relay_only(known).await;
+        online(&laptop).await;
+        online(&phone).await;
+        ping(&phone, &laptop).await.unwrap();
+        let _conn = tokio::time::timeout(LIMIT, phone.dial(laptop.id()))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let not_tested = RelayReach::NotTested {
+            source: AddressSource::Person,
+        };
+        let asked = server
+            .ask_devices(&laptop, Duration::from_millis(600))
+            .await;
+        assert_eq!(asked, not_tested);
+
+        let report = |relay, record, address| crate::sync::reach::Report {
+            relay,
+            record,
+            address,
+        };
+        let own = secret(7).public();
+        for refused in [
+            report(secret(8).public(), record.seq(), outside),
+            report(own, record.seq() + 1, outside),
+            report(own, record.seq(), at("203.0.113.9:40001")),
+            report(own, record.seq(), local),
+        ] {
+            assert_eq!(tell(&phone, &laptop, refused).await, Some(0));
+        }
+        assert_eq!(
+            tell(&laptop, &phone, report(own, record.seq(), outside)).await,
+            Some(0)
+        );
+        looked(&server).await;
+        assert_eq!(server.status().reach, not_tested);
+
+        let told = tell(&phone, &laptop, report(own, record.seq(), outside)).await;
+        assert_eq!(told, Some(1));
+        let confirmed = status_with(&server, "the relay took the report", |status| {
+            matches!(status.reach, RelayReach::Confirmed { .. })
+        })
+        .await;
+        let RelayReach::Confirmed { by, at } = confirmed.reach else {
+            unreachable!()
+        };
+        assert_eq!(by, phone.id());
+        assert!(at >= now() - 5 && at <= now());
+        assert_eq!(locations.relay_status().unwrap(), Some(confirmed));
+        assert_eq!(
+            server.ask_devices(&laptop, Duration::from_secs(5)).await,
+            RelayReach::Confirmed { by, at }
+        );
+        server.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_confirmation_ends_when_the_outside_address_changes() {
+    let world = World::new("server-confirm-reset");
+    let (locations, _) = machine(&world, "laptop");
+    let phone = world.device("phone").proof.cert().node();
+    let outside: Outside = Some("203.0.113.7:40001".parse().unwrap());
+    let (router, mapping) = fake_router(outside, outside, Some("192.168.1.139"));
+    let server = publishing(&world, &locations, &[], mapping, free_port()).await;
+    let seen = |address: &str, record| super::reach::Seen {
+        relay: secret(7).public(),
+        address: at(address),
+        record,
+        by: phone,
+        at: 1,
+    };
+    let base = locations.guests_file();
+    let seq = record_of(&locations).seq();
+
+    for stale in [
+        seen("203.0.113.7:40001", seq + 1),
+        seen("203.0.113.8:40001", seq),
+        seen("192.168.1.139:40001", seq),
+    ] {
+        stale.store(&base).unwrap();
+        until("the relay read the report and removed its file", || {
+            !super::reach::seen_file(&base).exists()
+        })
+        .await;
+        looked(&server).await;
+        assert!(matches!(
+            server.status().reach,
+            RelayReach::NotTested { .. }
+        ));
+    }
+
+    seen("203.0.113.7:40001", seq).store(&base).unwrap();
+    status_with(
+        &server,
+        "the relay is confirmed",
+        |status| matches!(status.reach, RelayReach::Confirmed { by, .. } if by == phone),
+    )
+    .await;
+
+    router
+        .tcp
+        .send_replace(Some("203.0.113.8:40001".parse().unwrap()));
+    let moved = status_with(&server, "the confirmation ended", |status| {
+        !matches!(status.reach, RelayReach::Confirmed { .. })
+    })
+    .await;
+    assert_eq!(
+        moved.reach,
+        RelayReach::NotTested {
+            source: AddressSource::Router
+        }
+    );
+    server.shutdown().await;
 }

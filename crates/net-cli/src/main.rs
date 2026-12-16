@@ -37,7 +37,7 @@ use net_core::{
     RootSlot, RootStore, RotationReport, ShareRequests,
 };
 #[cfg(feature = "relay")]
-use net_core::{Locations, RelayServer, RelayServerConfig};
+use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
 
@@ -149,12 +149,23 @@ async fn run() -> Result<()> {
         } => relay_change(cli.root_dir, key_file(cli.key_file), key, false).await,
         #[cfg(feature = "relay")]
         Cmd::Relay {
-            cmd: RelayCmd::Serve { address },
+            cmd:
+                RelayCmd::Serve {
+                    address,
+                    no_port_mapping,
+                },
         } => {
             let port = cli.port.unwrap_or(RelayServerConfig::DEFAULT_PORT);
             let args = node_args(cli.root_dir, cli.key_file, cli.relay, None);
-            relay_serve(args, port, address).await
+            let mapping = match no_port_mapping || relay::mapping_is_off_for_a_test() {
+                true => PortMapping::Off,
+                false => PortMapping::Router,
+            };
+            relay_serve(args, port, address, mapping).await
         }
+        Cmd::Relay {
+            cmd: RelayCmd::Status,
+        } => relay_status(key_file(cli.key_file)).await,
         Cmd::Listen => {
             let node = bind(node_args(cli.root_dir, cli.key_file, cli.relay, cli.port)).await?;
             let result = listen(&node).await;
@@ -1787,25 +1798,34 @@ async fn announce(node: &Node, invite: &Invite) -> Result<()> {
 }
 
 #[cfg(feature = "relay")]
-async fn relay_serve(args: NodeArgs, port: u16, addresses: Vec<SocketAddr>) -> Result<()> {
+async fn relay_serve(
+    args: NodeArgs,
+    port: u16,
+    addresses: Vec<SocketAddr>,
+    mapping: PortMapping,
+) -> Result<()> {
+    if addresses.len() > relay::MAX_ADDRESSES {
+        bail!(relay::TOO_MANY_ADDRESSES);
+    }
     let dir = std::path::absolute(&args.root_dir)?;
     let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
     let key_file = args.key_file.clone();
-    let prepared = tokio::task::spawn_blocking(move || {
-        let config = prepare_relay(&dir, &key_file, &addresses, now)?;
-        Ok::<_, anyhow::Error>((config, beside(&key_file).guests_file()))
-    });
-    let (mut config, guests_file) = prepared.await??;
+    let prepared = tokio::task::spawn_blocking(move || prepare_relay(&dir, &key_file, now));
+    let mut config = prepared.await??;
     config.port = port;
-    config.guests_file = Some(guests_file);
+    config.locations = Some(beside(&args.key_file));
+    config.addresses = addresses;
+    config.mapping = mapping;
 
     let server = RelayServer::spawn(config)
         .await
         .map_err(|error| anyhow!(relay::start_refusal(&error, port)))?;
-    println!(
-        "{}",
-        relay::serving_text(&server.key(), server.port(), server.quic_port())
-    );
+    let status = server.status();
+    if status.addresses.is_empty() {
+        server.shutdown().await;
+        bail!("{}\n{}", RelayStatus::NO_ADDRESS, relay::NO_ADDRESS);
+    }
+    println!("{}", relay::status_text(&status));
     let node = match bind(args).await {
         Ok(node) => node,
         Err(error) => {
@@ -1813,19 +1833,57 @@ async fn relay_serve(args: NodeArgs, port: u16, addresses: Vec<SocketAddr>) -> R
             return Err(error);
         }
     };
-    let result = listen(&node).await;
+    let result = tokio::select! {
+        result = listen(&node) => result,
+        () = watch_relay(&server, &node, status) => Ok(()),
+    };
     node.close().await;
     server.shutdown().await;
     result
 }
 
 #[cfg(feature = "relay")]
-fn prepare_relay(
-    dir: &Path,
-    key_file: &Path,
-    addresses: &[SocketAddr],
-    now: u64,
-) -> Result<RelayServerConfig> {
+const ASK_FIRST: Duration = Duration::from_secs(15);
+#[cfg(feature = "relay")]
+const ASK_EVERY: Duration = Duration::from_secs(600);
+#[cfg(feature = "relay")]
+const ASK_LIMIT: Duration = Duration::from_secs(20);
+
+#[cfg(feature = "relay")]
+async fn watch_relay(server: &RelayServer, node: &Node, mut seen: RelayStatus) {
+    let mut ask_at = tokio::time::Instant::now() + ASK_FIRST;
+    loop {
+        tokio::select! {
+            next = server.status_after(&seen) => {
+                let Some(next) = next else {
+                    return std::future::pending().await;
+                };
+                println!("{}", relay::change_text(&seen, &next));
+                seen = next;
+            }
+            () = tokio::time::sleep_until(ask_at) => {
+                ask_at = tokio::time::Instant::now() + ASK_EVERY;
+                let not_tested = matches!(seen.reach, RelayReach::NotTested { .. });
+                if not_tested && !node.is_paused() {
+                    server.ask_devices(node, ASK_LIMIT).await;
+                }
+            }
+        }
+    }
+}
+
+async fn relay_status(key_file: PathBuf) -> Result<()> {
+    let status = tokio::task::spawn_blocking(move || beside(&key_file).relay_status()).await?;
+    match status {
+        Ok(Some(status)) => println!("{}", relay::status_text(&status)),
+        Ok(None) => println!("{}", relay::NEVER_RAN),
+        Err(error) => bail!(relay::refusal(&error)),
+    }
+    Ok(())
+}
+
+#[cfg(feature = "relay")]
+fn prepare_relay(dir: &Path, key_file: &Path, now: u64) -> Result<RelayServerConfig> {
     let store = root_store(dir);
     store
         .status()
@@ -1879,18 +1937,6 @@ fn prepare_relay(
         .is_some_and(|list| list.contains(&key))
     {
         bail!("{}\n{}", relay::NOT_COPIED, relay::NO_PROOF);
-    }
-    if !addresses.is_empty() {
-        locations
-            .sign_relay_record(&secret, addresses, now)
-            .map_err(|error| anyhow!(relay::refusal(&error)))?;
-    }
-    if !held(&locations)?
-        .records()
-        .iter()
-        .any(|record| record.relay() == key)
-    {
-        bail!(relay::NO_ADDRESS);
     }
     Ok(RelayServerConfig::new(secret, store))
 }

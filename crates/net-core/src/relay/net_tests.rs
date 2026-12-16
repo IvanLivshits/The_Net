@@ -225,7 +225,7 @@ async fn a_node_on_own_relays_with_no_relay_that_answers_says_so_and_dials_nothi
     assert!(
         OwnRelayState::Unreachable
             .explain()
-            .contains("does not answer")
+            .contains("cannot reach your own relay")
     );
     assert_ne!(
         OwnRelayState::Online.explain(),

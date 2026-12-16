@@ -633,6 +633,13 @@ pub enum Error {
     #[error("the relay of this machine does not run, so it did not take the invite")]
     RelayNotRunning,
 
+    /// The file with the status of the relay of this machine is damaged.
+    #[error("{path} does not hold the status of a relay")]
+    InvalidRelayStatus {
+        /// The file.
+        path: PathBuf,
+    },
+
     /// The relay list of the person already holds this key.
     #[error("the relay {relay} is already in the relay list")]
     RelayAlreadyListed {

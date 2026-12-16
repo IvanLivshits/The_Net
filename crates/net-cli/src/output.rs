@@ -1468,8 +1468,8 @@ mod tests {
         );
         assert_eq!(
             line(NetEvent::OwnRelayUnreachable),
-            "warning: Your own relay does not answer. \
-             Your devices cannot reach each other until it answers."
+            "warning: This device cannot reach your own relay. \
+             It cannot reach your other devices until it can."
         );
         assert_eq!(
             line(NetEvent::OwnRelaysUpdated { from: Some(peer()) }),

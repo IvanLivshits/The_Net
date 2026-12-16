@@ -199,6 +199,7 @@ impl Node {
             events: events.clone(),
             approver: Default::default(),
             relays: relays.clone(),
+            own_relay: config.own_relay.clone(),
         });
         let managing = own_mode.then(|| {
             tokio::spawn(
@@ -560,6 +561,15 @@ impl Node {
     #[cfg(test)]
     pub(crate) fn hello(&self) -> &Hello {
         &self.hello
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn tell_reach(
+        &self,
+        peer: NodeId,
+        report: crate::sync::reach::Report,
+    ) -> Option<u8> {
+        self.syncer.tell_reach(peer, report).await
     }
 
     #[cfg(test)]

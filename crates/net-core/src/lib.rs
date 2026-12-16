@@ -78,12 +78,16 @@ pub use phrase::RecoveryPhrase;
 pub use probe::{Probe, ProbeStatus};
 pub use quorum::{CollectedShares, QuorumState, ShareCall};
 pub use recover::RecoveryKit;
-#[cfg(feature = "relay")]
-pub use relay::server::{
-    CLIENT_BURST_BYTES, CLIENT_BYTES_PER_SECOND, MAX_GUESTS, RelayServer, RelayServerConfig,
-};
 pub use relay::{
     AddressRecord, InvitePlaces, OwnRelayState, OwnRelays, RelayKey, RelayList, RelaySecret,
+    reach::{AddressSource, RelayReach, RelayStatus},
+};
+#[cfg(feature = "relay")]
+pub use relay::{
+    publish::PortMapping,
+    server::{
+        CLIENT_BURST_BYTES, CLIENT_BYTES_PER_SECOND, MAX_GUESTS, RelayServer, RelayServerConfig,
+    },
 };
 pub use revocation::RevocationList;
 pub use root::{RootAlgorithm, RootKey, RootPublicKey, RootSignature};

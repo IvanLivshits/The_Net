@@ -8,3 +8,4 @@ The development rules are in `CONTRIBUTING.md` and apply to Claude as to any con
 - When a test fails, write why it failed before proposing any change to the test.
 - A new dependency is discussed with the user before it is added.
 - When the user states a development rule, record it in `CONTRIBUTING.md`. A rule that concerns only Claude goes into this file.
+- The report of a task says how many full runs of the checks were made. `CONTRIBUTING.md` says when to run the checks.
