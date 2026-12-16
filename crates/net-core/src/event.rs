@@ -105,6 +105,13 @@ pub enum NetEvent {
         /// The machine that issued the proof.
         peer: NodeId,
     },
+    /// Another process on this machine started a node with the same key after this node.
+    /// A relay sends everything for the key to that process, so this node is paused: it
+    /// gets no connection and its dials can fail. [`Node::PAUSED`](crate::Node::PAUSED) is
+    /// the sentence for the person.
+    NodePaused,
+    /// The other process ended, and this node works again.
+    NodeResumed,
     /// A connection with a peer opened. The hello comes next.
     Connected {
         /// The key of the peer.

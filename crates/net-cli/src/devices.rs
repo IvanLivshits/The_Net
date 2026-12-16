@@ -12,6 +12,7 @@ pub const RUNNING_NODE: &str = "A `net listen` that runs on this machine takes t
 
 const SECONDS_PER_DAY: u64 = 86_400;
 const UNNAMED: &str = "(no name)";
+const NOT_CHECKED: &str = "not checked: another command of The Net is using this device";
 const UNKNOWN: &str = "-";
 
 pub fn date(seconds: u64) -> String {
@@ -150,6 +151,7 @@ fn reach_cells(status: Option<&ProbeStatus>) -> [String; 4] {
             "",
         ),
         Some(ProbeStatus::Offline(reason)) => ("no", UNKNOWN, UNKNOWN.to_string(), *reason),
+        Some(ProbeStatus::Paused) => (UNKNOWN, UNKNOWN, UNKNOWN.to_string(), NOT_CHECKED),
         _ => (UNKNOWN, UNKNOWN, UNKNOWN.to_string(), ""),
     };
     [online.to_string(), route.to_string(), rtt, note.to_string()]

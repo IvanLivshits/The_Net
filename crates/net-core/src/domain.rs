@@ -13,6 +13,7 @@ pub(crate) const PAIR_PROOF: Tag = Tag::new("thenet/pair-proof/v1");
 pub(crate) const PERSON: Tag = Tag::new("thenet/person/v1");
 pub(crate) const RELAY_ADMIT: Tag = Tag::new("thenet/relay-admit/v1");
 pub(crate) const RELAY_PIN: Tag = Tag::new("thenet/relay-pin/v1");
+pub(crate) const RELAY_GUEST: Tag = Tag::new("thenet/relay-guest/v1");
 pub(crate) const RECOVERY_ED25519: Tag = Tag::new("thenet/recovery-ed25519/v1");
 pub(crate) const RECOVERY_ML_DSA: Tag = Tag::new("thenet/recovery-ml-dsa/v1");
 pub(crate) const RECOVERY_SALT: Tag = Tag::new("thenet/recovery-salt/v1");

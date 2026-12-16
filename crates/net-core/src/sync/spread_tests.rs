@@ -73,6 +73,8 @@ impl World {
             relays: Default::default(),
             relays_files: None,
             places: Default::default(),
+            running_file: None,
+            own_relay: None,
         })
         .await
         .unwrap()
@@ -315,6 +317,8 @@ async fn a_node_without_a_proof_does_not_know_the_bundle_service() {
             relays: Default::default(),
             relays_files: None,
             places: Default::default(),
+            running_file: None,
+            own_relay: None,
         })
     };
     let (dialer, listener) = (

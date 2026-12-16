@@ -1,7 +1,7 @@
 use std::{io, path::Path, time::Duration};
 
 use net_core::{
-    Access, BackupInfo, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, NodeId,
+    Access, BackupInfo, ConnectionFailure, DeviceProof, Direction, Error, NetEvent, Node, NodeId,
     OpenDirectory, OwnRelayState, OwnRelays, PersonId, RevocationList, RootMode, RootSlot,
     RootStatus, Route,
 };
@@ -466,6 +466,8 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
             format!("[!] relay list not taken from {}: {reason}", peer.short())
         }
         NetEvent::RelayListNotTaken { .. } => format!("[!] {}", OwnRelays::NOT_TAKEN),
+        NetEvent::NodePaused => format!("[!] {}", Node::PAUSED),
+        NetEvent::NodeResumed => Node::RESUMED.to_string(),
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
         NetEvent::RouteOpened { peer, route } => {
             format!("  [{}] path opened   {}", peer.short(), route_text(route))
@@ -1479,6 +1481,14 @@ mod tests {
         assert_eq!(
             line(NetEvent::OwnRelaysUpdated { from: None }),
             "relay list and relay addresses updated from the files of this device"
+        );
+        assert_eq!(
+            line(NetEvent::NodePaused),
+            "[!] Another command of The Net is using this device. This one is paused until it ends."
+        );
+        assert_eq!(
+            line(NetEvent::NodeResumed),
+            "The other command of The Net ended. This one works again."
         );
         assert_eq!(
             line(NetEvent::RelayListNotTaken { peer: peer() }),

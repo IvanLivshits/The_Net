@@ -623,6 +623,16 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The relay of this machine did not start.
+    #[error("the relay did not start: {0}")]
+    RelayStart(String),
+
+    /// The invite names the relay of this machine, and no running relay took the invite in
+    /// time. A new device could not reach this machine through the relay, so the invite
+    /// was not shown.
+    #[error("the relay of this machine does not run, so it did not take the invite")]
+    RelayNotRunning,
+
     /// The relay list of the person already holds this key.
     #[error("the relay {relay} is already in the relay list")]
     RelayAlreadyListed {

@@ -46,6 +46,12 @@ impl Probe {
     pub fn status(&self) -> &ProbeStatus {
         &self.status
     }
+
+    pub(crate) fn not_checked_if_offline(&mut self) {
+        if matches!(self.status, ProbeStatus::Offline(NO_ANSWER | NOT_CHECKED)) {
+            self.status = ProbeStatus::Paused;
+        }
+    }
 }
 
 /// The result of a probe of one node.
@@ -63,6 +69,11 @@ pub enum ProbeStatus {
     /// `no answer`, `rejected`, `hello failed`, `not checked in time`, `key log conflict`
     /// and `not re-issued`.
     Offline(&'static str),
+    /// The node did not answer, and this node was paused during the probe, because another
+    /// process on this machine used the same key: see
+    /// [`Node::is_paused`](crate::Node::is_paused). So the probe says nothing about the
+    /// node.
+    Paused,
 }
 
 impl ProbeStatus {
@@ -81,6 +92,7 @@ impl ProbeStatus {
                     _ => format!("Online, {time}."),
                 }
             }
+            Self::Paused => "Not checked: another command of The Net is using this device.".into(),
             Self::Offline(reason) => match *reason {
                 NO_ANSWER => "Did not answer.".into(),
                 REJECTED => "Answered, and did not accept this machine.".into(),
@@ -289,6 +301,8 @@ mod tests {
             relays: Default::default(),
             relays_files: None,
             places: Default::default(),
+            running_file: None,
+            own_relay: None,
         })
         .await
         .unwrap()
@@ -593,6 +607,8 @@ mod tests {
             relays: Default::default(),
             relays_files: None,
             places: Default::default(),
+            running_file: None,
+            own_relay: None,
         })
         .await
         .unwrap()

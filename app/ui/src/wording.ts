@@ -158,6 +158,11 @@ export function nodeText(state: NodeState, message: string | null): string {
       return (message ?? "Online through your own relay.").replace(/\.$/, "");
     case "ownrelaydown":
       return (message ?? "Your own relay does not answer.").replace(/\.$/, "");
+    case "paused":
+      return (
+        message ??
+        "Another command of The Net is using this device. This one is paused until it ends."
+      ).replace(/\.$/, "");
     case "local":
       return "Local mode";
     case "offline":

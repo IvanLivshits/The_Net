@@ -4790,3 +4790,279 @@ fn relay_add_on_a_machine_without_a_proof_keeps_the_list_in_the_root_directory()
     assert!(stdout(&refused).is_empty());
     assert!(!no_root.file("node.key").exists());
 }
+
+struct Running {
+    child: std::process::Child,
+    out: std::sync::Arc<std::sync::Mutex<String>>,
+    err: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Running {
+    fn start(mut command: Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let collect = |mut from: Box<dyn std::io::Read + Send>| {
+            let text = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let into = text.clone();
+            std::thread::spawn(move || {
+                let mut bytes = [0u8; 4096];
+                while let Ok(read) = from.read(&mut bytes) {
+                    if read == 0 {
+                        break;
+                    }
+                    let part = String::from_utf8_lossy(&bytes[..read]).into_owned();
+                    into.lock().unwrap().push_str(&part);
+                }
+            });
+            text
+        };
+        let out = collect(Box::new(child.stdout.take().unwrap()));
+        let err = collect(Box::new(child.stderr.take().unwrap()));
+        Self { child, out, err }
+    }
+
+    fn out(&self) -> String {
+        self.out.lock().unwrap().clone()
+    }
+
+    fn err(&self) -> String {
+        self.err.lock().unwrap().clone()
+    }
+
+    fn until(&self, what: &str, done: impl Fn(&str, &str) -> bool) {
+        let started = Instant::now();
+        while !done(&self.out(), &self.err()) {
+            if started.elapsed() > Duration::from_secs(40) {
+                panic!(
+                    "not in time: {what}\nstdout:\n{}\nstderr:\n{}",
+                    self.out(),
+                    self.err()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn say(&mut self, text: &str) {
+        use std::io::Write;
+
+        let input = self.child.stdin.as_mut().unwrap();
+        input.write_all(text.as_bytes()).unwrap();
+        input.flush().unwrap();
+    }
+
+    fn end_input(&mut self) {
+        drop(self.child.stdin.take());
+    }
+
+    fn ended(&mut self) -> Option<i32> {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                std::thread::sleep(Duration::from_millis(100));
+                return status.code();
+            }
+            if started.elapsed() > Duration::from_secs(40) {
+                panic!(
+                    "the command did not end\nstdout:\n{}\nstderr:\n{}",
+                    self.out(),
+                    self.err()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(feature = "relay")]
+fn free_port() -> u16 {
+    loop {
+        let tcp = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+#[cfg(feature = "relay")]
+const PAUSED: &str =
+    "Another command of The Net is using this device. This one is paused until it ends.";
+#[cfg(feature = "relay")]
+const RESUMED: &str = "The other command of The Net ended. This one works again.";
+
+#[cfg(feature = "relay")]
+#[test]
+fn relay_serve_runs_the_relay_and_a_new_device_pairs_through_it_and_talks() {
+    let dir = TempDir::new("serve-pair");
+    let (key, root_dir) = (dir.file("node.key"), dir.file("root"));
+    person(&dir);
+    let port = free_port();
+    let address = format!("127.0.0.1:{port}");
+
+    let mut serve = net_env(&key, &root_dir);
+    serve.args(["relay", "serve", "--port", &port.to_string(), "--address"]);
+    serve.arg(&address);
+    let serve = Running::start(serve);
+    serve.until("the relay and its node run", |out, _| {
+        out.contains("own relay: ") && out.contains("waiting for connections")
+    });
+    let (out, err) = (serve.out(), serve.err());
+    assert!(out.contains("relay    : tnr_"), "{out}");
+    assert!(
+        out.contains(&format!("relay on : port {port}, TCP and UDP")),
+        "{out}"
+    );
+    assert!(err.contains("This machine is now a device of"), "{err}");
+    assert!(err.contains("relay list: version 1, 1 relay"), "{err}");
+    assert!(dir.file("node.relay-key").exists());
+    let names = |dir: &TempDir, start: &str| -> Vec<String> {
+        std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with(start))
+            .collect()
+    };
+    let running = |dir: &TempDir| names(dir, "node.running.").len();
+    assert_eq!(running(&dir), 1);
+
+    let mut invite = net_env(&key, &root_dir);
+    invite.args(["pair", "invite"]);
+    let mut invite = Running::start(invite);
+    invite.until("the invite is shown", |out, _| out.contains("tni_"));
+    let text = invite.out().trim().to_string();
+    assert!(
+        names(&dir, "node.guest").is_empty(),
+        "{:?}",
+        names(&dir, "node.guest")
+    );
+    serve.until("the first command says that it is paused", |out, _| {
+        out.contains(PAUSED)
+    });
+    assert_eq!(running(&dir), 2);
+
+    let phone = dir.file("phone.key");
+    let mut join = net_env(&phone, &dir.file("phone-root"));
+    join.env_remove("NET_ROOT_PASSPHRASE")
+        .args(["pair", "join", "-", "--name", "phone"]);
+    let mut join = Running::start(join);
+    join.say(&format!("{text}\n"));
+    join.end_input();
+    invite.until("the root machine asks", |_, err| {
+        err.contains("Do the 6 digits match the new device? Name: phone")
+    });
+    invite.say("yes\n");
+
+    assert_eq!(join.ended(), Some(0), "{}", join.err());
+    assert_eq!(invite.ended(), Some(0), "{}", invite.err());
+    assert!(dir.file("phone.proof").exists());
+    assert!(dir.file("phone.relays").exists());
+    for output in [
+        serve.out(),
+        serve.err(),
+        invite.err(),
+        join.out(),
+        join.err(),
+    ] {
+        assert!(!output.contains(&text), "{output}");
+    }
+    serve.until("the first command says that it works again", |out, _| {
+        out.contains(RESUMED)
+    });
+    assert_eq!(serve.out().matches(PAUSED).count(), 1, "{}", serve.out());
+    assert_eq!(running(&dir), 1);
+
+    let root_node = node_id(&key);
+    let mut dial = net_env(&phone, &dir.file("phone-root"));
+    dial.env_remove("NET_ROOT_PASSPHRASE")
+        .args(["dial", &root_node, "--count", "1"]);
+    let mut dial = Running::start(dial);
+    assert_eq!(dial.ended(), Some(0), "{}\n{}", dial.out(), dial.err());
+    assert!(dial.out().contains("connected in"), "{}", dial.out());
+    assert_eq!(serve.out().matches(RESUMED).count(), 1, "{}", serve.out());
+    assert!(!serve.out().contains("ERROR"), "{}", serve.out());
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn relay_serve_refuses_without_an_identity_without_an_address_and_on_a_busy_port() {
+    let dir = TempDir::new("serve-refusals");
+    let (key, root_dir) = (dir.file("node.key"), dir.file("root"));
+    let serve = |args: &[&str]| {
+        net_env(&key, &root_dir)
+            .args(["relay", "serve"])
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let help = stdout(&serve(&["--help"]));
+    assert!(
+        help.contains("Run the relay of this machine and its node")
+            && help.contains("the port of the relay, for TCP and for UDP [default: 7842]")
+            && help.contains("--address <IP:PORT>"),
+        "{help}"
+    );
+
+    let no_root = serve(&[]);
+    assert_eq!(no_root.status.code(), Some(1));
+    let err = stderr(&no_root);
+    assert!(err.contains("net root init"), "{err}");
+    assert!(
+        err.contains("`net relay serve` runs on the machine that holds the root keys"),
+        "{err}"
+    );
+    assert!(!dir.file("node.relay-key").exists());
+
+    person(&dir);
+    let no_address = serve(&[]);
+    assert_eq!(no_address.status.code(), Some(1));
+    let err = stderr(&no_address);
+    assert!(
+        err.contains("No address of this relay is known") && err.contains("--address IP:PORT"),
+        "{err}"
+    );
+    assert!(stdout(&no_address).is_empty());
+
+    let taken = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let busy = serve(&["--port", &port, "--address", "127.0.0.1:1"]);
+    assert_eq!(busy.status.code(), Some(1));
+    let err = stderr(&busy);
+    assert!(
+        err.contains(&format!("the relay did not start on port {port}")) && err.contains("--port"),
+        "{err}"
+    );
+    assert!(stdout(&busy).is_empty());
+
+    let many = serve(&[
+        "--address",
+        "127.0.0.1:1",
+        "--address",
+        "127.0.0.1:2",
+        "--address",
+        "127.0.0.1:3",
+        "--address",
+        "127.0.0.1:4",
+        "--address",
+        "127.0.0.1:5",
+    ]);
+    assert_eq!(many.status.code(), Some(1));
+    assert!(
+        stderr(&many).contains("Nothing was changed."),
+        "{}",
+        stderr(&many)
+    );
+}

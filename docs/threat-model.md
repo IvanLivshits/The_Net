@@ -179,7 +179,7 @@ A node on own relays ([ADR 0011](adr/0011-own-relay.md)):
 - A peer cannot make the node connect to a relay of its choice. The node builds each address that it dials from its own records, and a hook refuses each other relay address.
 - The probe of an address is a TLS handshake with no request. A host at that address learns the IP address of the device and that it looks for a relay. It learns no node key.
 - A device of the person can give another device a list or a record only if the root key or the relay key signed it. A device of the person that is stolen cannot add a relay.
-- Anyone who can stop the traffic to the relay stops the devices from reaching each other. They cannot read or change the content. Until task 4.1.2b, a direct path between two devices behind different NATs is not guaranteed, so the relay carries their traffic.
+- Anyone who can stop the traffic to the relay stops the devices from reaching each other. They cannot read or change the content. The relay also tells each device its outside UDP address, so two devices can find a direct path, and then the relay carries only the first packets.
 - A thief of a relay key who also controls an address of the record can serve as that relay until the person removes the key from the list. The thief sees what a relay sees.
 
 An invite of a node on own relays ([ADR 0011](adr/0011-own-relay.md)):
@@ -191,7 +191,12 @@ An invite of a node on own relays ([ADR 0011](adr/0011-own-relay.md)):
 - A joining device that is not on the network of the root machine sends packets to the private address of the invite on its own network. The node key check makes them harmless. A host at that address is not the root machine, so it cannot finish the handshake. It learns only that a device tried to connect.
 - The local address of the invite is the private IPv4 address of the interface that holds the default route. A public address never goes into the local part.
 - The relay list and the address records that the root machine sends at the end of a pairing pass the same checks as in the sync. A root machine cannot make the new device take a list that the root key did not sign.
-- Until task 4.1.2b, no relay of The Net checks the guest token. Only the relay of the tests does.
+- The relay of a person admits a node key only if the registry of the root directory holds it and the revocation list does not. A stranger who finds the port gets a TLS handshake and a refusal, and the relay forwards nothing for them. The relay does not limit the rate of new connections, so a stranger can keep it busy with handshakes.
+- The relay learns that a device is revoked when it next reads the list: within about 2 seconds. Until then the revoked device stays connected to the relay. It still cannot talk to a device that holds the new list.
+- The relay admits one unknown key for each live invite that it knows. Someone who read the invite can take that place before the new device does: the new device is then refused, and the person sees that the pairing failed. The guest gets no certificate. A guest can stay until the last live invite of that relay ends, which is at most 10 minutes after its own invite ended, and it can send packets only to the devices that are connected to that relay. Each of them refuses a peer without a certificate.
+- On the relay machine, a command gives the relay a hash of the guest token in a file next to the node key, for less than a second. A reader of that file cannot act as the guest. Someone who can write next to the node key can already replace the keys.
+- The relay key lies on the relay machine with no passphrase. A thief of the machine can serve as that relay, as said above.
+- Two processes that use one node key on one machine: the relay delivers to the one that connected last, and the other is deaf. A node therefore marks that it runs, and an earlier node pauses and says so. The pause starts within 2 seconds. In that time the earlier process can still report that a device did not answer. A network file system without file locks breaks the mark.
 - A root machine that is damaged or hostile can leave the relay list out of the answer of a pairing. The new device then has its proof and no list. It does not hide this: it raises an event, and the person reads that the device cannot reach the other devices yet.
 - The list has no time limit. A device that never gets a newer list uses its list without end.
 

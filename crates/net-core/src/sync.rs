@@ -81,9 +81,9 @@ const BUNDLES: Kind = Kind {
 };
 
 #[cfg(not(test))]
-const FILE_POLL: Duration = Duration::from_secs(2);
+pub(crate) const FILE_POLL: Duration = Duration::from_secs(2);
 #[cfg(test)]
-const FILE_POLL: Duration = Duration::from_millis(50);
+pub(crate) const FILE_POLL: Duration = Duration::from_millis(50);
 
 type Outcome<T> = std::result::Result<T, &'static str>;
 
@@ -649,6 +649,8 @@ mod tests {
                 relays: Default::default(),
                 relays_files: None,
                 places: Default::default(),
+                running_file: None,
+                own_relay: None,
             })
             .await
             .unwrap()

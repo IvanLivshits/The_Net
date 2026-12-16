@@ -2,7 +2,10 @@ use std::{
     fmt,
     net::{SocketAddr, SocketAddrV4},
     path::PathBuf,
-    sync::{Arc, Mutex, RwLock},
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -169,6 +172,7 @@ pub(crate) struct Relays {
     listed: Arc<RwLock<Vec<RelayKey>>>,
     active: RwLock<Vec<Active>>,
     own_mode: bool,
+    resting: AtomicBool,
     changed: Notify,
     settled: watch::Sender<bool>,
 }
@@ -235,9 +239,15 @@ impl Relays {
             files,
             active: RwLock::new(Vec::new()),
             own_mode,
+            resting: AtomicBool::new(false),
             changed: Notify::new(),
             settled: watch::Sender::new(false),
         })
+    }
+
+    pub(crate) fn rest(&self, resting: bool) {
+        self.resting.store(resting, Ordering::SeqCst);
+        self.changed.notify_one();
     }
 
     pub(crate) fn known(&self) -> OwnRelays {
@@ -425,6 +435,18 @@ impl Relays {
         let mut said: Option<(Vec<RelayKey>, bool)> = None;
         let mut pause = FIRST_PAUSE;
         while !endpoint.is_closed() {
+            if self.resting.load(Ordering::SeqCst) {
+                for one in self.active() {
+                    leave(&endpoint, &registry, &one.url).await;
+                }
+                self.set_active(&[]);
+                said = None;
+                tokio::select! {
+                    () = self.changed.notified() => {}
+                    _ = endpoint.closed() => return,
+                }
+                continue;
+            }
             let complete = self.settle(&endpoint, &registry).await;
             self.settled.send_replace(true);
 
@@ -523,7 +545,10 @@ impl Relays {
             let Ok(Some(one)) = found else {
                 continue;
             };
-            let config = RelayConfig::new(one.url.clone(), None);
+            let mut config = RelayConfig::new(one.url.clone(), Some(Default::default()));
+            if let Some(quic) = config.quic.as_mut() {
+                quic.port = one.address.port();
+            }
             let config = match self.token_for(one.address) {
                 Some(token) => config.with_auth_token(token.as_str()),
                 None => config,

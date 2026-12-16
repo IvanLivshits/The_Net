@@ -19,6 +19,8 @@ mod status;
 #[cfg(test)]
 mod testing;
 
+#[cfg(feature = "relay")]
+use std::net::SocketAddr;
 use std::{
     io::{IsTerminal, stdin},
     path::{Path, PathBuf},
@@ -34,6 +36,8 @@ use net_core::{
     PublicServices, RecoveryKit, RecoveryPhrase, RelayAddr, RelayKey, RelaySecret, RootMode,
     RootSlot, RootStore, RotationReport, ShareRequests,
 };
+#[cfg(feature = "relay")]
+use net_core::{Locations, RelayServer, RelayServerConfig};
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
 
@@ -113,9 +117,11 @@ fn main() -> Result<()> {
     }
 }
 
+const LOG_FILTER: &str = "warn,iroh_relay::server::http_server=off";
+
 async fn run() -> Result<()> {
     fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| LOG_FILTER.into()))
         .init();
 
     let cli = Cli::parse();
@@ -141,6 +147,14 @@ async fn run() -> Result<()> {
         Cmd::Relay {
             cmd: RelayCmd::Remove { key },
         } => relay_change(cli.root_dir, key_file(cli.key_file), key, false).await,
+        #[cfg(feature = "relay")]
+        Cmd::Relay {
+            cmd: RelayCmd::Serve { address },
+        } => {
+            let port = cli.port.unwrap_or(RelayServerConfig::DEFAULT_PORT);
+            let args = node_args(cli.root_dir, cli.key_file, cli.relay, None);
+            relay_serve(args, port, address).await
+        }
         Cmd::Listen => {
             let node = bind(node_args(cli.root_dir, cli.key_file, cli.relay, cli.port)).await?;
             let result = listen(&node).await;
@@ -1385,6 +1399,7 @@ async fn invite(
     if hosting.invite().is_local_only() {
         eprintln!("{}", Invite::LOCAL_ONLY);
     }
+    announce(node, hosting.invite()).await?;
     let text = hosting.invite().to_text();
     let code = match qr {
         Some(invert) => Zeroizing::new(Matrix::of(&text)?.draw(invert)),
@@ -1414,6 +1429,7 @@ async fn help_recover(node: &Node) -> Result<&'static str> {
     if hosting.invite().is_local_only() {
         eprintln!("{}", Invite::LOCAL_ONLY);
     }
+    announce(node, hosting.invite()).await?;
     println!("{}", *hosting.invite().to_text());
     eprintln!(
         "{}
@@ -1685,7 +1701,7 @@ fn join_inputs(
             if installed(path, Some(identity.id()))?.is_some() {
                 bail!(HAS_PROOF_HERE);
             }
-            require_services(key_file)?;
+            require_reach(key_file, invites)?;
             None
         }
     };
@@ -1759,6 +1775,124 @@ async fn relay_key(key_file: PathBuf) -> Result<()> {
         eprintln!("{}", relay::KEY_MADE);
     }
     Ok(())
+}
+
+async fn announce(node: &Node, invite: &Invite) -> Result<()> {
+    node.announce_invite(invite)
+        .await
+        .map_err(|error| match error {
+            Error::RelayNotRunning => anyhow!(relay::NOT_RUNNING),
+            other => other.into(),
+        })
+}
+
+#[cfg(feature = "relay")]
+async fn relay_serve(args: NodeArgs, port: u16, addresses: Vec<SocketAddr>) -> Result<()> {
+    let dir = std::path::absolute(&args.root_dir)?;
+    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    let key_file = args.key_file.clone();
+    let prepared = tokio::task::spawn_blocking(move || {
+        let config = prepare_relay(&dir, &key_file, &addresses, now)?;
+        Ok::<_, anyhow::Error>((config, beside(&key_file).guests_file()))
+    });
+    let (mut config, guests_file) = prepared.await??;
+    config.port = port;
+    config.guests_file = Some(guests_file);
+
+    let server = RelayServer::spawn(config)
+        .await
+        .map_err(|error| anyhow!(relay::start_refusal(&error, port)))?;
+    println!(
+        "{}",
+        relay::serving_text(&server.key(), server.port(), server.quic_port())
+    );
+    let node = match bind(args).await {
+        Ok(node) => node,
+        Err(error) => {
+            server.shutdown().await;
+            return Err(error);
+        }
+    };
+    let result = listen(&node).await;
+    node.close().await;
+    server.shutdown().await;
+    result
+}
+
+#[cfg(feature = "relay")]
+fn prepare_relay(
+    dir: &Path,
+    key_file: &Path,
+    addresses: &[SocketAddr],
+    now: u64,
+) -> Result<RelayServerConfig> {
+    let store = root_store(dir);
+    store
+        .status()
+        .map_err(|error| refuse(error).context(relay::SERVE_NEEDS_ROOT))?;
+    let own = load_identity(key_file)?.id();
+    let locations = beside(key_file);
+    let secret = RelaySecret::load_or_create(&locations.relay_key_file())?;
+    let key = secret.public();
+
+    let listed = store
+        .relay_list()
+        .map_err(refuse)?
+        .is_some_and(|list| list.contains(&key));
+    let path = std::path::absolute(proof_path(key_file))?;
+    let has_proof = path.try_exists()?;
+    if !listed || !has_proof {
+        let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
+        if !has_proof {
+            let device = Own {
+                store: &store,
+                dir,
+                node: own,
+                path: &path,
+                issued_at: now,
+                passphrase: passphrase.as_ref(),
+            };
+            if let Some(proof) = own_proof(&device, || host_name(ROOT_FALLBACK))? {
+                eprintln!("{}", self_notice(&proof));
+            }
+        }
+        if !listed {
+            let list = store.add_relay(key, passphrase.as_ref()).map_err(|error| {
+                match relay::change_refusal(&error) {
+                    Some(text) => anyhow!(text),
+                    None => refuse(error),
+                }
+            })?;
+            eprintln!("{}", relay::changed_text(&list));
+        }
+    }
+    locations
+        .seed_relays(&store, own)
+        .map_err(|error| anyhow!(relay::refusal(&error)))?;
+    let held = |locations: &Locations| {
+        locations
+            .own_relays()
+            .map_err(|error| anyhow!(relay::refusal(&error)))
+    };
+    if !held(&locations)?
+        .list()
+        .is_some_and(|list| list.contains(&key))
+    {
+        bail!("{}\n{}", relay::NOT_COPIED, relay::NO_PROOF);
+    }
+    if !addresses.is_empty() {
+        locations
+            .sign_relay_record(&secret, addresses, now)
+            .map_err(|error| anyhow!(relay::refusal(&error)))?;
+    }
+    if !held(&locations)?
+        .records()
+        .iter()
+        .any(|record| record.relay() == key)
+    {
+        bail!(relay::NO_ADDRESS);
+    }
+    Ok(RelayServerConfig::new(secret, store))
 }
 
 async fn relay_change(

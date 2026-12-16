@@ -216,7 +216,7 @@ export function askOnce(
   services: Services | null,
   node: NodeState,
 ): boolean {
-  if (onOwnRelays(node)) {
+  if (onOwnRelays(node) || node === "paused") {
     return false;
   }
   return identity?.state === "present" && identity.proved && services?.choice === "unset";

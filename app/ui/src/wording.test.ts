@@ -107,6 +107,7 @@ describe("the texts of the app", () => {
       "norelay",
       "ownrelay",
       "ownrelaydown",
+      "paused",
       "failed",
       "removed",
     ] as const;
@@ -120,6 +121,10 @@ describe("the texts of the app", () => {
       "This device is online through your own relay",
     );
     expect(nodeText("ownrelaydown", null)).toBe("Your own relay does not answer");
+    expect(nodeText("paused", null)).toBe(
+      "Another command of The Net is using this device. This one is paused until it ends",
+    );
+    expect(nodeText("paused", "A sentence of the core.")).toBe("A sentence of the core");
     expect(nodeText("ownrelaydown", "Your own relay does not answer. A second sentence.")).toBe(
       "Your own relay does not answer. A second sentence",
     );

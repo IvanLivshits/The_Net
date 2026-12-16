@@ -42,6 +42,36 @@ pub const NOT_COPIED: &str = "The relay list is in the root directory. This mach
 pub const HOW_TO_BRING: &str =
     "Copy the relay list and an address record to this device and run `net relay import`.";
 
+#[cfg(feature = "relay")]
+pub const SERVE_NEEDS_ROOT: &str =
+    "In this version `net relay serve` runs on the machine that holds the root keys.";
+#[cfg(feature = "relay")]
+pub const NO_ADDRESS: &str = "No address of this relay is known, so no device can find it. \
+     Give the address that the devices reach this machine at: `net relay serve --address IP:PORT`.";
+pub const NOT_RUNNING: &str = "The invite names the relay of this machine, and the relay does not run. \
+     A new device could not reach this machine through it, so no invite was shown. \
+     Start `net relay serve` in another terminal and try again.";
+
+#[cfg(feature = "relay")]
+pub fn serving_text(key: &impl std::fmt::Display, port: u16, quic_port: u16) -> String {
+    let ports = match port == quic_port {
+        true => format!("port {port}, TCP and UDP"),
+        false => format!("TCP port {port}, UDP port {quic_port}"),
+    };
+    format!("relay    : {key}\nrelay on : {ports}")
+}
+
+#[cfg(feature = "relay")]
+pub fn start_refusal(error: &Error, port: u16) -> String {
+    match error {
+        Error::RelayStart(reason) => format!(
+            "the relay did not start on port {port}: {reason}. \
+             If another program uses the port, choose another with --port."
+        ),
+        other => other.to_string(),
+    }
+}
+
 pub fn changed_text(list: &RelayList) -> String {
     let count = match list.keys().len() {
         0 => "no relay".to_string(),

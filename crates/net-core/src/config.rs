@@ -7,7 +7,7 @@ use crate::{
     device_proof::DeviceProof,
     error::Error,
     identity::Identity,
-    relay::{InvitePlaces, OwnRelays},
+    relay::{InvitePlaces, OwnRelays, RelayKey},
     revocation::RevocationList,
 };
 
@@ -65,6 +65,16 @@ pub struct NodeConfig {
     /// [`Discovery::OwnRelays`] and no relay list reaches those nodes through the relay
     /// and at the local address that their invites name. The default value names no place.
     pub places: InvitePlaces,
+    /// The base name of the marker of a running node, next to the key file. The node puts
+    /// a marker there while it runs, and it is paused while another process with the same
+    /// key file started a node after it: see [`Node::is_paused`](crate::Node::is_paused).
+    /// Without it, the node puts no marker and is never paused.
+    pub running_file: Option<PathBuf>,
+    /// The key of the relay that this machine runs, and the base name of the files that
+    /// bring the guest token of an invite to the relay process. With them,
+    /// [`Node::announce_invite`](crate::Node::announce_invite) tells the relay about an
+    /// invite that names it.
+    pub own_relay: Option<(RelayKey, PathBuf)>,
 }
 
 /// The service that turns a node key into a way to reach that node.

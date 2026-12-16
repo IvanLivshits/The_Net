@@ -1,5 +1,6 @@
 use std::{
     ffi::OsString,
+    net::SocketAddr,
     path::{Path, PathBuf},
 };
 
@@ -11,7 +12,7 @@ use crate::{
     id::NodeId,
     identity::{DeviceReset, Identity},
     invite::Invite,
-    relay::{AddressRecord, InvitePlaces, OwnRelays, RelayList},
+    relay::{AddressRecord, InvitePlaces, OwnRelays, RelayList, RelaySecret},
     revocation::RevocationList,
     root_store::RootStore,
     services::PublicServices,
@@ -29,6 +30,8 @@ const SERVICES: &str = "services";
 const RELAYS: &str = "relays";
 const ADDRESSES: &str = "addresses";
 const RELAY_KEY: &str = "relay-key";
+const RUNNING: &str = "running";
+const GUEST: &str = "guest";
 const BESIDE: [&str; 7] = [PROOF, REVOKED, BUNDLE, SHARE, SERVICES, RELAYS, ADDRESSES];
 
 /// Where The Net keeps the files of this machine when nobody names another place.
@@ -136,6 +139,19 @@ impl Locations {
         self.proof_file().with_extension(RELAY_KEY)
     }
 
+    /// The base name of the marker of a running node. It lies next to the key file and has
+    /// the extension `running`. A running node adds its process id and its start time to
+    /// the name.
+    pub fn running_file(&self) -> PathBuf {
+        self.proof_file().with_extension(RUNNING)
+    }
+
+    /// The base name of the files that bring the guest token of an invite to the relay of
+    /// this machine. It lies next to the key file and has the extension `guest`.
+    pub fn guests_file(&self) -> PathBuf {
+        self.proof_file().with_extension(GUEST)
+    }
+
     /// What this device knows about the relays of its person.
     ///
     /// The relay list is checked with the key log of the device proof. A device without a
@@ -209,6 +225,35 @@ impl Locations {
         }
         relays.store(&list_file, &records_file)?;
         Ok(true)
+    }
+
+    /// Signs an address record of the relay of this machine with `addresses`, and stores
+    /// it next to the key of this node. Returns the record, or `None` if the record that
+    /// the node holds already names these addresses.
+    ///
+    /// The sequence number is `now`, in seconds, or one more than that of the record that
+    /// the node holds, whichever is higher. The relay list of the node must name the
+    /// relay: otherwise the error is [`Error::RelayNotListed`]. A device without a proof
+    /// gives [`Error::ProofMissing`].
+    pub fn sign_relay_record(
+        &self,
+        secret: &RelaySecret,
+        addresses: &[SocketAddr],
+        now: u64,
+    ) -> Result<Option<AddressRecord>> {
+        let proof = DeviceProof::load(&self.proof_file())?;
+        let (list_file, records_file) = (self.relays_file(), self.addresses_file());
+        let mut relays = OwnRelays::load(&list_file, &records_file, proof.log())?;
+        let relay = secret.public();
+        let held = relays.records().iter().find(|held| held.relay() == relay);
+        if held.is_some_and(|held| held.addresses() == addresses) {
+            return Ok(None);
+        }
+        let seq = held.map_or(now, |held| now.max(held.seq().saturating_add(1)));
+        let record = AddressRecord::sign(secret, seq, addresses)?;
+        relays.take_record(record.clone())?;
+        relays.store(&list_file, &records_file)?;
+        Ok(Some(record))
     }
 
     /// Stores address records next to the key of this node, and returns how many it took.
@@ -334,6 +379,9 @@ impl Locations {
             relays,
             relays_files: Some(relays_files),
             places,
+            running_file: Some(self.running_file()),
+            own_relay: RelaySecret::load(&self.relay_key_file())?
+                .map(|secret| (secret.public(), self.guests_file())),
         })
     }
 
