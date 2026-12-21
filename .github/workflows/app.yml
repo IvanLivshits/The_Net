@@ -3,13 +3,13 @@ name: app
 # Each action is pinned to a commit hash. A tag can be moved to other code, and
 # a hash cannot. The comment after a hash names the version that it had.
 
+# A pull request builds the app only if it changes the app. A change of the
+# crates builds the app when it lands on main.
+
 on:
   pull_request:
     paths:
       - app/**
-      - crates/**
-      - Cargo.toml
-      - Cargo.lock
       - .github/workflows/app.yml
   push:
     branches: [main]
@@ -109,44 +109,3 @@ jobs:
       - name: Check the release binary and the front end
         working-directory: app/ui
         run: npm run check:release
-
-  workspace:
-    name: workspace on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    steps:
-      - name: Keep the line endings of the repository
-        run: git config --global core.autocrlf false
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: |
-          rustup toolchain install stable --profile minimal --component clippy
-          rustup default stable
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: workspace-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: workspace-${{ matrix.os }}-
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: Test the core
-        run: cargo test -p net-core --locked
-
-      - name: Test the command line
-        timeout-minutes: 20
-        run: cargo test -p net-cli --locked

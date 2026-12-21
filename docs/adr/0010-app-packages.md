@@ -10,10 +10,10 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 
 ### CI of the app
 
-- The workflow `app.yml` runs for a change under `app/` or `crates/`. It runs on Ubuntu, macOS and Windows. It runs the one command of the app (`npm run check`), a debug build, a release build and the check of the release.
-- The same workflow runs the tests of the main workspace on macOS and Windows. The workflow `ci.yml` runs them on Ubuntu.
+- The workflow `app.yml` runs on a pull request that changes `app/`. On `main` it runs for a change under `app/` or `crates/`. So a change of the crates alone builds the app only after the merge. It runs on Ubuntu, macOS and Windows. It runs the one command of the app (`npm run check`), a debug build, a release build and the check of the release.
+- The workflow `workspace.yml` runs the tests of the main workspace on macOS and Windows, on a pull request and on `main`, for a change under `app/` or `crates/`. The workflow `ci.yml` runs them on Ubuntu.
 - The workflows of the app use only actions of GitHub (`actions/checkout`, `setup-node`, `cache`, `upload-artifact`, `download-artifact`). Each one is pinned to a commit hash. A tag can be moved to other code, and a hash cannot. A comment gives the version of each hash.
-- The workflows need no secret. `app.yml` can only read the repository.
+- The workflows need no secret. `app.yml` and `workspace.yml` can only read the repository.
 
 ### Packages
 
