@@ -1316,6 +1316,22 @@ fn has_ipv6_loopback(test: &str) -> bool {
     tcp && udp
 }
 
+fn has_ipv6_beyond_loopback(test: &str) -> bool {
+    use std::io::Write;
+
+    let routed = UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0))
+        .and_then(|socket| socket.connect("[2001:db8::1]:9"))
+        .is_ok();
+    if !routed {
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED {test}, only the address discovery over UDP on IPv6: \
+             this machine has no IPv6 address except ::1, and iroh then sends no IPv6 probe"
+        );
+    }
+    routed
+}
+
 fn free_port_of_both_families() -> u16 {
     loop {
         let port = free_port();
@@ -1328,9 +1344,8 @@ fn free_port_of_both_families() -> u16 {
 
 #[tokio::test]
 async fn a_relay_with_an_ipv6_address_serves_both_families_and_a_device_dials_ipv6() {
-    if !has_ipv6_loopback(
-        "a_relay_with_an_ipv6_address_serves_both_families_and_a_device_dials_ipv6",
-    ) {
+    let test = "a_relay_with_an_ipv6_address_serves_both_families_and_a_device_dials_ipv6";
+    if !has_ipv6_loopback(test) {
         return;
     }
     let world = World::new("server-ipv6");
@@ -1351,11 +1366,17 @@ async fn a_relay_with_an_ipv6_address_serves_both_families_and_a_device_dials_ip
         let answers = |address| super::tls::answers(address, key, Duration::from_secs(3));
         (answers(v6), answers(v4))
     });
-    assert_eq!(answers.await.unwrap(), (true, true));
+    let (on_v6, on_v4) = answers.await.unwrap();
+    assert!(on_v6);
+    assert_eq!(on_v4, cfg!(not(windows)));
     assert_eq!((server.port(), server.quic_port()), (port, port));
     let status = server.status();
-    assert_eq!(status.addresses, [dead, v6]);
-    assert!(status.notes.is_empty(), "{:?}", status.notes);
+    let (published, notes) = match on_v4 {
+        true => (vec![dead, v6], Vec::new()),
+        false => (vec![v6], vec![super::reach::RelayNote::Ipv4NotServed]),
+    };
+    assert_eq!(status.addresses, published);
+    assert_eq!(status.notes, notes);
     assert_eq!(
         status.reach,
         RelayReach::NotTested {
@@ -1363,15 +1384,19 @@ async fn a_relay_with_an_ipv6_address_serves_both_families_and_a_device_dials_ip
         }
     );
     assert!(!status.reach.explain().contains("router"));
-    assert_eq!(record_of(&locations).addresses(), [dead, v6]);
+    assert_eq!(record_of(&locations).addresses(), published);
 
     let known = locations.own_relays().unwrap();
+    let probes_v6 = has_ipv6_beyond_loopback(test);
     let laptop = laptop.on_own_relays(known.clone()).await;
     let phone = phone.on_own_relays(known).await;
     online(&laptop).await;
     online(&phone).await;
     for node in [&laptop, &phone] {
         assert_eq!(node.relays().in_use(), [(key, v6)]);
+        if !probes_v6 {
+            continue;
+        }
         let mut report = node.endpoint().net_report();
         until(
             "the relay answered the address discovery over UDP on IPv6",

@@ -5487,9 +5487,12 @@ fn a_relay_with_an_ipv6_address_serves_a_pairing_and_a_dial_over_ipv6() {
         out.contains("reach    : The relay uses the addresses that you gave."),
         "{out}"
     );
-    for absent in ["router", "IPv4", ".invalid"] {
+    for absent in ["router", ".invalid"] {
         assert!(!out.contains(absent), "{absent}\n{out}");
     }
+    let one_family = "[!] This system does not serve IPv4 and IPv6 on one port.";
+    assert_eq!(out.contains(one_family), cfg!(windows), "{out}");
+    assert_eq!(out.contains("IPv4"), cfg!(windows), "{out}");
     let status = home().args(["relay", "status"]).output().unwrap();
     assert!(status.status.success(), "{}", stderr(&status));
     let status = stdout(&status);

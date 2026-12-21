@@ -251,7 +251,7 @@ IPv6:
 - The status claims no port on a router for an IPv6 address. The router sentence comes only with an IPv4 port mapping.
 - The rule of the same network stays: for IPv6, two addresses with the same first 64 bits are on one network.
 - The limits. Both ends need IPv6: a device on a network without IPv6 cannot reach a relay that has only an IPv6 address. The address and the prefix can change, and devices away from home then lose the relay until they meet a device with the new record. This is the open case of point 4, with or without IPv6.
-- Tested on `::1`: both families on one port; a record with an IPv6 address; two devices that use it and talk; address discovery over UDP on IPv6; a pairing and a dial with real processes; no name asked except the own name. Tested as pure functions: the choice of a stable address, the notes, the choice of the family when the system serves one. Reasoned, not tested: the Windows case, a network without IPv6, a prefix that changes.
+- Tested on `::1`: both families on one port; a record with an IPv6 address; two devices that use it and talk; address discovery over UDP on IPv6; a pairing and a dial with real processes; no name asked except the own name. Tested as pure functions: the choice of a stable address, the notes, the choice of the family when the system serves one. The Windows case runs in the Windows job of the workflow: there the relay serves only IPv6 and the status has the note. iroh sends an IPv6 probe for address discovery only if the machine has an IPv6 address other than `::1`, so that part of the test runs only on such a machine and prints `SKIPPED` on another. Reasoned, not tested: a network without IPv6, a prefix that changes.
 
 The time limit of a confirmation:
 
