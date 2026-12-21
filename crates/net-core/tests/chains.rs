@@ -2,7 +2,8 @@ use std::{path::PathBuf, time::Duration};
 
 use net_core::{
     DeviceProof, DeviceRole, Direction, Discovery, Error, Events, Identity, Invite, LocalDirectory,
-    NetEvent, Node, NodeConfig, Passphrase, RootStore,
+    NetEvent, Node, NodeConfig, NodeId, Passphrase, RecoveryPhrase, RootMode, RootStore,
+    ShareRequests,
 };
 
 const TIME: u64 = 1_770_000_000;
@@ -80,6 +81,15 @@ impl Person {
 
     async fn device(&self, device: &str, proof: DeviceProof) -> Node {
         Node::bind(self.config(device, Some(proof))).await.unwrap()
+    }
+
+    async fn machine(&self, own: NodeId) -> Node {
+        let bundle = self.store.rotation_bundle().unwrap().unwrap();
+        let mut config = self.config("desk", bundle.proof_for(own));
+        config.bundle = Some(bundle);
+        config.revocation = self.store.revocation_list().unwrap();
+        config.pending_shares = Some(self.store.pending_shares());
+        Node::bind(config).await.unwrap()
     }
 
     async fn pair(&self, root: &Node, device: &str) -> Node {
@@ -298,4 +308,149 @@ async fn after_a_rotation_a_second_device_catches_up_from_the_first_and_never_me
 
     phone.close().await;
     laptop.close().await;
+}
+
+async fn deliver(root: &Node, devices: &[&Node], root_seq: u32) {
+    let mut events = root.events();
+    for device in devices {
+        let peer = device.id();
+        let conn = root.dial(peer).await.unwrap();
+        event(&mut events, "the device has its share", |event| {
+            *event
+                == NetEvent::ShareDelivered {
+                    peer,
+                    root_seq,
+                    set: 1,
+                }
+        })
+        .await;
+        conn.close();
+    }
+}
+
+fn approving(mut requests: ShareRequests) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(request) = requests.next().await {
+            request.approve();
+        }
+    })
+}
+
+#[tokio::test]
+async fn a_quorum_rotates_with_its_devices_and_again_without_the_phrase_after_a_revocation() {
+    let person = Person::new("quorum");
+    let own = person.issue("desk").cert().node();
+    let (laptop, phone, tablet) = (
+        person.issue("laptop"),
+        person.issue("phone"),
+        person.issue("tablet"),
+    );
+    let phrase = RecoveryPhrase::generate().unwrap();
+    let state = || person.store.quorum().unwrap().unwrap();
+    let delivered = || {
+        let status = person.store.recovery_status(own, TIME + 9).unwrap();
+        let mut holders: Vec<_> = status
+            .holders()
+            .iter()
+            .filter(|holder| holder.delivered() && !holder.revoked())
+            .map(|holder| holder.device().node())
+            .collect();
+        holders.sort_by_key(NodeId::to_string);
+        holders
+    };
+    let sorted = |nodes: &[NodeId]| {
+        let mut nodes = nodes.to_vec();
+        nodes.sort_by_key(NodeId::to_string);
+        nodes
+    };
+
+    let started = person
+        .store
+        .quorum_start(own, TIME + 1, &person.passphrase, &phrase, 2)
+        .unwrap();
+    assert_eq!(person.store.mode().unwrap(), RootMode::Quorum);
+    assert_eq!(started.root_seq(), 1);
+    assert_eq!(
+        (state().root_seq(), state().set(), state().threshold()),
+        (1, 1, 2)
+    );
+    assert_eq!(delivered(), []);
+
+    let root = person.machine(own).await;
+    let laptop = person.device("laptop", laptop).await;
+    let phone = person.device("phone", phone).await;
+    let tablet = person.device("tablet", tablet).await;
+    let all = sorted(&[laptop.id(), phone.id(), tablet.id()]);
+    deliver(&root, &[&laptop, &phone, &tablet], 1).await;
+    assert_eq!(delivered(), all);
+    assert_eq!(laptop.proof().unwrap().log().root_seq(), 1);
+    let answering = [&laptop, &phone, &tablet].map(|device| approving(device.share_requests()));
+
+    let call = person
+        .store
+        .share_call(own, Some(&person.passphrase))
+        .unwrap();
+    assert_eq!(call.need(), 1);
+    let collected = root.collect_shares(&call, LIMIT).await.unwrap();
+    assert!(!collected.from().is_empty());
+    let rotated = person
+        .store
+        .quorum_rotate(own, TIME + 2, &person.passphrase, &phrase, collected)
+        .unwrap();
+    assert_eq!((rotated.root_seq(), state().root_seq()), (2, 2));
+    assert_eq!(delivered(), []);
+    root.close().await;
+
+    let root = person.machine(own).await;
+    deliver(&root, &[&laptop, &phone, &tablet], 2).await;
+    assert_eq!(delivered(), all);
+
+    let list = person
+        .store
+        .revoke(tablet.id(), own, Some(&person.passphrase))
+        .unwrap();
+    assert!(root.update_revocation_list(list).await.unwrap());
+    let remaining = sorted(&[laptop.id(), phone.id()]);
+    assert_eq!(delivered(), remaining);
+
+    let call = person
+        .store
+        .share_call_without_phrase(own, Some(&person.passphrase))
+        .unwrap();
+    assert_eq!(call.need(), 2);
+    let collected = root.collect_shares(&call, LIMIT).await.unwrap();
+    assert_eq!(sorted(collected.from()), remaining);
+    let new_phrase = RecoveryPhrase::generate().unwrap();
+    let rotated = person
+        .store
+        .quorum_rotate_lost_phrase(own, TIME + 3, &person.passphrase, &new_phrase, collected)
+        .unwrap();
+    assert_eq!((rotated.root_seq(), state().root_seq()), (3, 3));
+    assert_eq!(sorted(&state().devices()), remaining);
+    root.close().await;
+
+    let root = person.machine(own).await;
+    deliver(&root, &[&laptop, &phone], 3).await;
+    assert_eq!(delivered(), remaining);
+    assert_eq!(phone.proof().unwrap().log().root_seq(), 3);
+
+    let check = |phrase: RecoveryPhrase| {
+        let (store, passphrase, root) = (&person.store, &person.passphrase, &root);
+        async move {
+            let call = store.share_call(own, Some(passphrase)).unwrap();
+            let collected = root.collect_shares(&call, LIMIT).await.unwrap();
+            store
+                .quorum_check_phrase(&phrase, collected, TIME + 4)
+                .unwrap()
+        }
+    };
+    assert!(check(new_phrase).await);
+    assert!(!check(phrase).await);
+
+    for task in answering {
+        task.abort();
+    }
+    for node in [root, laptop, phone, tablet] {
+        node.close().await;
+    }
 }
