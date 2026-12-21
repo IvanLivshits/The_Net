@@ -36,14 +36,12 @@ use crate::{
         device_role, export_slot,
     },
     clock::seconds_since_epoch,
-    context::{
-        bind, key_file, load_identity, node_args, open_directories, refuse, refuse_check,
-        secret_dirs,
-    },
+    context::{bind, key_file, load_identity, node_args, open_directories, refuse, secret_dirs},
     output::open_directory_warning,
     pair_output::CLOCK,
     phrase::root_store,
     proof::{installed, proof_path},
+    quorum::refuse_check,
     recover::help_refusal,
 };
 

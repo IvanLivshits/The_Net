@@ -11,13 +11,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     clock::seconds_since_epoch,
-    context::{
-        NodeArgs, after_rotation, ask_failed, collect, load_identity, made_phrase, refuse,
-        refuse_check, refuse_phrase, typed_phrase,
-    },
+    context::{NodeArgs, after_rotation, ask_failed, load_identity, made_phrase, refuse},
     pair_output::CLOCK,
     passphrase::{choose, unlock},
-    quorum::{self, ask_phrase, repeated},
+    quorum::{self, ask_phrase, collect, refuse_check, repeated, typed_phrase},
     reset::{read_line, typed},
     rotate::{PLAIN_KEYS, no_next},
     status,
@@ -186,6 +183,13 @@ pub(crate) fn phrase_start(dir: &Path, key_file: &Path, issued_at: u64, yes: boo
     after_rotation(&store, key_file, own, &report)?;
     println!("{}", STARTED);
     Ok(())
+}
+
+pub(crate) fn refuse_phrase(error: Error) -> anyhow::Error {
+    match phrase_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => refuse(error),
+    }
 }
 
 #[cfg(test)]

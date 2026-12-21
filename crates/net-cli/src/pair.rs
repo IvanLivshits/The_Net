@@ -20,8 +20,7 @@ use crate::{
     cli::default_root_dir,
     clock::{issue_time, seconds_since_epoch},
     context::{
-        NodeArgs, announce, ask_failed, bind, bind_for, load_identity, own_files, refuse,
-        refuse_pair,
+        NodeArgs, ask_failed, bind, bind_for, load_identity, own_files, refuse, refuse_pair,
     },
     devices::seeded_notice,
     output::install_notice,
@@ -37,7 +36,7 @@ use crate::{
         require_services, seed_list,
     },
     qr::Matrix,
-    relay,
+    relay::{self, announce},
     reset::{
         Files, Moved, forgot, join_failed, previous_owner_hint, question, read_line, report,
         reset_for_join,
