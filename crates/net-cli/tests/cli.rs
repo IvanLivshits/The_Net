@@ -5371,12 +5371,12 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
         ))
     });
     let root_node = node_id(&key);
-    let dial = || {
+    let dial = |more: &[&str]| {
         let mut dial = net_env(&phone, &dir.file("phone-root"));
-        dial.args(["dial", &root_node]);
+        dial.args(["dial", &root_node]).args(more);
         Running::start(dial)
     };
-    let mut first = dial();
+    let mut first = dial(&["--count", "1"]);
     assert_eq!(first.ended(), Some(0), "{}\n{}", first.out(), first.err());
     assert!(first.out().contains("connected in"), "{}", first.out());
 
@@ -5423,7 +5423,7 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     );
     let taken = ok(relay(), &["relay", "import", pack_text]);
     assert!(taken.contains("serves   : 2 devices"), "{taken}");
-    let mut cut_off = dial();
+    let mut cut_off = dial(&[]);
     assert_eq!(cut_off.ended(), Some(1), "{}", cut_off.out());
     assert!(!cut_off.out().contains("connected in"), "{}", cut_off.out());
 
@@ -5530,7 +5530,7 @@ fn a_relay_with_an_ipv6_address_serves_a_pairing_and_a_dial_over_ipv6() {
     let mut last = String::new();
     let dialed = (0..20).any(|_| {
         let mut dial = net_env(&phone, &dir.file("phone-root"));
-        dial.args(["dial", &root_node]);
+        dial.args(["dial", &root_node, "--count", "1"]);
         let mut dial = Running::start(dial);
         let ended = dial.ended();
         last = format!("{}\n{}", dial.out(), dial.err());
