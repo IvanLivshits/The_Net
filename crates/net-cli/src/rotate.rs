@@ -4,25 +4,14 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, bail};
-use net_core::{
-    DeviceCert, DeviceProof, Error, NodeId, RootMode, RootStore, RotationBundle, RotationReport,
-};
+use net_core::{DeviceCert, DeviceProof, Error, NodeId, RootMode, RotationBundle, RotationReport};
 
 use crate::{
-    ask_failed,
-    context::load_identity,
-    devices::seeded_notice,
+    context::{after_rotation, ask_failed, load_identity, refuse, refuse_phrase, typed_phrase},
     output::proof_text,
     passphrase::{choose, unlock},
-    phrase::{refuse_phrase, root_store},
-    proof::{
-        beside, drop_outdated_list, installed, proof_path, refresh_own, refuse_proof, seed_bundle,
-        seed_list,
-    },
-    quorum::typed_phrase,
-    refuse,
+    phrase::root_store,
     reset::{read_line, typed},
-    rotate,
 };
 
 pub const EXPLANATION: &str = "Your devices get new certificates. Until they catch up,\n\
@@ -258,8 +247,8 @@ pub(crate) fn rotate(
     if mode == RootMode::Stored && !status.next_on_device() {
         bail!(no_next(dir));
     }
-    rotate::permitted(yes, stdin().is_terminal(), || {
-        eprint!("{}", rotate::question());
+    permitted(yes, stdin().is_terminal(), || {
+        eprint!("{}", question());
         read_line(stdin().lock())
     })
     .map_err(|refusal| anyhow!(refusal))?;
@@ -286,37 +275,6 @@ pub(crate) fn rotate(
             })?,
     };
     after_rotation(&store, key_file, own, &report)
-}
-
-pub(crate) fn after_rotation(
-    store: &RootStore,
-    key_file: &Path,
-    own: NodeId,
-    report: &RotationReport,
-) -> Result<()> {
-    println!("{}", report_text(report));
-
-    let path = std::path::absolute(proof_path(key_file))?;
-    let replaced = refresh_own(store, key_file, own).map_err(refuse_proof)?;
-    let own_proof = match (replaced, installed(&path, Some(own))?) {
-        (true, _) => OwnProof::Replaced,
-        (false, Some(_)) => OwnProof::NoCertificate,
-        (false, None) => OwnProof::NoProof,
-    };
-    if replaced {
-        drop_outdated_list(key_file, &DeviceProof::load(&path).map_err(refuse_proof)?)?;
-        if let Some(list) = seed_list(store, key_file, own)? {
-            eprintln!("{}", seeded_notice(&list));
-        }
-        seed_bundle(store, key_file, own).map_err(refuse)?;
-        beside(key_file).seed_relays(store, own).map_err(refuse)?;
-    }
-    eprintln!("{}", own_text(own_proof, &path));
-    if let Some(bundle) = store.rotation_bundle().map_err(refuse)? {
-        let mode = store.mode().map_err(refuse)?;
-        eprintln!("{}", next_steps(&bundle, own, mode));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

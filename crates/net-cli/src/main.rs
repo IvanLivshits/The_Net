@@ -32,11 +32,9 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    AddressRecord, DeviceProof, Error, Events, Invite, NetEvent, Node, NodeId, PairFailure,
-    PublicServices, RelayKey, RelayList, RelayPack, RelaySecret,
+    AddressRecord, DeviceProof, Error, Node, NodeId, PairFailure, PublicServices, RelayKey,
+    RelayList, RelayPack, RelaySecret,
 };
-#[cfg(feature = "relay")]
-use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
 use tracing_subscriber::{EnvFilter, fmt};
 use zeroize::Zeroizing;
 
@@ -46,31 +44,32 @@ use crate::{
         default_root_dir, device_role, export_slot,
     },
     clock::seconds_since_epoch,
-    context::{NodeArgs, key_file, load_identity, node_args, open_directories, secret_dirs},
-    devices::{devices_refusal, revoke_refusal, seeded_notice},
+    context::{
+        ask_failed, bind, key_file, load_identity, node_args, open_directories, print_events,
+        refuse, refuse_check, secret_dirs,
+    },
     output::{
         THIS_DEVICE_IS_REVOKED, access_line, current_route_text, dial_event_line, dial_refusal,
-        ends_the_node, event_line, open_directory_warning, passphrase_refusal, peer_line,
-        person_line, ping_line, root_refusal, save_refusal,
+        event_line, open_directory_warning, peer_line, person_line, ping_line,
     },
     pair::unlocked,
     pair_output::CLOCK,
-    passphrase::{PassphraseError, unlock},
+    passphrase::unlock,
     phrase::root_store,
-    proof::{
-        beside, catch_up, choose_services, chosen_services, installed, join_config, node_config,
-        proof_path, require_reach, require_services,
-    },
+    proof::{beside, choose_services, chosen_services, installed, proof_path},
     quorum::approve_shares,
     recover::help_refusal,
     reset::read_line,
-    rotate::{caught_up, not_caught_up, rotation_refusal},
 };
+
 #[cfg(feature = "relay")]
 use crate::{
+    context::NodeArgs,
     pair::{Own, ROOT_FALLBACK, host_name, own_proof},
     pair_output::self_notice,
 };
+#[cfg(feature = "relay")]
+use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
 
 const MAIN_STACK: usize = 8 * 1024 * 1024;
 
@@ -171,9 +170,7 @@ async fn run() -> Result<()> {
                     true => Some(load_identity(&key_file)?.id()),
                     false => None,
                 };
-                let status = store
-                    .recovery_status(own, now)
-                    .map_err(root::refuse_check)?;
+                let status = store.recovery_status(own, now).map_err(refuse_check)?;
                 anyhow::Ok(status::status_text(&status, now))
             })
             .await??;
@@ -327,28 +324,6 @@ async fn run() -> Result<()> {
     }
 }
 
-pub(crate) fn not_saved(error: Error) -> anyhow::Error {
-    match save_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => error.into(),
-    }
-}
-
-pub(crate) fn ask_failed(error: PassphraseError) -> anyhow::Error {
-    anyhow!(passphrase_refusal(&error))
-}
-
-pub(crate) fn refuse(error: Error) -> anyhow::Error {
-    let text = root_refusal(&error)
-        .or_else(|| rotation_refusal(&error))
-        .or_else(|| devices_refusal(&error))
-        .or_else(|| revoke_refusal(&error));
-    match text {
-        Some(text) => anyhow!(text),
-        None => error.into(),
-    }
-}
-
 const PACK_PROBE: usize = 4;
 
 fn is_pack(path: &Path) -> bool {
@@ -461,17 +436,6 @@ async fn relay_key(key_file: PathBuf) -> Result<()> {
         eprintln!("{}", relay::KEY_MADE);
     }
     Ok(())
-}
-
-pub(crate) async fn announce(node: &Node, invite: &Invite) -> Result<()> {
-    node.announce_invite(invite)
-        .await
-        .map_err(|error| match error {
-            Error::RelayNotRunning => anyhow!(relay::NOT_RUNNING),
-            Error::RelayRefusedInvite => anyhow!(relay::INVITE_REFUSED),
-            Error::OwnRelayUnreachable => anyhow!(relay::INVITE_NOT_TOLD),
-            other => other.into(),
-        })
 }
 
 #[cfg(feature = "relay")]
@@ -761,64 +725,6 @@ async fn services(key_file: PathBuf, cmd: Option<ServicesCmd>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn online(args: &NodeArgs) -> Result<()> {
-    let key_file = args.key_file.clone();
-    tokio::task::spawn_blocking(move || require_services(&key_file)).await?
-}
-
-pub(crate) async fn bind(args: NodeArgs) -> Result<Node> {
-    online(&args).await?;
-    let identity = load_identity(&args.key_file)?;
-    let config = tokio::task::spawn_blocking(move || {
-        own_files(&args.root_dir, &args.key_file, identity.id());
-        node_config(
-            identity,
-            &args.root_dir,
-            &args.key_file,
-            args.relay,
-            args.port,
-        )
-    })
-    .await??;
-    Ok(Node::bind(config).await?)
-}
-
-pub(crate) async fn bind_for(args: NodeArgs, invites: &[Invite]) -> Result<Node> {
-    let copies = invites
-        .iter()
-        .map(|invite| Invite::parse(&invite.to_text()))
-        .collect::<std::result::Result<Vec<Invite>, _>>()?;
-    let identity = load_identity(&args.key_file)?;
-    let config = tokio::task::spawn_blocking(move || {
-        require_reach(&args.key_file, &copies)?;
-        own_files(&args.root_dir, &args.key_file, identity.id());
-        join_config(
-            identity,
-            &args.root_dir,
-            &args.key_file,
-            args.relay,
-            args.port,
-            &copies,
-        )
-    })
-    .await??;
-    Ok(Node::bind(config).await?)
-}
-
-pub(crate) fn own_files(root_dir: &Path, key_file: &Path, own: NodeId) {
-    match catch_up(&root_store(root_dir), key_file, own) {
-        Ok((replaced, list)) => {
-            if replaced {
-                eprintln!("{}", caught_up(&proof_path(key_file)));
-            }
-            if let Some(list) = list {
-                eprintln!("{}", seeded_notice(&list));
-            }
-        }
-        Err(error) => eprintln!("{}", not_caught_up(&error)),
-    }
-}
-
 async fn listen(node: &Node) -> Result<()> {
     println!("node key : {}", node.id());
     if let Some(proof) = node.proof() {
@@ -878,15 +784,4 @@ async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
         bail!("no ping got through");
     }
     Ok(())
-}
-
-pub(crate) async fn print_events(mut events: Events, line_of: fn(&NetEvent) -> Option<String>) {
-    while let Some(event) = events.next().await {
-        if let Some(line) = line_of(&event) {
-            println!("{line}");
-        }
-        if ends_the_node(&event) {
-            return;
-        }
-    }
 }

@@ -17,13 +17,14 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
-    announce, ask_failed, bind, bind_for,
     cli::default_root_dir,
     clock::{issue_time, seconds_since_epoch},
-    context::{NodeArgs, load_identity},
+    context::{
+        NodeArgs, announce, ask_failed, bind, bind_for, load_identity, own_files, refuse,
+        refuse_pair,
+    },
     devices::seeded_notice,
     output::install_notice,
-    own_files,
     pair_output::{
         BAD_NAME, CLOCK, HAS_PROOF_HERE, INVITE_HINT, NO_OUTCOME, TOO_LATE, WAITING, code_notice,
         host_refusal, match_question, other_person, pair_refusal, paired_notice, rename_question,
@@ -36,7 +37,7 @@ use crate::{
         require_services, seed_list,
     },
     qr::Matrix,
-    refuse, relay,
+    relay,
     reset::{
         Files, Moved, forgot, join_failed, previous_owner_hint, question, read_line, report,
         reset_for_join,
@@ -535,13 +536,6 @@ pub(crate) fn join_inputs(
         None => host_name(NEW_FALLBACK)?,
     };
     Ok((invite, name, moved))
-}
-
-pub(crate) fn refuse_pair(error: Error) -> anyhow::Error {
-    match pair_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => error.into(),
-    }
 }
 
 #[cfg(test)]

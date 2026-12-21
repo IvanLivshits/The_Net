@@ -9,25 +9,20 @@ use net_core::{DeviceProof, Error, PersonId, RootMode, RootSlot, RootStore};
 use zeroize::Zeroizing;
 
 use crate::{
-    ask_failed,
     cli::default_root_dir,
     clock::seconds_since_epoch,
-    context::NodeArgs,
+    context::{NodeArgs, ask_failed, made_phrase, not_saved, refuse, vacant},
     input::read_backups,
-    not_saved,
     output::{
         IMPORT_NEEDS_TERMINAL, backup_notice, backup_passphrase_refusal, export_warning,
-        file_exists, identity_exists, import_notice, import_prompt, input_refusal, stale_question,
-        status_text,
+        file_exists, import_notice, import_prompt, input_refusal, stale_question, status_text,
     },
     pair_output::CLOCK,
     passphrase::{PassphraseError, choose, choose_backup, unlock, unlock_backup},
     phrase::{self, init_notice, no_next_file, root_store},
-    quorum::{self, ask_phrase, lost_phrase_rotate, phrase_env, quorum_rotate, refuse_quorum},
-    refuse,
+    quorum::{self, ask_phrase, lost_phrase_rotate, phrase_env, quorum_rotate},
     reset::{self, read_line},
     rotate::{self, NO_BUNDLE, bundle_notice, no_device, pick},
-    status,
 };
 
 pub(crate) async fn root_init(root_dir: Option<PathBuf>) -> Result<()> {
@@ -54,21 +49,12 @@ pub(crate) fn init(store: &RootStore, dir: &Path) -> Result<PersonId> {
     let passphrase = choose().map_err(ask_failed)?;
     let phrase = match given {
         Some(phrase) => phrase,
-        None => phrase::made_phrase(phrase::notice)?,
+        None => made_phrase(phrase::notice)?,
     };
     let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
     store
         .init_with_phrase(&passphrase, &phrase, now)
         .map_err(refuse)
-}
-
-pub(crate) fn refuse_check(error: Error) -> anyhow::Error {
-    match error {
-        Error::InvalidCheckFile { path } => {
-            anyhow!("{}: {}", path.display(), status::BAD_CHECK_FILE)
-        }
-        other => refuse_quorum(other),
-    }
 }
 
 pub(crate) async fn root_show(root_dir: Option<PathBuf>) -> Result<()> {
@@ -257,12 +243,4 @@ pub(crate) fn bundled(dir: &Path, wanted: &str, out: Option<&Path>) -> Result<De
         proof.save(path).map_err(not_saved)?;
     }
     Ok(proof)
-}
-
-pub(crate) fn vacant(store: &RootStore, dir: &Path) -> Result<()> {
-    match store.status() {
-        Err(Error::NoRoot { .. }) => Ok(()),
-        Ok(_) => bail!(identity_exists(dir)),
-        Err(error) => Err(refuse(error)),
-    }
 }

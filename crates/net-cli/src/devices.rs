@@ -11,16 +11,13 @@ use net_core::{
 };
 
 use crate::{
-    ask_failed, bind,
     cli::default_root_dir,
     clock::seconds_since_epoch,
-    context::{NodeArgs, load_identity},
-    not_saved, online,
+    context::{NodeArgs, ask_failed, bind, load_identity, not_saved, online, own_files, refuse},
     output::{
         NO_PROOF, NOT_NEWER, OTHER_OWNER, file_exists, install_notice, issue_notice, ms,
         not_replaced, revoked_line, show_text,
     },
-    own_files,
     pair::unlocked,
     pair_output::CLOCK,
     passphrase::unlock,
@@ -30,7 +27,6 @@ use crate::{
         refuse_proof, revocation, revoked_path,
     },
     quorum::REVOKED_NEEDS_ROTATION,
-    refuse,
     rotate::replaced_notice,
     services,
 };
