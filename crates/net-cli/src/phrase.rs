@@ -10,17 +10,16 @@ use net_core::{Error, RecoveryPhrase, RootMode, RootStore};
 use zeroize::Zeroizing;
 
 use crate::{
-    ask_failed,
     clock::seconds_since_epoch,
-    context::{NodeArgs, load_identity},
+    context::{
+        NodeArgs, after_rotation, ask_failed, collect, load_identity, made_phrase, refuse,
+        refuse_check, refuse_phrase, typed_phrase,
+    },
     pair_output::CLOCK,
     passphrase::{choose, unlock},
-    phrase,
-    quorum::{self, ask_phrase, collect, phrase_env, repeated, typed_phrase},
-    refuse,
+    quorum::{self, ask_phrase, repeated},
     reset::{read_line, typed},
-    root::refuse_check,
-    rotate::{self, PLAIN_KEYS, no_next},
+    rotate::{PLAIN_KEYS, no_next},
     status,
 };
 
@@ -158,38 +157,17 @@ pub(crate) async fn phrase_check(args: NodeArgs) -> Result<bool> {
     .await?
 }
 
-pub(crate) fn made_phrase(
-    notice: fn(&RecoveryPhrase) -> Zeroizing<String>,
-) -> Result<RecoveryPhrase> {
-    new_phrase(
-        phrase_env(std::env::var(quorum::ENV)),
-        stdin().is_terminal(),
-        RecoveryPhrase::generate,
-        notice,
-        |text| println!("{text}"),
-        rpassword::prompt_password,
-    )
-    .map_err(|refusal| anyhow!(refusal))
-}
-
-pub(crate) fn refuse_phrase(error: Error) -> anyhow::Error {
-    match phrase_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse(error),
-    }
-}
-
 pub(crate) fn phrase_start(dir: &Path, key_file: &Path, issued_at: u64, yes: bool) -> Result<()> {
     let store = root_store(dir);
     let status = store.status().map_err(refuse)?;
     match store.mode().map_err(refuse)? {
-        RootMode::Phrase => bail!(phrase::ALREADY),
+        RootMode::Phrase => bail!(ALREADY),
         RootMode::Quorum => bail!(quorum::ALREADY),
         RootMode::Stored if !status.next_on_device() => bail!(no_next(dir)),
         RootMode::Stored => {}
     }
-    phrase::start_permitted(yes, stdin().is_terminal(), || {
-        eprint!("{}", phrase::start_question());
+    start_permitted(yes, stdin().is_terminal(), || {
+        eprint!("{}", start_question());
         read_line(stdin().lock())
     })
     .map_err(|refusal| anyhow!(refusal))?;
@@ -200,13 +178,13 @@ pub(crate) fn phrase_start(dir: &Path, key_file: &Path, issued_at: u64, yes: boo
         eprintln!("{PLAIN_KEYS}");
         choose().map_err(ask_failed)?
     };
-    let phrase = made_phrase(phrase::notice)?;
+    let phrase = made_phrase(notice)?;
     let own = load_identity(key_file)?.id();
     let report = store
         .phrase_start(own, issued_at, &passphrase, &phrase)
         .map_err(refuse_phrase)?;
-    rotate::after_rotation(&store, key_file, own, &report)?;
-    println!("{}", phrase::STARTED);
+    after_rotation(&store, key_file, own, &report)?;
+    println!("{}", STARTED);
     Ok(())
 }
 

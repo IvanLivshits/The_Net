@@ -13,21 +13,19 @@ use net_core::{
 use zeroize::Zeroizing;
 
 use crate::{
-    announce, ask_failed, bind_for,
     clock::seconds_since_epoch,
-    context::{NodeArgs, load_identity},
+    context::{
+        NodeArgs, announce, ask_failed, bind_for, load_identity, own_files, refuse, refuse_pair,
+        typed_phrase, vacant,
+    },
     devices::grid,
     output::relay_addresses_not_kept,
-    own_files,
-    pair::{self, ROOT_FALLBACK, confirmed, deadline, host_name, refuse_pair, stdin_lines},
+    pair::{self, ROOT_FALLBACK, confirmed, deadline, host_name, stdin_lines},
     pair_output::{CLOCK, spaced},
     passphrase::choose,
     phrase::root_store,
     proof::{beside, installed, proof_path, refuse_proof, require_reach},
-    quorum::typed_phrase,
-    recover, refuse,
     reset::read_line,
-    root::vacant,
     rotate::NO_BUNDLE,
 };
 
@@ -304,7 +302,7 @@ pub(crate) async fn help_recover(node: &Node) -> Result<&'static str> {
         "{}
 {}",
         help_hint(hosting.root_seq()),
-        recover::WAITING
+        WAITING
     );
 
     let mut lines = stdin_lines();
@@ -316,13 +314,13 @@ pub(crate) async fn help_recover(node: &Node) -> Result<&'static str> {
     if stdin().is_terminal() {
         while lines.try_recv().is_ok() {}
     }
-    eprintln!("{}", recover::request_text(peer, request.code()));
-    eprint!("{}", recover::QUESTION);
+    eprintln!("{}", request_text(peer, request.code()));
+    eprint!("{}", QUESTION);
     match tokio::time::timeout_at(until, lines.recv()).await {
         Ok(Some(line)) if confirmed(&line) => request.approve(),
         Ok(_) => request.reject(),
         Err(_) => {
-            eprintln!("{}", recover::TOO_LATE);
+            eprintln!("{}", TOO_LATE);
             request.reject();
         }
     }
@@ -337,7 +335,7 @@ pub(crate) async fn help_recover(node: &Node) -> Result<&'static str> {
                 reason,
             })) if failed == peer => bail!(help_refusal(reason)),
             Ok(Some(_)) => {}
-            _ => bail!(recover::NO_OUTCOME),
+            _ => bail!(NO_OUTCOME),
         }
     }
 }
@@ -373,7 +371,7 @@ pub(crate) async fn root_recover(
         }
         let identity = load_identity(&key)?;
         if installed(&target, Some(identity.id()))?.is_some() {
-            bail!(recover::HAS_PROOF);
+            bail!(HAS_PROOF);
         }
         require_reach(&key, &invites)?;
         let name = match name {
@@ -391,7 +389,7 @@ pub(crate) async fn root_recover(
         let helper = invite.root();
         let asked = node
             .recover(invite, |code| {
-                eprintln!("{}", recover::code_notice(helper, code));
+                eprintln!("{}", code_notice(helper, code));
             })
             .await;
         match asked {

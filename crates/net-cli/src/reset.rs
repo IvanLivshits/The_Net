@@ -9,13 +9,12 @@ use net_core::{
 };
 
 use crate::{
-    ask_failed,
     cli::default_root_dir,
+    context::{ask_failed, refuse},
     pair::{confirmed, unlocked},
     passphrase::unlock,
     phrase::root_store,
     proof::{beside, proof_path},
-    refuse,
 };
 
 pub const NEEDS_TERMINAL: &str = "a reset needs your answer, and standard input is not a terminal. \

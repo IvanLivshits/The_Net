@@ -15,19 +15,18 @@ use net_core::{
 use zeroize::Zeroizing;
 
 use crate::{
-    ask_failed, bind,
     clock::seconds_since_epoch,
-    context::{NodeArgs, load_identity},
-    online,
+    context::{
+        NodeArgs, after_rotation, ask_failed, bind, collect, load_identity, made_phrase, online,
+        print_events, refuse, refuse_quorum, typed_phrase,
+    },
     pair::{confirmed, stdin_lines},
     pair_output::CLOCK,
     passphrase::{choose, unlock},
-    phrase::{self, made_phrase, root_store},
-    print_events,
+    phrase::{self, root_store},
     proof::require_services,
-    quorum, refuse,
     reset::{read_line, typed},
-    rotate::{self, PLAIN_KEYS, after_rotation, no_next},
+    rotate::{self, PLAIN_KEYS, no_next},
 };
 
 pub const ENV: &str = "NET_RECOVERY_PHRASE";
@@ -301,31 +300,11 @@ const COLLECT_LIMIT: Duration = Duration::from_secs(130);
 const DELIVER_DIAL: Duration = Duration::from_secs(20);
 const DELIVER_LIMIT: Duration = Duration::from_secs(30);
 
-pub(crate) fn refuse_quorum(error: Error) -> anyhow::Error {
-    match quorum_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse(error),
-    }
-}
-
 pub(crate) fn refuse_holders(error: Error) -> anyhow::Error {
     match error {
         Error::TooFewShares { have, need } => anyhow!(too_few_holders(have, need)),
         other => refuse_quorum(other),
     }
-}
-
-pub(crate) fn typed_phrase() -> Result<RecoveryPhrase> {
-    let env = phrase_env(std::env::var(quorum::ENV));
-    ask_phrase(env, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))
-}
-
-pub(crate) async fn collect(
-    args: NodeArgs,
-    dir: &Path,
-    passphrase: Arc<Passphrase>,
-) -> Result<(NodeId, CollectedShares)> {
-    collect_for(args, dir, passphrase, true).await
 }
 
 pub(crate) async fn collect_for(
@@ -427,7 +406,7 @@ pub(crate) fn start(
     let status = store.status().map_err(refuse)?;
     let mode = store.mode().map_err(refuse)?;
     match mode {
-        RootMode::Quorum => bail!(quorum::ALREADY),
+        RootMode::Quorum => bail!(ALREADY),
         RootMode::Stored if !status.next_on_device() => bail!(no_next(dir)),
         _ => {}
     }
@@ -542,7 +521,7 @@ pub(crate) async fn quorum_renew(args: NodeArgs) -> Result<()> {
     let asked = tokio::task::spawn_blocking(move || {
         let store = root_store(&root);
         if store.quorum().map_err(refuse)?.is_none() {
-            bail!(quorum::RENEW_NEEDS_QUORUM);
+            bail!(RENEW_NEEDS_QUORUM);
         }
         require_services(&key_file)?;
         let passphrase = unlock().map_err(ask_failed)?;
