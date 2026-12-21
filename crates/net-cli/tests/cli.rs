@@ -5672,3 +5672,70 @@ fn a_listening_device_that_is_revoked_says_so_and_ends_when_the_root_machine_dia
     );
     assert!(stderr(&devices).is_empty(), "{}", stderr(&devices));
 }
+
+#[cfg(feature = "relay")]
+#[test]
+fn after_a_rotation_a_listening_device_takes_its_new_proof_from_the_root_machine_and_dials_it() {
+    let home = Home::with_a_phone("rotated-listener");
+    let listen = home.listening_phone();
+    let root = node_id(&home.dir.file("node.key"));
+    let old_proof = std::fs::read(home.dir.file("phone.proof")).unwrap();
+    let run = |args: &[&str]| {
+        home.root()
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let rotated = run(&["root", "rotate", "--yes"]);
+    assert!(rotated.status.success(), "{}", stderr(&rotated));
+    assert_eq!(
+        stdout(&rotated),
+        "Rotated to root key number 1. 2 devices got a new certificate.\n"
+    );
+    assert_eq!(
+        std::fs::read(home.dir.file("phone.proof")).unwrap(),
+        old_proof
+    );
+
+    let devices = run(&["devices"]);
+    assert!(devices.status.success(), "{}", stderr(&devices));
+    let table = stdout(&devices);
+    let line = table
+        .lines()
+        .find(|line| line.starts_with("phone "))
+        .unwrap();
+    assert!(line.contains(" yes "), "{table}");
+    listen.until("the phone has its new proof", |out, _| {
+        out.contains(&format!(
+            "[^] this device caught up from {}: it now has its proof of root key number 1",
+            &root[..10]
+        ))
+    });
+    assert_ne!(
+        std::fs::read(home.dir.file("phone.proof")).unwrap(),
+        old_proof
+    );
+    drop(listen);
+
+    home.serve
+        .until("the node of the relay has its new proof", |out, _| {
+            out.contains("proof of root key number 1 from file")
+                && out.matches(PAUSED).count() == out.matches(RESUMED).count()
+        });
+    let dial = home
+        .phone()
+        .args(["dial", &root, "--count", "1"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        dial.status.success(),
+        "{}\n{}",
+        stdout(&dial),
+        stderr(&dial)
+    );
+    assert!(stdout(&dial).contains("connected in"), "{}", stdout(&dial));
+    assert!(!stdout(&dial).contains("caught up"), "{}", stdout(&dial));
+}
