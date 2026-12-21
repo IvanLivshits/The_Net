@@ -345,7 +345,7 @@ async fn a_dial_never_names_a_relay_that_the_node_does_not_use() {
     assert_eq!(foreign.visitors(), 1);
 }
 
-async fn send_relays(from: &Node, to: &Node, bytes: &[u8]) {
+pub(super) async fn send_relays(from: &Node, to: &Node, bytes: &[u8]) {
     let conn = from.connect(to.id()).await.unwrap();
     greet(&conn, from.hello()).await.unwrap();
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
@@ -355,7 +355,7 @@ async fn send_relays(from: &Node, to: &Node, bytes: &[u8]) {
     let _ = tokio::time::timeout(LIMIT, recv.read_to_end(64 * 1024)).await;
 }
 
-fn local(device: &Device, directory: &LocalDirectory, relays: OwnRelays) -> NodeConfig {
+pub(super) fn local(device: &Device, directory: &LocalDirectory, relays: OwnRelays) -> NodeConfig {
     device.config(Discovery::Local(directory.clone()), relays)
 }
 
@@ -491,7 +491,7 @@ async fn a_device_refuses_what_its_person_did_not_sign_and_what_is_not_newer() {
     assert_eq!(node.own_relays(), known);
 }
 
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -504,7 +504,7 @@ fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-fn rotated(device: &Device, bundle: &RotationBundle) -> Device {
+pub(super) fn rotated(device: &Device, bundle: &RotationBundle) -> Device {
     Device {
         key_file: device.key_file.clone(),
         proof: bundle.proof_for(device.proof.cert().node()).unwrap(),

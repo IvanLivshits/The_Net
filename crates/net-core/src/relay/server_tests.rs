@@ -1,5 +1,6 @@
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -11,11 +12,13 @@ use super::{
     control,
     guests::{Guest, now},
     join_tests::{copy, hosted, join, new_device, relay_only},
-    net_tests::{Device, LIMIT, World, event, online, pass, until},
+    net_tests::{
+        Device, LIMIT, TIME, World, copy_dir, event, online, pass, rotated, send_relays, until,
+    },
     publish::PortMapping,
     reach::{AddressSource, RelayReach, RelayStatus},
     server::{Admission, RelayServer, RelayServerConfig},
-    testing::{TestRelay, secret},
+    testing::{TestRelay, relay_key, secret},
 };
 use crate::{
     config::Discovery,
@@ -26,6 +29,8 @@ use crate::{
     locations::Locations,
     node::Node,
     pair::PairFailure,
+    root_store::RootStore,
+    sync::relays::encode,
 };
 
 fn free_port() -> u16 {
@@ -1145,6 +1150,167 @@ async fn the_root_machine_brings_newer_lists_to_a_far_relay_and_an_old_pack_chan
     })
     .await;
     assert!(far.server.serves(tablet.id()) && far.server.serves(host.id()));
+    far.server.shutdown().await;
+}
+
+fn list_file(world: &World, name: &str, list: &super::RelayList, store: &RootStore) -> PathBuf {
+    let mut known = OwnRelays::default();
+    known
+        .take_list(list.clone(), &store.key_log().unwrap())
+        .unwrap();
+    let (file, records) = world.files(name);
+    known.store(&file, &records).unwrap();
+    file
+}
+
+async fn tell_pack(from: &Node, desk: &iroh::EndpointAddr, pack: &RelayPack) -> Option<u8> {
+    control::tell(
+        from.endpoint(),
+        desk.clone(),
+        control::PACK,
+        &pack.to_bytes(),
+        LIMIT,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn no_older_list_moves_a_device_or_a_far_relay_backward_by_a_file_or_by_the_network() {
+    let world = World::new("server-rollback");
+    let (laptop, phone) = (world.device("laptop"), world.device("phone"));
+    let far = far_relay(&world).await;
+    let record = far.machine.own_relay_record().unwrap().unwrap();
+    let first_list = world.store.relay_list().unwrap().unwrap();
+    let first_pack = world.store.relay_pack(Some(&pass())).unwrap();
+
+    world.device("tablet");
+    let list = world.list(&[7, 9]);
+    let pack = world.store.relay_pack(Some(&pass())).unwrap();
+    far.machine.import_relay_pack(&pack, now()).unwrap();
+    let lists = || far.machine.relay_lists().unwrap().unwrap();
+    assert_eq!((first_list.version(), list.version()), (1, 2));
+    assert_eq!(lists().relays_version(), 2);
+    assert!(lists().holds(&pack) && !lists().holds(&first_pack));
+
+    let desk = Locations {
+        key_file: phone.key_file.clone(),
+        root_dir: world.dir.file("phone-has-no-root"),
+    };
+    phone.proof.save(&desk.proof_file()).unwrap();
+    let known = desk
+        .import_relays(&list_file(&world, "second", &list, &world.store), &[])
+        .unwrap();
+    assert_eq!(known.list(), Some(&list));
+    let mut known = known;
+    known.take_record(record.clone()).unwrap();
+    let node = phone.relay_only(known.clone()).await;
+    let peer = laptop.relay_only(known.clone()).await;
+    online(&node).await;
+    online(&peer).await;
+
+    let old_file = list_file(&world, "first", &first_list, &world.store);
+    let by_file = desk.import_relays(&old_file, &[]).unwrap_err();
+    assert!(
+        matches!(by_file, Error::RelayListNotNewer { .. }),
+        "{by_file}"
+    );
+    assert_eq!(desk.own_relays().unwrap().list(), Some(&list));
+    send_relays(&peer, &node, &encode(Some(&first_list), &[])).await;
+    assert_eq!(node.own_relays(), known);
+
+    let id = iroh::PublicKey::from_bytes(far.server.key().as_bytes()).unwrap();
+    let url = format!("https://{}", address(&far.server)).parse().unwrap();
+    let control_desk = iroh::EndpointAddr::new(id).with_relay_url(url);
+    assert_eq!(
+        tell_pack(&peer, &control_desk, &first_pack).await,
+        Some(control::REFUSED)
+    );
+    let by_file = far
+        .machine
+        .import_relay_pack(&first_pack, now())
+        .unwrap_err();
+    assert!(
+        matches!(by_file, Error::AdmittedListNotNewer { .. }),
+        "{by_file}"
+    );
+    assert!(lists().holds(&pack));
+    node.close().await;
+    peer.close().await;
+
+    let stolen_dir = world.dir.file("stolen-root");
+    copy_dir(&world.dir.file("root"), &stolen_dir);
+    let own = laptop.proof.cert().node();
+    world.store.rotate(own, TIME + 1, &pass()).unwrap();
+    let bundle = world.store.rotation_bundle().unwrap().unwrap();
+    let new_list = world.store.relay_list().unwrap().unwrap();
+    let new_pack = world.store.relay_pack(Some(&pass())).unwrap();
+    far.machine.import_relay_pack(&new_pack, now()).unwrap();
+    assert!(lists().holds(&new_pack));
+
+    let stolen = RootStore::cheap(&stolen_dir);
+    let by_old_key = stolen
+        .set_relays(&[relay_key(7), relay_key(9), relay_key(11)], Some(&pass()))
+        .unwrap();
+    let mut pack_by_old_key = stolen.relay_pack(None).unwrap();
+    for name in ["added", "another"] {
+        stolen
+            .issue_device(
+                crate::identity::Identity::generate().id(),
+                crate::device_cert::DeviceRole::Full,
+                name.parse().unwrap(),
+                TIME + 2,
+                Some(&pass()),
+            )
+            .unwrap();
+        pack_by_old_key = stolen.relay_pack(Some(&pass())).unwrap();
+    }
+    assert_eq!((new_list.root_seq(), new_list.version()), (1, 2));
+    assert_eq!((by_old_key.root_seq(), by_old_key.version()), (0, 3));
+    assert!(pack_by_old_key.admitted().version() > new_pack.admitted().version());
+
+    let (phone, laptop) = (rotated(&phone, &bundle), rotated(&laptop, &bundle));
+    std::fs::remove_file(desk.proof_file()).unwrap();
+    phone.proof.save(&desk.proof_file()).unwrap();
+    let known = world.known(&new_list, std::slice::from_ref(&record));
+    known
+        .store(&desk.relays_file(), &desk.addresses_file())
+        .unwrap();
+    let node = phone.relay_only(known.clone()).await;
+    let peer = laptop.relay_only(known.clone()).await;
+    online(&node).await;
+    online(&peer).await;
+
+    let stolen_file = list_file(&world, "stolen", &by_old_key, &stolen);
+    let by_file = desk.import_relays(&stolen_file, &[]).unwrap_err();
+    assert!(
+        matches!(
+            by_file,
+            Error::OutdatedRootSeq {
+                found: 0,
+                current: 1
+            }
+        ),
+        "{by_file}"
+    );
+    assert_eq!(desk.own_relays().unwrap(), known);
+    send_relays(&peer, &node, &encode(Some(&by_old_key), &[])).await;
+    assert_eq!(node.own_relays(), known);
+    assert!(!node.own_relays().list().unwrap().contains(&relay_key(11)));
+
+    assert_eq!(
+        tell_pack(&peer, &control_desk, &pack_by_old_key).await,
+        Some(control::REFUSED)
+    );
+    let by_file = far
+        .machine
+        .import_relay_pack(&pack_by_old_key, now())
+        .unwrap_err();
+    assert!(matches!(by_file, Error::RelayTrustMismatch(_)), "{by_file}");
+    assert!(lists().holds(&new_pack));
+    assert_eq!(lists().relays_version(), 2);
+
+    node.close().await;
+    peer.close().await;
     far.server.shutdown().await;
 }
 
