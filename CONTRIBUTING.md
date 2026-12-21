@@ -2,6 +2,10 @@
 
 These rules apply to everyone who changes this repository, people and AI assistants alike.
 
+## The codebase map
+
+Before changing the code, read [docs/codebase-map.md](docs/codebase-map.md): where modules live, the invariants that must not break, and the recipe for each common change. Keep it current: in the same change that makes a line there wrong, fix the line.
+
 ## Setup
 
 Install Rust with [rustup](https://rustup.rs), then enable the git hook once per clone:

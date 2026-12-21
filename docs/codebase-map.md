@@ -25,8 +25,10 @@ crates/net-core   the whole brain: keys, devices, pairing, access, revocation,
                   rotation, recovery, the relay, sync, storage, the running node.
                   No command line, no UI. ~27k lines of code, ~42k of tests.
 crates/net-cli    the `net` binary: a thin shell over net-core. Parses arguments,
-                  prints what the core reports. The relay server lives here behind the
-                  `relay` Cargo feature.
+                  prints what the core reports. For the relay it holds only the
+                  `net relay` commands (`src/relay.rs`); its `relay` Cargo feature, on
+                  by default, only forwards to `net-core/relay`. The relay server
+                  itself is in net-core.
 app/src-tauri     the desktop app's Rust side (Tauri): a thin bridge of commands and an
                   event stream over net-core, one node per app. No logic of its own.
 app/ui            the desktop app's React + TypeScript screens.
@@ -61,8 +63,11 @@ bridge commands and an event stream.
 - **Recovery and quorum.** `recovery.rs`, `quorum.rs`, `recover.rs`, `share.rs` (shares
   sealed to a device).
 - **The relay.** `relay.rs` and `relay/{admitted,control,guests,lists,net,publish,reach,
-  server,tls,names}.rs`. The server is behind the `relay` feature; the rest (the signed
-  lists, the pinned TLS check, the address records, the probe) is always built.
+  server,tls,names}.rs`. The `relay` Cargo feature of net-core gates the server:
+  `relay/server.rs`, `relay/publish.rs`, the serving half of `relay/control.rs`, and the
+  optional dependencies `iroh-relay` (with its `server` feature), `portmapper` and
+  `rcgen`. The rest (the signed lists, the pinned TLS check, the address records, the
+  probe, the sending half of the control channel) is always built.
 - **Sync.** `sync.rs` and `sync/{lend,packs,reach,relays,shares}.rs` — what travels
   between own devices after hello.
 - **Cross-cutting.** `config.rs` (`Discovery`: public / own-relay / local / off),
@@ -87,13 +92,26 @@ devices, after the hello handshake:
 | 0x06 | relays | the relay list and the address records |
 | 0x08 | reach | a device's report that it reached a relay from outside |
 
-**The relay control channel** (`relay/control.rs`), on an endpoint keyed by the relay
-key, for a relay that does not run on the root machine:
+**The relay control channel** (`relay/control.rs`, ALPN `thenet/relay-control/0`), on an
+endpoint keyed by the relay key, for a relay on a machine without the root keys. It
+accepts only a node key of the admitted list that is not revoked. Each stream is one
+request and one reply: the request is one byte and its payload, the reply is one byte.
+
+Requests to the relay:
 
 | Byte | Name | What it carries |
 | --- | --- | --- |
-| 0x09 | pack | the root machine pushes the key log, relay list, admitted list and revocation list |
-| 0x0A | guest | a guest token for one pairing |
+| 0x08 | reach | a device's report that it uses an outside address of this relay from another network: the relay key, the number of the address record and the address. The relay takes it only if all three match its own current record and the address is not a private one. It then counts as confirmed from outside. Same bytes as hello-stream 0x08 |
+| 0x09 | pack | the key log, relay list, admitted list and revocation list. The root machine sends it. The relay takes it only under the no-rollback rule |
+| 0x0A | guest | the tagged hash of the guest token of one invite, with its end time. Never the token itself |
+
+Replies from the relay:
+
+| Byte | Name | Meaning |
+| --- | --- | --- |
+| 0x01 | taken | the relay took the request. A pack that it already holds also gets this reply |
+| 0x02 | full | guest only: no free place for another guest |
+| 0x03 | refused | the bytes are not valid, the pack is not accepted, the report does not match, or the request byte is unknown |
 
 The pairing protocol (`pair.rs`, ALPN `thenet/pair/0`) has its own small message bytes,
 separate from both tables above.
