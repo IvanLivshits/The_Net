@@ -140,7 +140,7 @@ Task 4.1.2b makes the relay itself. It has five parts:
 | 2 | The server behind the Cargo feature `relay`, on the root machine: TLS on the relay key, the UDP port with QUIC address discovery, the access check, the guest token, the limits, `net relay serve`. Also the pause of a node while another process uses its key | done |
 | 3 | The addresses and the address record, the port mapping, the three states of reachability with the check from outside, `net relay status` | done |
 | 4a | A relay on a machine without the root keys: the signed list of admitted node keys, the pack that carries it as a file, `net relay export`, `net relay record`, and `net relay serve` with no root directory | done |
-| 4b | The guest token for a relay on another machine, so that a new device pairs through it | open |
+| 4b | The control endpoint of a relay without the root keys: a new device pairs through such a relay, and the root machine brings it newer lists by the network | done |
 | 4c | IPv6 for the relay, and a time limit for a confirmed reach | open |
 | 5 | The button of the app, the guides and the size of the binary | open |
 
@@ -217,6 +217,24 @@ Part 4a as built:
 - Pairing through a relay-only machine is not possible in part 4a: no connection of The Net reaches a machine without a node. A new device pairs at home, and the person imports a new pack on the relay. Part 4b decides how a guest token reaches such a relay.
 - The first bring-up has three file copies: the relay key as text to the root machine, the pack to the relay machine, the address record to the root machine.
 - Checked with real processes on localhost: a device pairs through the relay of the root machine; a second process with its own directory and no root keys imports the pack and serves; the two devices connect through it with the public services off; after a revocation and a new import the revoked device cannot connect.
+
+Part 4b as built. It changes three statements of part 4a: the relay machine now runs one endpoint, the lists also arrive by the network, and a new device can pair through the relay.
+
+- The control endpoint. A relay with `Admission::Lists` opens one iroh endpoint in its own process. The key of the endpoint is the relay key, so the machine gets no new key and no new file. The endpoint is bound to the loopback address and is a client of its own relay, so the machine opens no new port. It accepts one protocol, `thenet/relay-control/0`. It is not a node: it has no device proof, it speaks no hello, and it serves none of the services of a node.
+- A device dials the control endpoint by the relay key, through that relay, at the address of the relay that the device already uses. The device knows the key from the signed relay list. This follows the rule of point 2: the address comes from the own records of the device.
+- Who can speak. The relay accepts a connection only from a node key that the admitted list holds and the revocation list does not. The QUIC handshake proves the key. The device shows no proof, so the relay learns no name and no role. A guest of an invite and each other key are closed at once.
+- Two messages. Each is one stream: one byte for the kind, the bytes, then a reply of one byte.
+- `0x0A`, a guest: the tagged hash of the guest token and its end time, 41 bytes, the same bytes as in the file of point "Part 2". The relay cuts the end time to 10 minutes from now. It holds at most 16 guests. The token itself does not leave the root machine.
+- `0x09`, a pack: the bytes of a `RelayPack`. The relay checks it with the code of `net relay import` and reads its lists again at once.
+- `Node::announce_invite` picks the way. For the relay of the same machine it writes the file, as before. For a relay on another machine it sends the guest message and waits at most 5 seconds. A relay that is full gives `Error::RelayRefusedInvite`, and no answer gives `Error::OwnRelayUnreachable`. The invite is not shown in both cases.
+- The root machine brings the lists. A node that knows the root directory looks at it every 5 seconds. When the directory holds a current admitted list, it sends the pack to each relay on another machine that it is online through, once for each state of the lists. It reads no root key. `NetEvent::RelayTookLists` and `NetEvent::RelayRefusedLists` say what the relay answered. A relay that gives no answer is tried again after one minute.
+- So the limit of part 4a is smaller. A relay learns of a new device and of a revoked device within seconds while a node runs on the root machine. With no node there, the relay serves a revoked device until that machine is online again or the person imports a pack.
+- After a rotation of the root key the stored admitted list is of the old key, and the node sends nothing until `net relay export` or a change of the devices signs a new one.
+- No rollback. Each admitted device can send a pack, and an old pack has a valid signature. The relay takes a pack, from the network or from a file, only if it moves nothing backward: the key log is the stored one or continues it; the admitted list is the stored one or newer by the number of the root key and then the version; the revocation list has a version that is not lower and holds each key of the stored list; a pack with no revocation list is refused when the relay holds one; the relay list is the stored one or newer. A refused pack changes no file. A test sends each kind of old pack and checks that the revoked device stays cut off.
+- A pack that equals the stored lists is answered as taken and writes nothing.
+- The first pack still comes by a file: before it the relay trusts no one and serves no one, so no device can reach its control endpoint.
+- The reach of such a relay is still not confirmed. That is part 4c.
+- Checked with real processes on localhost: a tablet pairs through the relay process that has no root keys; `net listen` on the root machine brings the lists, and the relay serves the tablet with no file; after `net device revoke` the relay cuts the phone off with no file; an old pack file is refused.
 
 ### 4. Reachability
 

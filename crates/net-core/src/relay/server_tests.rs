@@ -6,7 +6,9 @@ use std::{
 use iroh::Watcher;
 
 use super::{
-    AddressRecord, OwnRelayState, OwnRelays, control,
+    AddressRecord, OwnRelayState, OwnRelays,
+    admitted::RelayPack,
+    control,
     guests::{Guest, now},
     join_tests::{copy, hosted, join, new_device, relay_only},
     net_tests::{Device, LIMIT, World, event, online, pass, until},
@@ -1013,4 +1015,115 @@ async fn a_new_device_pairs_through_a_relay_without_the_root_keys() {
         matches!(silent, Err(Error::OwnRelayUnreachable) | Ok(())),
         "{silent:?}"
     );
+}
+
+#[tokio::test]
+async fn the_root_machine_brings_newer_lists_to_a_far_relay_and_an_old_pack_changes_nothing() {
+    let world = World::new("server-far-lists");
+    let (laptop, phone) = (world.device("laptop"), world.device("phone"));
+    let far = far_relay(&world).await;
+    let first = world.store.relay_pack(Some(&pass())).unwrap();
+    let mut config = laptop.config(Discovery::OwnRelays, far.known.clone());
+    config.registry_dir = Some(world.dir.file("root"));
+    let host = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    let mut events = host.events();
+    online(&host).await;
+    let phone_node = phone.relay_only(far.known.clone()).await;
+    online(&phone_node).await;
+    let held = event(&mut events, |event| {
+        matches!(event, NetEvent::RelayTookLists { .. })
+    })
+    .await;
+    assert_eq!(
+        held,
+        NetEvent::RelayTookLists {
+            relay: far.server.key(),
+            admitted: 1,
+            revoked: 0
+        }
+    );
+
+    let tablet = world.device("tablet").relay_only(far.known.clone()).await;
+    until("the far relay serves the new device with no file", || {
+        far.server.serves(tablet.id())
+    })
+    .await;
+    let second = world.store.relay_pack(None).unwrap();
+
+    world
+        .store
+        .revoke(phone_node.id(), host.id(), Some(&pass()))
+        .unwrap();
+    until(
+        "the far relay cut off the revoked device with no file",
+        || !far.server.serves(phone_node.id()),
+    )
+    .await;
+    let third = world.store.relay_pack(None).unwrap();
+    let lists = || far.machine.relay_lists().unwrap().unwrap();
+    until("the far relay holds the third lists", || {
+        lists().admitted().version() == 3
+    })
+    .await;
+    assert_eq!(lists().revoked().unwrap().version(), 1);
+
+    let id = iroh::PublicKey::from_bytes(far.server.key().as_bytes()).unwrap();
+    let url = format!("https://{}", address(&far.server)).parse().unwrap();
+    let desk = iroh::EndpointAddr::new(id).with_relay_url(url);
+    let no_list = RelayPack {
+        revoked: None,
+        ..third.clone()
+    };
+    let other_list = {
+        let other = World::new("server-far-lists-other");
+        other.device("laptop");
+        other.list(&[7]);
+        other.store.relay_pack(Some(&pass())).unwrap()
+    };
+    for (old, reason) in [
+        (&first, "older lists"),
+        (&second, "an older admitted list"),
+        (&no_list, "no revocation list"),
+        (&other_list, "another person"),
+    ] {
+        let by_net = control::tell(
+            tablet.endpoint(),
+            desk.clone(),
+            control::PACK,
+            &old.to_bytes(),
+            LIMIT,
+        )
+        .await;
+        assert_eq!(by_net, Some(control::REFUSED), "{reason}");
+        let by_file = far.machine.import_relay_pack(old, now()).unwrap_err();
+        assert!(
+            matches!(
+                by_file,
+                Error::AdmittedListNotNewer { .. }
+                    | Error::RevocationListNotNewer { .. }
+                    | Error::RelayTrustMismatch(_)
+            ),
+            "{reason}: {by_file}"
+        );
+        assert!(lists().holds(&third), "{reason}");
+    }
+    let same = control::tell(
+        tablet.endpoint(),
+        desk,
+        control::PACK,
+        &third.to_bytes(),
+        LIMIT,
+    )
+    .await;
+    assert_eq!(same, Some(control::TAKEN));
+
+    looked(&far.server).await;
+    assert!(!far.server.serves(phone_node.id()));
+    let again = phone.relay_only(far.known.clone()).await;
+    until("the far relay refused the revoked device again", || {
+        far.server.refused(again.id())
+    })
+    .await;
+    assert!(far.server.serves(tablet.id()) && far.server.serves(host.id()));
+    far.server.shutdown().await;
 }

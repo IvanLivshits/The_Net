@@ -66,7 +66,8 @@ pub const NO_RECORD_YET: &str = "the relay of this machine signed no address rec
 pub const PACK_ALONE: &str =
     "a pack for a relay machine is imported alone: give only that file. Nothing was changed.";
 pub const NO_RECORD_TAKEN: &str = "this device took no record: its relay list does not name the relay, or it already holds this record or a newer one. Nothing was changed.";
-pub const AFTER_A_CHANGE: &str = "After you add or revoke a device: run `net relay export` on the machine with the root keys and `net relay import` here.";
+pub const AFTER_A_CHANGE: &str = "The lists come while a command that stays online runs on the machine with the root keys, for example `net listen`. \
+     Without it: `net relay export` there and `net relay import` here.";
 
 fn devices(count: usize) -> String {
     match count {
@@ -188,14 +189,8 @@ pub fn status_text(status: &RelayStatus) -> String {
             0 => "revoked  : none".to_string(),
             version => format!("revoked  : version {version}, {}", devices(lists.revoked)),
         });
-        lines.push(format!(
-            "lists    : taken from a file {}",
-            date(lists.taken_at)
-        ));
-        lines.push(format!(
-            "[!] {} {AFTER_A_CHANGE}",
-            RelayStatus::LISTS_BY_FILE
-        ));
+        lines.push(format!("lists    : taken {}", date(lists.taken_at)));
+        lines.push(format!("[!] {} {AFTER_A_CHANGE}", RelayStatus::LISTS_LAG));
     }
     if !status.running {
         lines.push(format!("[!] {}", RelayStatus::NOT_RUNNING));
@@ -334,11 +329,11 @@ mod tests {
                 "mode     : relay only: no root keys and no device proof on this machine",
                 "admitted : version 4, signed 2026-12-21, serves 3 devices",
                 "revoked  : version 2, 1 device",
-                "lists    : taken from a file 2026-12-22",
-                "[!] This relay learns of a new device and of a revoked device only from a new file. \
-                 It serves a device that you revoked until you bring that file. \
-                 After you add or revoke a device: run `net relay export` on the machine with the root keys \
-                 and `net relay import` here.",
+                "lists    : taken 2026-12-22",
+                "[!] This relay learns of a new device and of a revoked device from the machine with your root keys, \
+                 while that machine is online, or from a file. Until then it serves a device that you revoked. \
+                 The lists come while a command that stays online runs on the machine with the root keys, for example `net listen`. \
+                 Without it: `net relay export` there and `net relay import` here.",
             ]
         );
 

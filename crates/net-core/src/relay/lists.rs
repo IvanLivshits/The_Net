@@ -29,9 +29,10 @@ pub(crate) struct ListFiles {
 /// What a relay on a machine without the root keys holds: the key log of its person, the
 /// admitted list and the revocation list.
 ///
-/// The lists come only from a pack that the person brings as a file. The relay serves a
-/// node key if the admitted list holds it and the revocation list does not. So a device
-/// that the person revoked is served until a newer pack is imported.
+/// The lists come from a pack: the person brings it as a file, or a device of the admitted
+/// list sends it. The relay serves a node key if the admitted list holds it and the
+/// revocation list does not. So a device that the person revoked is served until a newer
+/// pack comes. No pack moves a list backward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayLists {
     log: KeyLog,
@@ -100,6 +101,7 @@ impl RelayLists {
             .collect()
     }
 
+    #[cfg(any(feature = "relay", test))]
     pub(crate) fn holds(&self, pack: &RelayPack) -> bool {
         self.log == pack.log && self.admitted == pack.admitted && self.revoked == pack.revoked
     }

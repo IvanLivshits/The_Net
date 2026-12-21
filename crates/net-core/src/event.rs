@@ -96,6 +96,23 @@ pub enum NetEvent {
         /// What went wrong. The text holds nothing that the peer sent.
         reason: &'static str,
     },
+    /// A relay on a machine without the root keys took the lists that this node sent: the
+    /// admitted list and the revocation list of the root directory of this machine. The
+    /// relay now serves each device of the admitted list that is not revoked.
+    RelayTookLists {
+        /// The relay.
+        relay: RelayKey,
+        /// The version of the admitted list.
+        admitted: u64,
+        /// The version of the revocation list. 0: the person revoked no device.
+        revoked: u64,
+    },
+    /// A relay on a machine without the root keys answered, and it did not take the lists
+    /// that this node sent. It holds newer lists, or lists of another person.
+    RelayRefusedLists {
+        /// The relay.
+        relay: RelayKey,
+    },
     /// The node joined a person through an invite that says where the root machine is, and
     /// it holds no relay list with an address record after that: the answer carried none,
     /// or the list in it was damaged or did not pass its check. The pairing itself ended

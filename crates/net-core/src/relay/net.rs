@@ -327,14 +327,18 @@ impl Relays {
         })
     }
 
-    pub(crate) fn desk_of(&self, wanted: impl Fn(&RelayKey) -> bool) -> Option<EndpointAddr> {
-        self.active().into_iter().find_map(|one| match one.who {
+    pub(crate) fn desks(
+        &self,
+        wanted: impl Fn(&RelayKey) -> bool,
+    ) -> Vec<(RelayKey, EndpointAddr)> {
+        let desk = |one: Active| match one.who {
             Who::Key(key) if wanted(&key) => {
                 let id = iroh::PublicKey::from_bytes(key.as_bytes()).ok()?;
-                Some(EndpointAddr::new(id).with_relay_url(one.url))
+                Some((key, EndpointAddr::new(id).with_relay_url(one.url)))
             }
             _ => None,
-        })
+        };
+        self.active().into_iter().filter_map(desk).collect()
     }
 
     fn local_of(&self, id: NodeId) -> Option<SocketAddrV4> {

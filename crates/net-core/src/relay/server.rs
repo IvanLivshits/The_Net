@@ -193,7 +193,10 @@ pub enum Admission {
     /// revocation list of the root directory.
     Registry(RootStore),
     /// The relay is on a machine without the root keys. It reads the admitted list and
-    /// the revocation list that the person brought as a file, next to the node key.
+    /// the revocation list next to the node key. They come from a pack: the person brings
+    /// it as a file, or a device of the admitted list sends it. Such a relay opens one
+    /// endpoint on the relay key for that, and for the guest of an invite. The endpoint is
+    /// reachable only through the relay itself.
     Lists(Locations),
 }
 

@@ -238,6 +238,7 @@ impl Locations {
         Ok(record.cloned())
     }
 
+    #[cfg(any(feature = "relay", test))]
     pub(crate) fn holds_relay_pack(&self, pack: &RelayPack) -> bool {
         let lists = self.relay_lists().ok().flatten();
         let relays = self

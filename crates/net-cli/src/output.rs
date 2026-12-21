@@ -466,6 +466,23 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
             format!("[!] relay list not taken from {}: {reason}", peer.short())
         }
         NetEvent::RelayListNotTaken { .. } => format!("[!] {}", OwnRelays::NOT_TAKEN),
+        NetEvent::RelayTookLists {
+            relay,
+            admitted,
+            revoked: 0,
+        } => format!(
+            "relay {relay} took the lists of this machine: admitted version {admitted}, no revoked device"
+        ),
+        NetEvent::RelayTookLists {
+            relay,
+            admitted,
+            revoked,
+        } => format!(
+            "relay {relay} took the lists of this machine: admitted version {admitted}, revoked version {revoked}"
+        ),
+        NetEvent::RelayRefusedLists { relay } => format!(
+            "[!] relay {relay} did not take the lists of this machine: it holds newer lists, or lists of another person"
+        ),
         NetEvent::NodePaused => format!("[!] {}", Node::PAUSED),
         NetEvent::NodeResumed => Node::RESUMED.to_string(),
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),
@@ -1489,6 +1506,31 @@ mod tests {
         assert_eq!(
             line(NetEvent::NodeResumed),
             "The other command of The Net ended. This one works again."
+        );
+        let relay = net_core::RelaySecret::generate().unwrap().public();
+        assert_eq!(
+            line(NetEvent::RelayTookLists {
+                relay,
+                admitted: 4,
+                revoked: 0
+            }),
+            format!(
+                "relay {relay} took the lists of this machine: admitted version 4, no revoked device"
+            )
+        );
+        assert_eq!(
+            line(NetEvent::RelayTookLists {
+                relay,
+                admitted: 4,
+                revoked: 2
+            }),
+            format!(
+                "relay {relay} took the lists of this machine: admitted version 4, revoked version 2"
+            )
+        );
+        assert!(
+            line(NetEvent::RelayRefusedLists { relay })
+                .starts_with(&format!("[!] relay {relay} did not take the lists"))
         );
         assert_eq!(
             line(NetEvent::RelayListNotTaken { peer: peer() }),

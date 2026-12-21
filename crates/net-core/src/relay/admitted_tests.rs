@@ -419,6 +419,10 @@ fn a_relay_machine_refuses_a_pack_that_does_not_continue_what_it_holds() {
         Error::RevocationListNotNewer { held: 5, found: 0 }
     ));
     assert!(matches!(
+        refused(pack(&alice, 6, &[7, 8], &[10])),
+        Error::RevocationListNotNewer { held: 5, found: 6 }
+    ));
+    assert!(matches!(
         refused(pack(&person(50), 9, &[7], &[])),
         Error::RelayTrustMismatch("it is the key log of another person")
     ));

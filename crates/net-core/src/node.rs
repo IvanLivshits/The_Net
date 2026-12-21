@@ -221,7 +221,11 @@ impl Node {
             watching: tokio::spawn({
                 let syncer = syncer.clone();
                 async move {
-                    tokio::join!(syncer.clone().watch_files(), syncer.watch_relays());
+                    tokio::join!(
+                        syncer.clone().watch_files(),
+                        syncer.clone().watch_relays(),
+                        syncer.bring_packs()
+                    );
                 }
             }),
             syncer,
@@ -431,18 +435,27 @@ impl Node {
         probes
     }
 
-    /// Tells the relay of this machine about `invite`, and returns when the relay took it.
+    /// Tells the relay that `invite` names about the invite, and returns when the relay took
+    /// it.
     ///
     /// Call it after [`Node::host_invite`] or [`Node::host_recovery`] and before the invite
     /// is shown. A new device has no certificate, so the relay admits it only as the guest
     /// of an invite that the relay knows. If the device came before the relay knew the
     /// invite, the relay would refuse it.
     ///
-    /// The call does something only if the invite names the relay whose key is in the
-    /// configuration of this node. It then writes a file with a hash of the guest token
-    /// and the end time of the invite, and waits at most 5 seconds for the relay process
-    /// to take it. With no answer in that time it removes the file and returns
-    /// [`Error::RelayNotRunning`]: do not show the invite then.
+    /// If the invite names the relay whose key is in the configuration of this node, the
+    /// call writes a file with a hash of the guest token and the end time of the invite,
+    /// and waits at most 5 seconds for the relay process to take it. With no answer in
+    /// that time it removes the file and returns [`Error::RelayNotRunning`].
+    ///
+    /// If the invite names another own relay that this node is online through, the call
+    /// sends the same bytes to that relay and waits at most 5 seconds. A relay that holds
+    /// too many live invites gives [`Error::RelayRefusedInvite`], and no answer gives
+    /// [`Error::OwnRelayUnreachable`]. Only a relay on a machine without the root keys
+    /// answers.
+    ///
+    /// Do not show the invite after an error. An invite that names no relay, or a relay
+    /// that this node does not use, changes nothing.
     pub async fn announce_invite(&self, invite: &Invite) -> Result<()> {
         let Some((named, _)) = invite.relay() else {
             return Ok(());
@@ -459,7 +472,8 @@ impl Node {
                 tokio::task::spawn_blocking(move || guests::announce(&base, guest, guests::ANSWER));
             return announcing.await.unwrap_or(Err(Error::RelayNotRunning));
         }
-        let Some(desk) = self.relays.desk_of(|key| named == pin_of(key)) else {
+        let desks = self.relays.desks(|key| named == pin_of(key));
+        let Some((_, desk)) = desks.into_iter().next() else {
             return Ok(());
         };
         let bytes = guest.to_bytes();

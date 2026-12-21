@@ -6,7 +6,9 @@ pub(crate) const ALPN: &[u8] = b"thenet/relay-control/0";
 pub(crate) const GUEST: u8 = 0x0A;
 pub(crate) const PACK: u8 = 0x09;
 pub(crate) const TAKEN: u8 = 0x01;
+#[cfg(any(feature = "relay", test))]
 pub(crate) const FULL: u8 = 0x02;
+#[cfg(any(feature = "relay", test))]
 pub(crate) const REFUSED: u8 = 0x03;
 
 pub(crate) async fn tell(
