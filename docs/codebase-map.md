@@ -1,0 +1,216 @@
+# Codebase map
+
+For anyone, human or agent, who needs to find the right place for a change without
+reading whole modules. It says where things live, the rules that must not break, and the
+recipe for each common change. Keep it current: when a change makes a line here wrong,
+fix the line in the same change.
+
+For numbers (file sizes, churn, slow tests, refactor targets) see `docs/codebase-metrics.md`.
+For the major decisions see `docs/adr/` (0003 pre-rotation, 0004 device certificate,
+0005 pairing, 0006 revocation, 0007 rotation, 0008 recovery, 0009 desktop app, 0011 own
+relay). For the rules of contributing see `CONTRIBUTING.md`.
+
+## The one rule
+
+Everything a person needs to know lives in `net-core` as typed data: a state, an event,
+an error, a sentence. `net-cli` and the app only render it. A new feature is finished in
+the core first; the command line and the app add no logic of their own, only a view and a
+prompt. When you find yourself writing a decision or a sentence in `net-cli/src` or
+`app/src-tauri/src`, it belongs in the core instead.
+
+## The crates
+
+```
+crates/net-core   the whole brain: keys, devices, pairing, access, revocation,
+                  rotation, recovery, the relay, sync, storage, the running node.
+                  No command line, no UI. ~27k lines of code, ~42k of tests.
+crates/net-cli    the `net` binary: a thin shell over net-core. Parses arguments,
+                  prints what the core reports. For the relay it holds only the
+                  `net relay` commands (`src/relay.rs`); its `relay` Cargo feature, on
+                  by default, only forwards to `net-core/relay`. The relay server
+                  itself is in net-core.
+app/src-tauri     the desktop app's Rust side (Tauri): a thin bridge of commands and an
+                  event stream over net-core, one node per app. No logic of its own.
+app/ui            the desktop app's React + TypeScript screens.
+```
+
+Dependency direction is one way: `net-cli` and `app/src-tauri` depend on `net-core`;
+`net-core` depends on neither. `app/ui` talks to `app/src-tauri` only through named
+bridge commands and an event stream.
+
+## net-core, by area
+
+- **Keys and identity.** `root.rs` (the hybrid root key, Ed25519 + ML-DSA-65),
+  `rotation.rs` (the key log and pre-rotation), `person.rs` / `id.rs` (`PersonId`, the
+  `tnp_` identity), `identity.rs`, `passphrase.rs`, `sealed.rs` (Argon2id +
+  XChaCha20-Poly1305 sealed key files), `phrase.rs` (the 7-word recovery phrase),
+  `shamir.rs` (Shamir over GF(2^8)), `recovery.rs` (derive the next key from the phrase or
+  the quorum), `backup.rs` (the `tnk_` string and the backup file).
+- **Devices.** `device_cert.rs`, `device_proof.rs` (the `tnd_` proof), `registry.rs`
+  (`devices.list`), `own.rs`, `issued.rs`.
+- **The root store** (the root machine's on-disk identity and its operations).
+  `root_store.rs` and `root_store/{rotate,phrase,quorum,recover,status,admitted}.rs`.
+- **Storage.** `locations.rs` (every path and file name), `fs.rs` (atomic writes, modes
+  0600 and 0700), `open_dir.rs`, `paths.rs`, `running.rs` (the pause marker of a node).
+- **The running node and connections.** `node.rs` (the node, its events),
+  `connection.rs`, `peer.rs`, `hello.rs` (the hello handshake and catch-up), `access.rs`
+  (own devices only), `service.rs` (the service-byte dispatch after hello), `ping.rs`,
+  `probe.rs` (which own devices are online).
+- **Pairing.** `invite.rs` (the `tni_` invite, versions 1 and 2), `pair.rs` (the pairing
+  protocol and the 6-digit code).
+- **Revocation.** `revocation.rs` (the append-only list).
+- **Rotation.** `rotation.rs`, `bundle.rs` (the bundle of re-issued certificates).
+- **Recovery and quorum.** `recovery.rs`, `quorum.rs`, `recover.rs`, `share.rs` (shares
+  sealed to a device).
+- **The relay.** `relay.rs` and `relay/{admitted,control,guests,lists,net,publish,reach,
+  server,tls,names}.rs`. The `relay` Cargo feature of net-core gates the server:
+  `relay/server.rs`, `relay/publish.rs`, the serving half of `relay/control.rs`, and the
+  optional dependencies `iroh-relay` (with its `server` feature), `portmapper` and
+  `rcgen`. The rest (the signed lists, the pinned TLS check, the address records, the
+  probe, the sending half of the control channel) is always built.
+- **Sync.** `sync.rs` and `sync/{lend,packs,reach,relays,shares}.rs` — what travels
+  between own devices after hello.
+- **Cross-cutting.** `config.rs` (`Discovery`: public / own-relay / local / off),
+  `event.rs` (`NetEvent`, ~45 variants), `error.rs` (`Error`, the busiest file — every
+  feature adds a variant), `domain.rs` (the signing tags and the `hash` helper),
+  `services.rs` (consent for the public services of n0).
+
+## The wire
+
+Two separate byte namespaces. Do not mix them.
+
+**Hello-stream services** (`service.rs`), on a connection between two admitted own
+devices, after the hello handshake:
+
+| Byte | Name | What it carries |
+| --- | --- | --- |
+| 0x01 | ping | a liveness check |
+| 0x02 | sync | the revocation list |
+| 0x03 | bundle | the rotation bundle (re-issued certificates) |
+| 0x04 | share | delivery of a quorum share |
+| 0x05 | share request | collecting a quorum share (needs approval on the holder) |
+| 0x06 | relays | the relay list and the address records |
+| 0x08 | reach | a device's report that it reached a relay from outside |
+
+**The relay control channel** (`relay/control.rs`, ALPN `thenet/relay-control/0`), on an
+endpoint keyed by the relay key, for a relay on a machine without the root keys. It
+accepts only a node key of the admitted list that is not revoked. Each stream is one
+request and one reply: the request is one byte and its payload, the reply is one byte.
+
+Requests to the relay:
+
+| Byte | Name | What it carries |
+| --- | --- | --- |
+| 0x08 | reach | a device's report that it uses an outside address of this relay from another network: the relay key, the number of the address record and the address. The relay takes it only if all three match its own current record and the address is not a private one. It then counts as confirmed from outside. Same bytes as hello-stream 0x08 |
+| 0x09 | pack | the key log, relay list, admitted list and revocation list. The root machine sends it. The relay takes it only under the no-rollback rule |
+| 0x0A | guest | the tagged hash of the guest token of one invite, with its end time. Never the token itself |
+
+Replies from the relay:
+
+| Byte | Name | Meaning |
+| --- | --- | --- |
+| 0x01 | taken | the relay took the request. A pack that it already holds also gets this reply |
+| 0x02 | full | guest only: no free place for another guest |
+| 0x03 | refused | the bytes are not valid, the pack is not accepted, the report does not match, or the request byte is unknown |
+
+The pairing protocol (`pair.rs`, ALPN `thenet/pair/0`) has its own small message bytes,
+separate from both tables above.
+
+The acceptor never reveals its proof or its `PersonId` to a stranger: on a tie the dialer
+sends first. Hello is version 0x02.
+
+## Storage
+
+Files in the **root directory** (`root/`, the root machine only), named in
+`root_store.rs`: `current.key`, `next.key`, `inception.record`, `key.log`,
+`revoked.list`, `devices.list`, `rotation.bundle`, `quorum.state`, `pending-shares/`,
+`phrase.state`, `relays.list`, `admitted.list`, `admitted.next`.
+
+Files **next to the node key** (every device), named in `locations.rs`. Each shares the
+node key's stem and has its own extension: `node.proof`, `node.revoked`, `node.bundle`,
+`node.share`, `node.services`, `node.relays`, `node.addresses`, `node.relay-key`,
+`node.relay-trust`, `node.relay-admitted`, `node.relay-revoked`, `node.relay-status`,
+`node.running.<pid>`, `node.guest.<id>`.
+
+Default locations come from `Locations` (`~/.thenet/node.key` and `~/.thenet/root`, with
+`NET_KEY_FILE` and `NET_ROOT_DIR`). Both `net-cli` and the bridge read them from the core,
+never their own copy.
+
+## Signing tags
+
+Every signature and keyed hash has its own domain tag in `domain.rs`
+(`thenet/<name>/vN`). A tag is never reused for a second purpose: that is what stops a
+signature of one kind from being accepted as another. A new signed thing gets a new tag.
+
+## Invariants that must not break
+
+- **Access.** A node admits only devices of the same person (`access.rs`, `OwnDevices`).
+  A stranger learns nothing, not even the `PersonId`.
+- **root_seq.** Every certificate and signed list is checked against the current root key
+  number: a higher number is `UnknownRootSeq`, a lower one is `OutdatedRootSeq`.
+- **Revocation is append-only.** A newer revocation list holds every NodeId of the older
+  one. A shorter list is never accepted, by file or over the wire.
+- **No rollback of relay lists.** A relay accepts a pack or a list only if it is
+  newer-or-equal: the admitted list by `(root_seq, version)`, the revocation list by the
+  append-only rule. An old but validly-signed pack never un-revokes a device.
+- **Pre-rotation.** Each rotation record is signed by the revealed next key and linked to
+  the previous record by hash (tag `thenet/rotation-prev/v1`). At most 16 rotations.
+- **Canonical formats.** A signed or stored thing has `to_canonical_bytes` /
+  `from_canonical_bytes` and a golden test that pins the bytes. A PR that adds or changes
+  one prints the golden bytes so they can be verified independently.
+- **Secrets.** Passphrases, the recovery phrase, seeds and shares are `Zeroizing`, never
+  in `Debug`, a log, an error or a URL. A secret crosses the bridge to the UI once and is
+  zeroized in Rust.
+- **No third party by default.** A node contacts no service of n0 unless the person
+  turned the public services on (`services.rs`, `Discovery`). In own-relay mode it makes
+  no DNS query (proved by a counting resolver in the tests).
+- **Relay trust.** The relay TLS check pins the relay key and ignores the certificate
+  name, and it verifies the handshake signature through rustls — never a key match alone
+  (`relay/tls.rs`). A relay-only machine holds no device proof; its trust anchor is the
+  key log (`node.relay-trust`), and a new log must continue the stored one.
+- **Files next to the key.** Mode 0600, written atomically (`fs.rs`). A damaged file is
+  an error, never a silent default. `net device reset` removes them.
+- **Test-only shortcuts never reach a release build.** `with_small_recovery`,
+  `NET_TEST_NO_PORT_MAPPING` and the short test-time constants are behind
+  `#[cfg(test)]` or `debug_assertions`; a release build refuses an identity made with
+  them.
+- **No `unsafe`. No comments in code**, except one at a workaround for a bug in a
+  dependency, with a link to the upstream issue.
+
+## Recipes
+
+- **A new hello-stream service.** Add a `const` in `service.rs` with the next unused
+  value (keep every existing one), handle it in the dispatch, write the sender, and keep
+  the test that an unknown service resets only its own stream.
+- **A new signed or stored format.** A `Body` with `to_canonical_bytes` /
+  `from_canonical_bytes`, a new tag in `domain.rs`, signing and verifying by the root key
+  (a list) or the relay key (an address record), explicit limits, and a golden test that
+  prints the bytes. Verify against the key log and `root_seq`.
+- **A new `NetEvent`.** A variant in `event.rs`, emitted from the node. `net-cli` prints
+  it, the app bridge forwards it, the UI shows it. The person-facing sentence lives in the
+  core, not in `net-cli` or the UI.
+- **A new `Error`.** A variant in `error.rs` with a plain message and no secret. This file
+  changes with almost every feature; keep variants grouped by area.
+- **A new CLI command.** Argument in `cli.rs`, dispatch in `main.rs`, text in
+  `output.rs`, a test in `tests/cli.rs` with real processes. A command that needs the
+  network refuses with one clear line when the public services are off and no own relay is
+  set.
+- **A new bridge command.** Add it in `app/src-tauri`, list it in
+  `capabilities/main.json` (the window gets no other permission), call it from the UI. A
+  secret crosses once and is zeroized in Rust.
+- **A new file next to the key.** A `Locations::*_file` (the key stem plus a new
+  extension), mode 0600, atomic write. `net device reset` removes it. A damaged file is an
+  error.
+
+## Tests
+
+- Unit tests are `#[cfg(test)]` inside the module; the largest modules keep them in a
+  sibling `_tests.rs` (as `relay/*` and `recover` do).
+- `crates/net-core/tests/two_nodes.rs`: two real nodes over a local directory.
+- `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests.
+- `app/ui/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app.
+- Network tests use a local directory or a relay on localhost — no internet, no n0
+  service, no real router.
+- When to run which check: `CONTRIBUTING.md`, "When to run the checks". In short: while
+  you work, only the tests of what you touched; one full run before the report; a flaky
+  test by its exact name, 20 times, with `--test-threads=2`.
