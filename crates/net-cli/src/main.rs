@@ -32,10 +32,10 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    AddressRecord, CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Invite,
-    NetEvent, Node, NodeId, OwnRelays, PairFailure, Passphrase, PersonId, PublicServices,
-    RecoveryKit, RecoveryPhrase, RelayKey, RelayList, RelayPack, RelaySecret, RootMode, RootSlot,
-    RootStore, RotationReport, ShareRequests,
+    AddressRecord, DeviceName, DeviceProof, DeviceRole, Error, Events, Invite, NetEvent, Node,
+    NodeId, OwnRelays, PairFailure, Passphrase, PersonId, PublicServices, RecoveryKit,
+    RecoveryPhrase, RelayKey, RelayList, RelayPack, RelaySecret, RootMode, RootSlot, RootStore,
+    RotationReport,
 };
 #[cfg(feature = "relay")]
 use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
@@ -76,10 +76,8 @@ use crate::{
     },
     qr::Matrix,
     quorum::{
-        NOT_A_TERMINAL, REJECTED, approval_question, approval_text, ask_phrase, collect_event_line,
-        collect_notice, delivery, lost_phrase_notice, others, phrase_env, phrase_notice,
-        quorum_refusal, renewed_notice, start_permitted, start_question, started_notice, too_few,
-        too_few_holders,
+        approve_shares, ask_phrase, collect, lost_phrase_rotate, phrase_env, quorum_rotate,
+        refuse_quorum, typed_phrase,
     },
     recover::{
         DROP_QUESTION, HELPED, KEEP_NEEDS_TERMINAL, NOT_CONFIRMED, candidates, candidates_table,
@@ -244,7 +242,7 @@ async fn run() -> Result<()> {
                 },
         } => {
             let node = node_args(cli.root_dir, cli.key_file, cli.relay, cli.port);
-            quorum_start(node, threshold, yes).await
+            quorum::quorum_start(node, threshold, yes).await
         }
         Cmd::Root {
             cmd: RootCmd::Quorum {
@@ -252,7 +250,7 @@ async fn run() -> Result<()> {
             },
         } => {
             let node = node_args(cli.root_dir, cli.key_file, cli.relay, cli.port);
-            quorum_renew(node).await
+            quorum::quorum_renew(node).await
         }
         Cmd::Root {
             cmd: RootCmd::Phrase {
@@ -421,7 +419,9 @@ async fn phrase_check(args: NodeArgs) -> Result<bool> {
     .await?
 }
 
-fn made_phrase(notice: fn(&RecoveryPhrase) -> Zeroizing<String>) -> Result<RecoveryPhrase> {
+pub(crate) fn made_phrase(
+    notice: fn(&RecoveryPhrase) -> Zeroizing<String>,
+) -> Result<RecoveryPhrase> {
     new_phrase(
         phrase_env(std::env::var(quorum::ENV)),
         stdin().is_terminal(),
@@ -623,283 +623,6 @@ async fn root_rotate(
     tokio::task::spawn_blocking(move || rotate(&dir, &key_file, issued_at, yes, mode)).await?
 }
 
-const COLLECT_LIMIT: Duration = Duration::from_secs(130);
-const DELIVER_DIAL: Duration = Duration::from_secs(20);
-const DELIVER_LIMIT: Duration = Duration::from_secs(30);
-
-fn refuse_quorum(error: Error) -> anyhow::Error {
-    match quorum_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse(error),
-    }
-}
-
-fn refuse_holders(error: Error) -> anyhow::Error {
-    match error {
-        Error::TooFewShares { have, need } => anyhow!(too_few_holders(have, need)),
-        other => refuse_quorum(other),
-    }
-}
-
-fn typed_phrase() -> Result<RecoveryPhrase> {
-    let env = phrase_env(std::env::var(quorum::ENV));
-    ask_phrase(env, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))
-}
-
-async fn collect(
-    args: NodeArgs,
-    dir: &Path,
-    passphrase: Arc<Passphrase>,
-) -> Result<(NodeId, CollectedShares)> {
-    collect_for(args, dir, passphrase, true).await
-}
-
-async fn collect_for(
-    args: NodeArgs,
-    dir: &Path,
-    passphrase: Arc<Passphrase>,
-    with_phrase: bool,
-) -> Result<(NodeId, CollectedShares)> {
-    let node = bind(args).await?;
-    let own = node.id();
-    let (store, unlocking) = (root_store(dir), passphrase.clone());
-    let call = tokio::task::spawn_blocking(move || match with_phrase {
-        true => store.share_call(own, Some(&unlocking)),
-        false => store.share_call_without_phrase(own, Some(&unlocking)),
-    })
-    .await;
-    let collected = match call {
-        Ok(Ok(call)) => {
-            eprintln!("{}", collect_notice(call.code(), call.need()));
-            let printing = tokio::spawn(print_events(node.events(), collect_event_line));
-            let collected = node.collect_shares(&call, COLLECT_LIMIT).await;
-            printing.abort();
-            collected.map_err(refuse_quorum)
-        }
-        Ok(Err(error)) if !with_phrase => Err(refuse_holders(error)),
-        Ok(Err(error)) => Err(refuse_quorum(error)),
-        Err(error) => Err(error.into()),
-    };
-    node.close().await;
-    Ok((own, collected?))
-}
-
-async fn deliver(args: NodeArgs, dir: &Path) -> Result<()> {
-    let store = root_store(dir);
-    let (state, issued) = tokio::task::spawn_blocking(move || {
-        let state = store.quorum()?;
-        Ok::<_, Error>((state, store.devices()?))
-    })
-    .await?
-    .map_err(refuse)?;
-    let Some(state) = state else {
-        return Ok(());
-    };
-    let all = state.devices();
-
-    let node = Arc::new(bind(args).await?);
-    let mut events = node.events();
-    let mut dials = tokio::task::JoinSet::new();
-    for device in all.iter().copied() {
-        let node = node.clone();
-        dials.spawn(async move {
-            let conn = tokio::time::timeout(DELIVER_DIAL, node.dial(device)).await;
-            if matches!(conn, Ok(Ok(_))) {
-                std::future::pending::<()>().await;
-            }
-        });
-    }
-    let mut delivered: Vec<NodeId> = Vec::new();
-    let watching = async {
-        while delivered.len() < all.len() {
-            match events.next().await {
-                Some(NetEvent::ShareDelivered { peer, .. }) => delivered.push(peer),
-                Some(_) => {}
-                None => break,
-            }
-        }
-    };
-    let _ = tokio::time::timeout(DELIVER_LIMIT, watching).await;
-    dials.shutdown().await;
-    if let Ok(node) = Arc::try_unwrap(node) {
-        node.close().await;
-    }
-
-    let outcome = delivery(state.threshold(), &all, &delivered, &issued);
-    if !outcome.enough {
-        bail!(outcome.text);
-    }
-    eprintln!("{}", outcome.text);
-    Ok(())
-}
-
-async fn quorum_start(args: NodeArgs, threshold: u8, yes: bool) -> Result<()> {
-    let dir = std::path::absolute(&args.root_dir)?;
-    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    let (root, key_file) = (dir.clone(), args.key_file.clone());
-    tokio::task::spawn_blocking(move || start(&root, &key_file, issued_at, threshold, yes))
-        .await??;
-    deliver(args, &dir).await
-}
-
-fn start(dir: &Path, key_file: &Path, issued_at: u64, threshold: u8, yes: bool) -> Result<()> {
-    let store = root_store(dir);
-    let status = store.status().map_err(refuse)?;
-    let mode = store.mode().map_err(refuse)?;
-    match mode {
-        RootMode::Quorum => bail!(quorum::ALREADY),
-        RootMode::Stored if !status.next_on_device() => bail!(no_next(dir)),
-        _ => {}
-    }
-    let own = load_identity(key_file)?.id();
-    let devices = store.devices().map_err(refuse)?;
-    let list = store.revocation_list().map_err(refuse)?;
-    let members = others(&devices, list.as_ref(), own);
-    if let Some(refusal) = too_few(threshold, members.len()) {
-        bail!(refusal);
-    }
-    require_services(key_file)?;
-    let terminal = stdin().is_terminal();
-    start_permitted(yes, terminal, || {
-        eprint!("{}", start_question());
-        read_line(stdin().lock())
-    })
-    .map_err(|refusal| anyhow!(refusal))?;
-
-    let passphrase = if status.encrypted() {
-        unlock().map_err(ask_failed)?
-    } else {
-        eprintln!("{PLAIN_KEYS}");
-        choose().map_err(ask_failed)?
-    };
-    let phrase = match mode {
-        RootMode::Phrase => typed_phrase()?,
-        _ => made_phrase(phrase_notice)?,
-    };
-
-    let report = store
-        .quorum_start(own, issued_at, &passphrase, &phrase, threshold)
-        .map_err(|error| match (mode, error) {
-            (RootMode::Phrase, Error::RecoveryMismatch) => anyhow!(phrase::WRONG),
-            (_, error) => refuse_quorum(error),
-        })?;
-    after_rotation(&store, key_file, own, &report)?;
-    println!("{}", started_notice(threshold, members.len()));
-    Ok(())
-}
-
-async fn quorum_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: bool) -> Result<()> {
-    online(&args).await?;
-    let asked = tokio::task::spawn_blocking(move || {
-        rotate::permitted(yes, stdin().is_terminal(), || {
-            eprint!("{}", rotate::question());
-            read_line(stdin().lock())
-        })
-        .map_err(|refusal| anyhow!(refusal))?;
-        let passphrase = unlock().map_err(ask_failed)?;
-        Ok::<_, anyhow::Error>((Arc::new(passphrase), typed_phrase()?))
-    });
-    let (passphrase, phrase) = asked.await??;
-    let (own, collected) = collect(args.clone(), &dir, passphrase.clone()).await?;
-
-    let (root, key_file) = (dir.clone(), args.key_file.clone());
-    tokio::task::spawn_blocking(move || {
-        let store = root_store(&root);
-        let report = store
-            .quorum_rotate(own, issued_at, &passphrase, &phrase, collected)
-            .map_err(refuse_quorum)?;
-        after_rotation(&store, &key_file, own, &report)
-    })
-    .await??;
-    deliver(args, &dir).await
-}
-
-async fn lost_phrase_rotate(args: NodeArgs, dir: PathBuf, issued_at: u64, yes: bool) -> Result<()> {
-    online(&args).await?;
-    let early = (dir.clone(), args.key_file.clone());
-    let asked = tokio::task::spawn_blocking(move || {
-        rotate::permitted(yes, stdin().is_terminal(), || {
-            eprint!("{}", rotate::question());
-            read_line(stdin().lock())
-        })
-        .map_err(|refusal| anyhow!(refusal))?;
-        let passphrase = Arc::new(unlock().map_err(ask_failed)?);
-        let own = load_identity(&early.1)?.id();
-        root_store(&early.0)
-            .share_call_without_phrase(own, Some(&passphrase))
-            .map_err(refuse_holders)?;
-        Ok::<_, anyhow::Error>(passphrase)
-    });
-    let passphrase = asked.await??;
-    let (own, collected) = collect_for(args.clone(), &dir, passphrase.clone(), false).await?;
-
-    let (root, key_file) = (dir.clone(), args.key_file.clone());
-    tokio::task::spawn_blocking(move || {
-        let phrase = made_phrase(lost_phrase_notice)?;
-        let store = root_store(&root);
-        let report = store
-            .quorum_rotate_lost_phrase(own, issued_at, &passphrase, &phrase, collected)
-            .map_err(refuse_quorum)?;
-        after_rotation(&store, &key_file, own, &report)
-    })
-    .await??;
-    deliver(args, &dir).await
-}
-
-async fn quorum_renew(args: NodeArgs) -> Result<()> {
-    let dir = std::path::absolute(&args.root_dir)?;
-    let (root, key_file) = (dir.clone(), args.key_file.clone());
-    let asked = tokio::task::spawn_blocking(move || {
-        let store = root_store(&root);
-        if store.quorum().map_err(refuse)?.is_none() {
-            bail!(quorum::RENEW_NEEDS_QUORUM);
-        }
-        require_services(&key_file)?;
-        let passphrase = unlock().map_err(ask_failed)?;
-        Ok::<_, anyhow::Error>((Arc::new(passphrase), typed_phrase()?))
-    });
-    let (passphrase, phrase) = asked.await??;
-    let (own, collected) = collect(args.clone(), &dir, passphrase.clone()).await?;
-
-    let root = dir.clone();
-    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    let state = tokio::task::spawn_blocking(move || {
-        root_store(&root)
-            .quorum_renew(own, now, Some(&passphrase), &phrase, collected)
-            .map_err(refuse_quorum)
-    })
-    .await??;
-    println!("{}", renewed_notice(state.set(), state.devices().len()));
-    deliver(args, &dir).await
-}
-
-async fn approve_shares(mut requests: ShareRequests) {
-    let terminal = stdin().is_terminal();
-    let mut lines = terminal.then(stdin_lines);
-    while let Some(request) = requests.next().await {
-        let Some(lines) = lines.as_mut() else {
-            eprintln!(
-                "{}{NOT_A_TERMINAL}",
-                approval_question(request.peer(), request.code())
-            );
-            request.reject();
-            continue;
-        };
-        while lines.try_recv().is_ok() {}
-        eprint!("{}", approval_question(request.peer(), request.code()));
-        match lines.recv().await {
-            Some(line) if confirmed(&line) => {
-                eprintln!("{}", approval_text(request.approve()));
-            }
-            _ => {
-                request.reject();
-                eprintln!("{REJECTED}");
-            }
-        }
-    }
-    std::future::pending::<()>().await;
-}
-
 fn rotate(dir: &Path, key_file: &Path, issued_at: u64, yes: bool, mode: RootMode) -> Result<()> {
     let store = root_store(dir);
     let status = store.status().map_err(refuse)?;
@@ -936,7 +659,7 @@ fn rotate(dir: &Path, key_file: &Path, issued_at: u64, yes: bool, mode: RootMode
     after_rotation(&store, key_file, own, &report)
 }
 
-fn after_rotation(
+pub(crate) fn after_rotation(
     store: &RootStore,
     key_file: &Path,
     own: NodeId,
@@ -2010,7 +1733,7 @@ async fn dial(node: &Node, key: NodeId, count: u32) -> Result<()> {
     Ok(())
 }
 
-async fn print_events(mut events: Events, line_of: fn(&NetEvent) -> Option<String>) {
+pub(crate) async fn print_events(mut events: Events, line_of: fn(&NetEvent) -> Option<String>) {
     while let Some(event) = events.next().await {
         if let Some(line) = line_of(&event) {
             println!("{line}");
