@@ -35,7 +35,6 @@ use net_core::{
     AddressRecord, DeviceName, DeviceProof, DeviceRole, Error, Events, Invite, NetEvent, Node,
     NodeId, OwnRelays, PairFailure, Passphrase, PersonId, PublicServices, RecoveryKit,
     RecoveryPhrase, RelayKey, RelayList, RelayPack, RelaySecret, RootMode, RootSlot, RootStore,
-    RotationReport,
 };
 #[cfg(feature = "relay")]
 use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
@@ -70,9 +69,8 @@ use crate::{
     passphrase::{PassphraseError, choose, choose_backup, unlock, unlock_backup},
     phrase::{init_notice, new_phrase, no_next_file, phrase_refusal, root_store},
     proof::{
-        beside, catch_up, choose_services, chosen_services, drop_outdated_list, installed,
-        join_config, node_config, proof_path, read_text, refresh_own, refuse_proof, require_reach,
-        require_services, seed_bundle, seed_list,
+        beside, catch_up, choose_services, chosen_services, installed, join_config, node_config,
+        proof_path, read_text, refuse_proof, require_reach, require_services, seed_list,
     },
     qr::Matrix,
     quorum::{
@@ -89,8 +87,8 @@ use crate::{
         reset_for_join,
     },
     rotate::{
-        NO_BUNDLE, OwnProof, PLAIN_KEYS, bundle_notice, caught_up, next_steps, no_device, no_next,
-        not_caught_up, own_text, pick, report_text, rotation_refusal,
+        NO_BUNDLE, PLAIN_KEYS, bundle_notice, caught_up, no_device, no_next, not_caught_up, pick,
+        rotation_refusal,
     },
 };
 
@@ -432,7 +430,7 @@ pub(crate) fn made_phrase(
     .map_err(|refusal| anyhow!(refusal))
 }
 
-fn refuse_phrase(error: Error) -> anyhow::Error {
+pub(crate) fn refuse_phrase(error: Error) -> anyhow::Error {
     match phrase_refusal(&error) {
         Some(text) => anyhow!(text),
         None => refuse(error),
@@ -465,7 +463,7 @@ fn phrase_start(dir: &Path, key_file: &Path, issued_at: u64, yes: bool) -> Resul
     let report = store
         .phrase_start(own, issued_at, &passphrase, &phrase)
         .map_err(refuse_phrase)?;
-    after_rotation(&store, key_file, own, &report)?;
+    rotate::after_rotation(&store, key_file, own, &report)?;
     println!("{}", phrase::STARTED);
     Ok(())
 }
@@ -619,74 +617,8 @@ async fn root_rotate(
         (false, RootMode::Quorum) => return quorum_rotate(node, dir, issued_at, yes).await,
         (false, _) => {}
     }
-    tokio::task::spawn_blocking(move || rotate(&dir, &key_file, issued_at, yes, mode)).await?
-}
-
-fn rotate(dir: &Path, key_file: &Path, issued_at: u64, yes: bool, mode: RootMode) -> Result<()> {
-    let store = root_store(dir);
-    let status = store.status().map_err(refuse)?;
-    if mode == RootMode::Stored && !status.next_on_device() {
-        bail!(no_next(dir));
-    }
-    rotate::permitted(yes, stdin().is_terminal(), || {
-        eprint!("{}", rotate::question());
-        read_line(stdin().lock())
-    })
-    .map_err(|refusal| anyhow!(refusal))?;
-
-    let passphrase = if status.encrypted() {
-        unlock().map_err(ask_failed)?
-    } else {
-        eprintln!("{PLAIN_KEYS}");
-        choose().map_err(ask_failed)?
-    };
-    let own = load_identity(key_file)?.id();
-    let report = match mode {
-        RootMode::Phrase => {
-            let phrase = typed_phrase()?;
-            store
-                .phrase_rotate(own, issued_at, &passphrase, &phrase)
-                .map_err(refuse_phrase)?
-        }
-        _ => store
-            .rotate(own, issued_at, &passphrase)
-            .map_err(|error| match error {
-                Error::NextNotOnDevice { dir } => anyhow!(no_next(&dir)),
-                error => refuse(error),
-            })?,
-    };
-    after_rotation(&store, key_file, own, &report)
-}
-
-pub(crate) fn after_rotation(
-    store: &RootStore,
-    key_file: &Path,
-    own: NodeId,
-    report: &RotationReport,
-) -> Result<()> {
-    println!("{}", report_text(report));
-
-    let path = std::path::absolute(proof_path(key_file))?;
-    let replaced = refresh_own(store, key_file, own).map_err(refuse_proof)?;
-    let own_proof = match (replaced, installed(&path, Some(own))?) {
-        (true, _) => OwnProof::Replaced,
-        (false, Some(_)) => OwnProof::NoCertificate,
-        (false, None) => OwnProof::NoProof,
-    };
-    if replaced {
-        drop_outdated_list(key_file, &DeviceProof::load(&path).map_err(refuse_proof)?)?;
-        if let Some(list) = seed_list(store, key_file, own)? {
-            eprintln!("{}", seeded_notice(&list));
-        }
-        seed_bundle(store, key_file, own).map_err(refuse)?;
-        beside(key_file).seed_relays(store, own).map_err(refuse)?;
-    }
-    eprintln!("{}", own_text(own_proof, &path));
-    if let Some(bundle) = store.rotation_bundle().map_err(refuse)? {
-        let mode = store.mode().map_err(refuse)?;
-        eprintln!("{}", next_steps(&bundle, own, mode));
-    }
-    Ok(())
+    tokio::task::spawn_blocking(move || rotate::rotate(&dir, &key_file, issued_at, yes, mode))
+        .await?
 }
 
 async fn root_bundle(
