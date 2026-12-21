@@ -100,6 +100,10 @@ impl RelayLists {
             .collect()
     }
 
+    pub(crate) fn holds(&self, pack: &RelayPack) -> bool {
+        self.log == pack.log && self.admitted == pack.admitted && self.revoked == pack.revoked
+    }
+
     pub(crate) fn load(files: &ListFiles) -> Result<Option<Self>> {
         let Some(bytes) = read_file(&files.trust, MAX_TRUST_BYTES)? else {
             return Ok(None);
@@ -165,7 +169,11 @@ impl RelayLists {
                 version(stored.revoked.as_ref()),
                 version(pack.revoked.as_ref()),
             );
-            if new < old {
+            let kept = |held: &RevocationList| {
+                let brought = pack.revoked.as_ref();
+                brought.is_some_and(|new| held.nodes().iter().all(|node| new.contains(node)))
+            };
+            if new < old || !stored.revoked.as_ref().is_none_or(kept) {
                 return Err(Error::RevocationListNotNewer {
                     held: old,
                     found: new,

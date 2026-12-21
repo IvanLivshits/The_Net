@@ -38,7 +38,7 @@ use crate::{
     recover::{self, RecoveryKit},
     registry::{Entry, Registry},
     relay::{
-        OwnRelayState, OwnRelays, RelayKey,
+        OwnRelayState, OwnRelays, RelayKey, control,
         guests::{self, Guest},
         net::{Guard, Relays},
     },
@@ -444,17 +444,31 @@ impl Node {
     /// to take it. With no answer in that time it removes the file and returns
     /// [`Error::RelayNotRunning`]: do not show the invite then.
     pub async fn announce_invite(&self, invite: &Invite) -> Result<()> {
-        let Some((key, base)) = &self.own_relay else {
+        let Some((named, _)) = invite.relay() else {
             return Ok(());
         };
-        if invite.relay().is_none_or(|(pin, _)| pin != pin_of(key)) {
-            return Ok(());
-        }
         let until = guests::now() + Invite::LIFETIME.as_secs();
-        let (guest, base) = (Guest::of(&invite.guest_token(), until), base.clone());
-        tokio::task::spawn_blocking(move || guests::announce(&base, guest, guests::ANSWER))
-            .await
-            .unwrap_or(Err(Error::RelayNotRunning))
+        let guest = Guest::of(&invite.guest_token(), until);
+        if let Some((_, base)) = self
+            .own_relay
+            .as_ref()
+            .filter(|own| named == pin_of(&own.0))
+        {
+            let base = base.clone();
+            let announcing =
+                tokio::task::spawn_blocking(move || guests::announce(&base, guest, guests::ANSWER));
+            return announcing.await.unwrap_or(Err(Error::RelayNotRunning));
+        }
+        let Some(desk) = self.relays.desk_of(|key| named == pin_of(key)) else {
+            return Ok(());
+        };
+        let bytes = guest.to_bytes();
+        let told = control::tell(&self.endpoint, desk, control::GUEST, &bytes, guests::ANSWER);
+        match told.await {
+            Some(control::TAKEN) => Ok(()),
+            Some(_) => Err(Error::RelayRefusedInvite),
+            None => Err(Error::OwnRelayUnreachable),
+        }
     }
 
     /// One sentence for the person while the node is paused. It names no command and no

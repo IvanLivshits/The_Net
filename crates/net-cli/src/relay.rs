@@ -140,6 +140,12 @@ pub const NEVER_RAN: &str = "This machine has run no relay yet. Start one with `
 pub const NOT_RUNNING: &str = "The invite names the relay of this machine, and the relay does not run. \
      A new device could not reach this machine through it, so no invite was shown. \
      Start `net relay serve` in another terminal and try again.";
+pub const INVITE_REFUSED: &str = "The invite names a relay on another machine, and that relay holds too many live invites. \
+     A new device could not reach this machine through it, so no invite was shown. \
+     An invite ends after 10 minutes: try again then.";
+pub const INVITE_NOT_TOLD: &str = "The invite names a relay on another machine, and that relay did not answer. \
+     A new device could not reach this machine through it, so no invite was shown. \
+     Look at `net relay status` on the relay machine and try again.";
 
 fn reach_lines(status: &RelayStatus) -> Vec<String> {
     let addresses: Vec<String> = status.addresses.iter().map(ToString::to_string).collect();

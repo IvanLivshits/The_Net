@@ -6,8 +6,8 @@ use std::{
 use iroh::Watcher;
 
 use super::{
-    AddressRecord, OwnRelayState, OwnRelays,
-    guests::now,
+    AddressRecord, OwnRelayState, OwnRelays, control,
+    guests::{Guest, now},
     join_tests::{copy, hosted, join, new_device, relay_only},
     net_tests::{Device, LIMIT, World, event, online, pass, until},
     publish::PortMapping,
@@ -906,4 +906,111 @@ async fn a_relay_without_the_root_keys_serves_the_admitted_devices_and_learns_ch
     assert_eq!((lists.devices, lists.revoked_version), (2, 1));
     assert!(server.serves(laptop.id()) && server.serves(tablet.id()));
     server.shutdown().await;
+}
+
+struct FarRelay {
+    server: RelayServer,
+    machine: Locations,
+    known: OwnRelays,
+}
+
+async fn far_relay(world: &World) -> FarRelay {
+    let list = world.list(&[7]);
+    let machine = relay_machine(world);
+    let port = free_port();
+    bring_the_pack(world, &machine);
+    let mut config = RelayServerConfig::relay_only(secret(7), machine.clone());
+    config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    config.port = port;
+    config.addresses = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
+    let server = RelayServer::spawn(config).await.unwrap();
+    let record = machine.own_relay_record().unwrap().unwrap();
+    let known = world.known(&list, &[record]);
+    FarRelay {
+        server,
+        machine,
+        known,
+    }
+}
+
+#[tokio::test]
+async fn a_new_device_pairs_through_a_relay_without_the_root_keys() {
+    let world = World::new("server-far-pair");
+    let laptop = world.device("laptop");
+    let far = far_relay(&world).await;
+    let host = Node::bind_adjusted(
+        laptop.config(Discovery::OwnRelays, far.known.clone()),
+        relay_only(),
+    )
+    .await
+    .unwrap();
+    online(&host).await;
+
+    let mut hosting = hosted(&host, &world.dir.file("root"));
+    let invite = copy(hosting.invite());
+    assert_eq!(
+        invite.relay().map(|(_, address)| address),
+        Some(address(&far.server))
+    );
+    host.announce_invite(hosting.invite()).await.unwrap();
+    assert!(!far.machine.proof_file().exists() && !far.machine.key_file.exists());
+
+    let config = new_device(&world, "tablet", std::slice::from_ref(&invite));
+    let new = Node::bind_adjusted(config, relay_only()).await.unwrap();
+    let proof = join(&mut hosting, &new, &invite).await.unwrap();
+
+    assert_eq!(proof.cert().node(), new.id());
+    assert!(!far.server.refused(new.id()));
+    assert_eq!(far.server.guest_ends().len(), 1);
+
+    let desk = |node: &Node| {
+        let id = iroh::PublicKey::from_bytes(far.server.key().as_bytes()).unwrap();
+        let url = format!("https://{}", address(&far.server)).parse().unwrap();
+        let address = iroh::EndpointAddr::new(id).with_relay_url(url);
+        (node.endpoint().clone(), address)
+    };
+    let tell = async |node: &Node, kind: u8, payload: Vec<u8>| {
+        let (endpoint, address) = desk(node);
+        control::tell(&endpoint, address, kind, &payload, LIMIT).await
+    };
+    let guest = |seed: u8, until: u64| Guest::of(&format!("token {seed}"), until).to_bytes();
+
+    let by_the_guest = tell(&new, control::GUEST, guest(1, now() + 60).to_vec()).await;
+    assert_eq!(by_the_guest, None);
+    assert_eq!(far.server.guest_ends().len(), 1);
+
+    let far_end = now() + 24 * 60 * 60;
+    let long = tell(&host, control::GUEST, guest(2, far_end).to_vec()).await;
+    assert_eq!(long, Some(control::TAKEN));
+    let ends = far.server.guest_ends();
+    assert_eq!(ends.len(), 2);
+    assert!(
+        ends.iter()
+            .all(|end| *end <= now() + Invite::LIFETIME.as_secs())
+    );
+
+    for (kind, payload) in [
+        (control::GUEST, vec![1, 2, 3]),
+        (control::GUEST, Vec::new()),
+        (0x7f, guest(3, now() + 60).to_vec()),
+        (control::PACK, b"TNRP".to_vec()),
+    ] {
+        assert_eq!(tell(&host, kind, payload).await, Some(control::REFUSED));
+    }
+    assert_eq!(far.server.guest_ends().len(), 2);
+
+    for seed in 10..(8 + super::server::MAX_GUESTS as u8) {
+        let taken = tell(&host, control::GUEST, guest(seed, now() + 60).to_vec()).await;
+        assert_eq!(taken, Some(control::TAKEN), "{seed}");
+    }
+    let one_more = hosted(&host, &world.dir.file("root"));
+    let full = host.announce_invite(one_more.invite()).await.unwrap_err();
+    assert!(matches!(full, Error::RelayRefusedInvite), "{full}");
+
+    far.server.shutdown().await;
+    let silent = host.announce_invite(one_more.invite()).await;
+    assert!(
+        matches!(silent, Err(Error::OwnRelayUnreachable) | Ok(())),
+        "{silent:?}"
+    );
 }

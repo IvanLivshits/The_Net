@@ -34,7 +34,7 @@ impl Guest {
         }
     }
 
-    fn to_bytes(self) -> [u8; LENGTH] {
+    pub(crate) fn to_bytes(self) -> [u8; LENGTH] {
         let mut bytes = [0u8; LENGTH];
         bytes[0] = VERSION;
         bytes[1..33].copy_from_slice(&self.digest);
@@ -43,7 +43,7 @@ impl Guest {
     }
 
     #[cfg(any(feature = "relay", test))]
-    fn from_bytes(bytes: &[u8]) -> Option<Self> {
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; LENGTH] = bytes.try_into().ok()?;
         let (digest, until) = bytes[1..].split_at(32);
         (bytes[0] == VERSION).then_some(Self {

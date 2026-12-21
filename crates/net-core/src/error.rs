@@ -633,6 +633,12 @@ pub enum Error {
     #[error("the relay of this machine does not run, so it did not take the invite")]
     RelayNotRunning,
 
+    /// The invite names a relay on another machine, and that relay answered but did not
+    /// take the invite: it holds as many live invites as it can. A new device could not
+    /// reach this machine through the relay, so the invite was not shown.
+    #[error("the relay did not take the invite: it holds too many live invites")]
+    RelayRefusedInvite,
+
     /// The bytes are not an admitted list.
     #[error("the bytes are not an admitted list: {0}")]
     InvalidAdmittedList(&'static str),

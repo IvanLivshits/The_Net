@@ -238,6 +238,15 @@ impl Locations {
         Ok(record.cloned())
     }
 
+    pub(crate) fn holds_relay_pack(&self, pack: &RelayPack) -> bool {
+        let lists = self.relay_lists().ok().flatten();
+        let relays = self
+            .trusted_log()
+            .and_then(|log| OwnRelays::load(&self.relays_file(), &self.addresses_file(), &log));
+        lists.is_some_and(|lists| lists.holds(pack))
+            && relays.is_ok_and(|relays| relays.list() == Some(pack.relays()))
+    }
+
     fn trusted_log(&self) -> Result<KeyLog> {
         match DeviceProof::load(&self.proof_file()) {
             Ok(proof) => Ok(proof.log().clone()),

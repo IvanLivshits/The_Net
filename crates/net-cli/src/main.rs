@@ -1885,6 +1885,8 @@ async fn announce(node: &Node, invite: &Invite) -> Result<()> {
         .await
         .map_err(|error| match error {
             Error::RelayNotRunning => anyhow!(relay::NOT_RUNNING),
+            Error::RelayRefusedInvite => anyhow!(relay::INVITE_REFUSED),
+            Error::OwnRelayUnreachable => anyhow!(relay::INVITE_NOT_TOLD),
             other => other.into(),
         })
 }
