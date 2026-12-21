@@ -10,7 +10,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{PASSPHRASE, TempDir, names, of_a_running_node, secret};
+use super::{PASSPHRASE, TempDir, names, of_a_running_node, only_the_key_is_left, secret};
 use crate::{
     bridge::IdentityState,
     qr::{QUIET_ZONE, of_invite},
@@ -379,7 +379,7 @@ async fn a_revoked_device_is_refused_on_both_sides() {
         device(PairFailure::DeviceRevoked)
     );
     assert_eq!(desk.ended().await, root(PairFailure::DeviceRevoked));
-    assert_eq!(names(&tablet.dir.0), ["node.key"]);
+    only_the_key_is_left(&tablet.dir.0).await;
     assert_eq!(desk.dir.small().devices().unwrap().len(), 1);
 }
 
