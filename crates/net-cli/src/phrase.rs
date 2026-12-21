@@ -17,8 +17,9 @@ use crate::{
     passphrase::{choose, unlock},
     phrase,
     quorum::{self, ask_phrase, collect, phrase_env, repeated, typed_phrase},
-    refuse, refuse_check,
+    refuse,
     reset::{read_line, typed},
+    root::refuse_check,
     rotate::{self, PLAIN_KEYS, no_next},
     status,
 };

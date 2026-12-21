@@ -27,8 +27,8 @@ use crate::{
     quorum::typed_phrase,
     recover, refuse,
     reset::read_line,
+    root::vacant,
     rotate::NO_BUNDLE,
-    vacant,
 };
 
 pub const WAITING: &str = "Waiting for the new machine. Stop with Ctrl-C.";
