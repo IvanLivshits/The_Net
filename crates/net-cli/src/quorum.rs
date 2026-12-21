@@ -15,19 +15,19 @@ use net_core::{
 use zeroize::Zeroizing;
 
 use crate::{
-    after_rotation, ask_failed, bind,
+    ask_failed, bind,
     clock::seconds_since_epoch,
     context::{NodeArgs, load_identity},
-    made_phrase, online,
+    online,
     pair::{confirmed, stdin_lines},
     pair_output::CLOCK,
     passphrase::{choose, unlock},
-    phrase::{self, root_store},
+    phrase::{self, made_phrase, root_store},
     print_events,
     proof::require_services,
     quorum, refuse,
     reset::{read_line, typed},
-    rotate::{self, PLAIN_KEYS, no_next},
+    rotate::{self, PLAIN_KEYS, after_rotation, no_next},
 };
 
 pub const ENV: &str = "NET_RECOVERY_PHRASE";

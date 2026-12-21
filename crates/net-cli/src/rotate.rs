@@ -1,8 +1,29 @@
-use std::path::Path;
+use std::{
+    io::{IsTerminal, stdin},
+    path::Path,
+};
 
-use net_core::{DeviceCert, DeviceProof, Error, NodeId, RootMode, RotationBundle, RotationReport};
+use anyhow::{Result, anyhow, bail};
+use net_core::{
+    DeviceCert, DeviceProof, Error, NodeId, RootMode, RootStore, RotationBundle, RotationReport,
+};
 
-use crate::{output::proof_text, reset::typed};
+use crate::{
+    ask_failed,
+    context::load_identity,
+    devices::seeded_notice,
+    output::proof_text,
+    passphrase::{choose, unlock},
+    phrase::{refuse_phrase, root_store},
+    proof::{
+        beside, drop_outdated_list, installed, proof_path, refresh_own, refuse_proof, seed_bundle,
+        seed_list,
+    },
+    quorum::typed_phrase,
+    refuse,
+    reset::{read_line, typed},
+    rotate,
+};
 
 pub const EXPLANATION: &str = "Your devices get new certificates. Until they catch up,\n\
      devices that miss this rotation are not accepted by this machine.";
@@ -223,6 +244,79 @@ pub fn not_caught_up(error: &anyhow::Error) -> String {
     format!(
         "warning: the root directory could not be checked for a new proof of this machine: {error:#}"
     )
+}
+
+pub(crate) fn rotate(
+    dir: &Path,
+    key_file: &Path,
+    issued_at: u64,
+    yes: bool,
+    mode: RootMode,
+) -> Result<()> {
+    let store = root_store(dir);
+    let status = store.status().map_err(refuse)?;
+    if mode == RootMode::Stored && !status.next_on_device() {
+        bail!(no_next(dir));
+    }
+    rotate::permitted(yes, stdin().is_terminal(), || {
+        eprint!("{}", rotate::question());
+        read_line(stdin().lock())
+    })
+    .map_err(|refusal| anyhow!(refusal))?;
+
+    let passphrase = if status.encrypted() {
+        unlock().map_err(ask_failed)?
+    } else {
+        eprintln!("{PLAIN_KEYS}");
+        choose().map_err(ask_failed)?
+    };
+    let own = load_identity(key_file)?.id();
+    let report = match mode {
+        RootMode::Phrase => {
+            let phrase = typed_phrase()?;
+            store
+                .phrase_rotate(own, issued_at, &passphrase, &phrase)
+                .map_err(refuse_phrase)?
+        }
+        _ => store
+            .rotate(own, issued_at, &passphrase)
+            .map_err(|error| match error {
+                Error::NextNotOnDevice { dir } => anyhow!(no_next(&dir)),
+                error => refuse(error),
+            })?,
+    };
+    after_rotation(&store, key_file, own, &report)
+}
+
+pub(crate) fn after_rotation(
+    store: &RootStore,
+    key_file: &Path,
+    own: NodeId,
+    report: &RotationReport,
+) -> Result<()> {
+    println!("{}", report_text(report));
+
+    let path = std::path::absolute(proof_path(key_file))?;
+    let replaced = refresh_own(store, key_file, own).map_err(refuse_proof)?;
+    let own_proof = match (replaced, installed(&path, Some(own))?) {
+        (true, _) => OwnProof::Replaced,
+        (false, Some(_)) => OwnProof::NoCertificate,
+        (false, None) => OwnProof::NoProof,
+    };
+    if replaced {
+        drop_outdated_list(key_file, &DeviceProof::load(&path).map_err(refuse_proof)?)?;
+        if let Some(list) = seed_list(store, key_file, own)? {
+            eprintln!("{}", seeded_notice(&list));
+        }
+        seed_bundle(store, key_file, own).map_err(refuse)?;
+        beside(key_file).seed_relays(store, own).map_err(refuse)?;
+    }
+    eprintln!("{}", own_text(own_proof, &path));
+    if let Some(bundle) = store.rotation_bundle().map_err(refuse)? {
+        let mode = store.mode().map_err(refuse)?;
+        eprintln!("{}", next_steps(&bundle, own, mode));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

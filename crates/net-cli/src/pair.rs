@@ -1,28 +1,46 @@
 use std::{
-    io::BufRead,
-    path::Path,
+    io::{BufRead, IsTerminal, stdin},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, SystemTime},
 };
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
-    DeviceName, DeviceProof, DeviceRole, Error, Events, Hosting, NetEvent, NodeId, PairFailure,
-    Passphrase, RootStore,
+    DeviceName, DeviceProof, DeviceRole, Error, Events, Hosting, Invite, NetEvent, Node, NodeId,
+    OwnRelays, PairFailure, Passphrase, RootStore,
 };
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
     time::Instant,
 };
+use zeroize::Zeroizing;
 
 use crate::{
-    clock::issue_time,
+    announce, ask_failed, bind, bind_for,
+    cli::default_root_dir,
+    clock::{issue_time, seconds_since_epoch},
+    context::{NodeArgs, load_identity},
+    devices::seeded_notice,
+    output::install_notice,
+    own_files,
     pair_output::{
-        BAD_NAME, NO_OUTCOME, TOO_LATE, host_refusal, match_question, other_person,
-        rename_question, request_text,
+        BAD_NAME, CLOCK, HAS_PROOF_HERE, INVITE_HINT, NO_OUTCOME, TOO_LATE, WAITING, code_notice,
+        host_refusal, match_question, other_person, pair_refusal, paired_notice, rename_question,
+        request_text, self_notice,
     },
-    proof::{refuse_file, refuse_proof},
-    refuse,
+    passphrase::unlock,
+    phrase::root_store,
+    proof::{
+        installed, proof_path, read_text, refuse_file, refuse_proof, require_reach,
+        require_services, seed_list,
+    },
+    qr::Matrix,
+    refuse, relay,
+    reset::{
+        Files, Moved, forgot, join_failed, previous_owner_hint, question, read_line, report,
+        reset_for_join,
+    },
 };
 
 pub const LIFETIME: Duration = Duration::from_secs(600);
@@ -306,6 +324,224 @@ pub fn not_revoked(
 
 pub fn deadline(from: Instant) -> Instant {
     from + LIFETIME
+}
+
+pub(crate) async fn pair_invite(
+    root_dir: Option<PathBuf>,
+    args: NodeArgs,
+    role: DeviceRole,
+    qr: Option<bool>,
+) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    let (root, key) = (dir.clone(), args.key_file.clone());
+    let passphrase =
+        tokio::task::spawn_blocking(move || prepare_root(&root, &key, issued_at)).await??;
+
+    let node = bind(args).await?;
+    let issuer = issuer(root_store(&dir), passphrase, issued_at, SystemTime::now);
+    let hosted = Hosted {
+        role,
+        admit: not_revoked(root_store(&dir)),
+        issuer,
+        record: recorder(root_store(&dir)),
+    };
+    let result = invite(&node, hosted, qr).await;
+    node.close().await;
+    eprintln!("{}", paired_notice(&result?));
+    Ok(())
+}
+
+pub(crate) fn prepare_root(
+    dir: &Path,
+    key_file: &Path,
+    issued_at: u64,
+) -> Result<Option<Passphrase>> {
+    let store = root_store(dir);
+    store.status().map_err(refuse)?;
+    require_services(key_file)?;
+    let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
+    let identity = load_identity(key_file)?;
+    own_files(dir, key_file, identity.id());
+    let path = std::path::absolute(proof_path(key_file))?;
+
+    let own = Own {
+        store: &store,
+        dir,
+        node: identity.id(),
+        path: &path,
+        issued_at,
+        passphrase: passphrase.as_ref(),
+    };
+    if let Some(proof) = own_proof(&own, || host_name(ROOT_FALLBACK))? {
+        eprintln!("{}", self_notice(&proof));
+    }
+    if let Some(list) = seed_list(&store, key_file, identity.id())? {
+        eprintln!("{}", seeded_notice(&list));
+    }
+    Ok(passphrase)
+}
+
+pub(crate) struct Hosted<A, I, R> {
+    role: DeviceRole,
+    admit: A,
+    issuer: I,
+    record: R,
+}
+
+pub(crate) async fn invite(
+    node: &Node,
+    hosted: Hosted<
+        impl Fn(NodeId) -> Result<(), Error> + Send + Sync + 'static,
+        impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error> + Send + Sync + 'static,
+        impl Fn(&DeviceProof) -> Result<(), Error> + Send + Sync + 'static,
+    >,
+    qr: Option<bool>,
+) -> Result<DeviceName> {
+    let events = node.events();
+    let until = deadline(tokio::time::Instant::now());
+    node.own_relay_ready().await;
+    let hosting = node
+        .host_invite(hosted.role, hosted.admit, hosted.issuer, hosted.record)
+        .map_err(refuse_pair)?;
+    if hosting.invite().is_local_only() {
+        eprintln!("{}", Invite::LOCAL_ONLY);
+    }
+    announce(node, hosting.invite()).await?;
+    let text = hosting.invite().to_text();
+    let code = match qr {
+        Some(invert) => Zeroizing::new(Matrix::of(&text)?.draw(invert)),
+        None => Zeroizing::new(String::new()),
+    };
+    println!("{}", *text);
+    eprint!("{}", *code);
+    eprintln!("{INVITE_HINT}\n{WAITING}");
+
+    let mut lines = stdin_lines();
+    let console = Console {
+        lines: &mut lines,
+        discard_early: stdin().is_terminal(),
+        say: |text: &str| eprint!("{text}"),
+    };
+    host(hosting, events, until, console).await
+}
+
+pub(crate) async fn pair_join(
+    args: NodeArgs,
+    text: Zeroizing<String>,
+    name: Option<DeviceName>,
+    reset: Option<ResetFirst>,
+) -> Result<()> {
+    let path = std::path::absolute(proof_path(&args.key_file))?;
+    let (key, target) = (args.key_file.clone(), path.clone());
+    let (invite, name, moved) =
+        tokio::task::spawn_blocking(move || join_inputs(&key, &target, text, name, reset))
+            .await??;
+
+    let joined = join_and_install(args, &invite, name).await;
+    match (joined, moved) {
+        (Ok(proof), moved) => {
+            eprintln!("{}", install_notice(&proof, &path));
+            if let Some(hint) = moved.as_ref().and_then(previous_owner_hint) {
+                eprintln!("{hint}");
+            }
+            Ok(())
+        }
+        (Err(error), Some(moved)) => bail!(join_failed(&error, &moved)),
+        (Err(error), None) => Err(error),
+    }
+}
+
+pub(crate) async fn join_and_install(
+    args: NodeArgs,
+    invite: &Invite,
+    name: DeviceName,
+) -> Result<DeviceProof> {
+    let node = bind_for(args, std::slice::from_ref(invite)).await?;
+    let mut events = node.events();
+    let joined = node
+        .join(invite, name, |code| eprintln!("{}", code_notice(code)))
+        .await;
+    if joined.is_ok() && without_relay_list(&mut events).await {
+        eprintln!("{}\n{}", OwnRelays::NOT_TAKEN, relay::HOW_TO_BRING);
+    }
+    node.close().await;
+    joined.map_err(|error| match pair_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => refuse_proof(error),
+    })
+}
+
+pub(crate) async fn without_relay_list(events: &mut Events) -> bool {
+    let mut found = false;
+    while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, events.next()).await {
+        found |= matches!(event, NetEvent::RelayListNotTaken { .. });
+    }
+    found
+}
+
+pub(crate) struct ResetFirst {
+    pub(crate) yes: bool,
+    pub(crate) root: PathBuf,
+}
+
+pub(crate) fn join_inputs(
+    key_file: &Path,
+    path: &Path,
+    text: Zeroizing<String>,
+    name: Option<DeviceName>,
+    reset: Option<ResetFirst>,
+) -> Result<(Invite, DeviceName, Option<Moved>)> {
+    let text = if *text == "-" {
+        Zeroizing::new(read_text(stdin().lock())?)
+    } else {
+        text
+    };
+    let invite = Invite::parse(&text).map_err(refuse_pair)?;
+    let invites = std::slice::from_ref(&invite);
+
+    if !key_file.try_exists()? {
+        require_reach(key_file, invites)?;
+    }
+    let identity = load_identity(key_file)?;
+    let moved = match reset {
+        Some(ResetFirst { yes, root }) => {
+            let files = Files {
+                key: key_file,
+                proof: path,
+                root: &root,
+            };
+            let ready = || require_reach(key_file, invites);
+            let moved = reset_for_join(&files, ready, yes, stdin().is_terminal(), |owner| {
+                eprint!("{}", question(owner));
+                read_line(stdin().lock())
+            })?;
+            if let Some(moved) = &moved {
+                println!("{}", report(&moved.reset));
+                eprintln!("{}", forgot(moved.owner));
+            }
+            moved
+        }
+        None => {
+            if installed(path, Some(identity.id()))?.is_some() {
+                bail!(HAS_PROOF_HERE);
+            }
+            require_reach(key_file, invites)?;
+            None
+        }
+    };
+    let name = match name {
+        Some(name) => name,
+        None => host_name(NEW_FALLBACK)?,
+    };
+    Ok((invite, name, moved))
+}
+
+pub(crate) fn refuse_pair(error: Error) -> anyhow::Error {
+    match pair_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => error.into(),
+    }
 }
 
 #[cfg(test)]

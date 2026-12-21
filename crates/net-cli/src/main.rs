@@ -14,6 +14,7 @@ mod quorum;
 mod recover;
 mod relay;
 mod reset;
+mod root;
 mod rotate;
 mod services;
 mod status;
@@ -25,17 +26,14 @@ use std::net::SocketAddr;
 use std::{
     io::{IsTerminal, stdin},
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    AddressRecord, DeviceName, DeviceProof, DeviceRole, Error, Events, Invite, NetEvent, Node,
-    NodeId, OwnRelays, PairFailure, Passphrase, PersonId, PublicServices, RecoveryKit,
-    RecoveryPhrase, RelayKey, RelayList, RelayPack, RelaySecret, RootMode, RootSlot, RootStore,
-    RotationReport,
+    AddressRecord, DeviceProof, Error, Events, Invite, NetEvent, Node, NodeId, PairFailure,
+    PublicServices, RelayKey, RelayList, RelayPack, RelaySecret,
 };
 #[cfg(feature = "relay")]
 use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
@@ -50,49 +48,28 @@ use crate::{
     clock::seconds_since_epoch,
     context::{NodeArgs, key_file, load_identity, node_args, open_directories, secret_dirs},
     devices::{devices_refusal, revoke_refusal, seeded_notice},
-    input::read_backups,
     output::{
-        IMPORT_NEEDS_TERMINAL, THIS_DEVICE_IS_REVOKED, access_line, backup_notice,
-        backup_passphrase_refusal, current_route_text, dial_event_line, dial_refusal,
-        ends_the_node, event_line, export_warning, file_exists, identity_exists, import_notice,
-        import_prompt, input_refusal, install_notice, open_directory_warning, passphrase_refusal,
-        peer_line, person_line, ping_line, relay_addresses_not_kept, root_refusal, save_refusal,
-        stale_question, status_text,
+        THIS_DEVICE_IS_REVOKED, access_line, current_route_text, dial_event_line, dial_refusal,
+        ends_the_node, event_line, open_directory_warning, passphrase_refusal, peer_line,
+        person_line, ping_line, root_refusal, save_refusal,
     },
-    pair::{
-        Console, NEW_FALLBACK, Own, ROOT_FALLBACK, confirmed, deadline, host, host_name, issuer,
-        not_revoked, own_proof, recorder, stdin_lines, unlocked,
-    },
-    pair_output::{
-        CLOCK, HAS_PROOF_HERE, INVITE_HINT, WAITING, code_notice, pair_refusal, paired_notice,
-        self_notice,
-    },
-    passphrase::{PassphraseError, choose, choose_backup, unlock, unlock_backup},
-    phrase::{init_notice, new_phrase, no_next_file, phrase_refusal, root_store},
+    pair::unlocked,
+    pair_output::CLOCK,
+    passphrase::{PassphraseError, unlock},
+    phrase::root_store,
     proof::{
-        beside, catch_up, choose_services, chosen_services, drop_outdated_list, installed,
-        join_config, node_config, proof_path, read_text, refresh_own, refuse_proof, require_reach,
-        require_services, seed_bundle, seed_list,
+        beside, catch_up, choose_services, chosen_services, installed, join_config, node_config,
+        proof_path, require_reach, require_services,
     },
-    qr::Matrix,
-    quorum::{
-        approve_shares, ask_phrase, collect, lost_phrase_rotate, phrase_env, quorum_rotate,
-        refuse_quorum, typed_phrase,
-    },
-    recover::{
-        DROP_QUESTION, HELPED, KEEP_NEEDS_TERMINAL, NOT_CONFIRMED, candidates, candidates_table,
-        confirm_question, help_hint, help_refusal, kept, kit_line, recover_refusal,
-        recovered_notice,
-    },
-    reset::{
-        Asking, Files, Moved, OldKey, REVOKE_QUESTION, ROOT_KEYS_STAY, forgot, join_failed, no_key,
-        offers_to_revoke, owner, permitted, previous_owner_hint, question, read_line, report,
-        reset_for_join, revoke_failed, revoke_hint, revoked_here, settle_old_key,
-    },
-    rotate::{
-        NO_BUNDLE, OwnProof, PLAIN_KEYS, bundle_notice, caught_up, next_steps, no_device, no_next,
-        not_caught_up, own_text, pick, report_text, rotation_refusal,
-    },
+    quorum::approve_shares,
+    recover::help_refusal,
+    reset::read_line,
+    rotate::{caught_up, not_caught_up, rotation_refusal},
+};
+#[cfg(feature = "relay")]
+use crate::{
+    pair::{Own, ROOT_FALLBACK, host_name, own_proof},
+    pair_output::self_notice,
 };
 
 const MAIN_STACK: usize = 8 * 1024 * 1024;
@@ -179,8 +156,8 @@ async fn run() -> Result<()> {
             node.close().await;
             result
         }
-        Cmd::Root { cmd: RootCmd::Init } => root_init(cli.root_dir).await,
-        Cmd::Root { cmd: RootCmd::Show } => root_show(cli.root_dir).await,
+        Cmd::Root { cmd: RootCmd::Init } => root::root_init(cli.root_dir).await,
+        Cmd::Root { cmd: RootCmd::Show } => root::root_show(cli.root_dir).await,
         Cmd::Root {
             cmd: RootCmd::Status,
         } => {
@@ -194,7 +171,9 @@ async fn run() -> Result<()> {
                     true => Some(load_identity(&key_file)?.id()),
                     false => None,
                 };
-                let status = store.recovery_status(own, now).map_err(refuse_check)?;
+                let status = store
+                    .recovery_status(own, now)
+                    .map_err(root::refuse_check)?;
                 anyhow::Ok(status::status_text(&status, now))
             })
             .await??;
@@ -207,7 +186,7 @@ async fn run() -> Result<()> {
             },
         } => {
             let node = node_args(cli.root_dir, cli.key_file, cli.relay, cli.port);
-            if phrase_check(node).await? {
+            if phrase::phrase_check(node).await? {
                 println!("{}", status::MATCHES);
                 Ok(())
             } else {
@@ -219,21 +198,22 @@ async fn run() -> Result<()> {
             cmd: RootCmd::Export { out: Some(out), .. },
         } => {
             let dir = std::path::absolute(cli.root_dir.unwrap_or_else(default_root_dir))?;
-            let notice = tokio::task::spawn_blocking(move || export_file(&dir, &out)).await??;
+            let notice =
+                tokio::task::spawn_blocking(move || root::export_file(&dir, &out)).await??;
             eprintln!("{notice}");
             Ok(())
         }
         Cmd::Root {
             cmd: RootCmd::Export { next, .. },
-        } => root_export(cli.root_dir, export_slot(next)).await,
+        } => root::root_export(cli.root_dir, export_slot(next)).await,
         Cmd::Root {
             cmd: RootCmd::Import { expect, from, yes },
-        } => root_import(cli.root_dir, expect, from, yes).await,
+        } => root::root_import(cli.root_dir, expect, from, yes).await,
         Cmd::Root {
             cmd: RootCmd::Rotate { yes, lost_phrase },
         } => {
             let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
-            root_rotate(cli.root_dir, node, yes, lost_phrase).await
+            root::root_rotate(cli.root_dir, node, yes, lost_phrase).await
         }
         Cmd::Root {
             cmd:
@@ -260,12 +240,14 @@ async fn run() -> Result<()> {
             let key_file = key_file(cli.key_file);
             let dir = std::path::absolute(cli.root_dir.unwrap_or_else(default_root_dir))?;
             let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-            tokio::task::spawn_blocking(move || phrase_start(&dir, &key_file, issued_at, yes))
-                .await?
+            tokio::task::spawn_blocking(move || {
+                phrase::phrase_start(&dir, &key_file, issued_at, yes)
+            })
+            .await?
         }
         Cmd::Root {
             cmd: RootCmd::Bundle { device, out },
-        } => root_bundle(cli.root_dir, device, out).await,
+        } => root::root_bundle(cli.root_dir, device, out).await,
         Cmd::Device {
             cmd:
                 DeviceCmd::Issue {
@@ -292,7 +274,7 @@ async fn run() -> Result<()> {
                 bail!(help_refusal(PairFailure::NoOwnProof));
             }
             let node = bind(args).await?;
-            let result = help_recover(&node).await;
+            let result = recover::help_recover(&node).await;
             node.close().await;
             eprintln!("{}", result?);
             Ok(())
@@ -307,11 +289,11 @@ async fn run() -> Result<()> {
         } => {
             let node = node_args(cli.root_dir, cli.key_file, cli.relay, cli.port);
             let invites = invites.into_iter().map(Zeroizing::new).collect();
-            root_recover(node, invites, name, keep_all).await
+            recover::root_recover(node, invites, name, keep_all).await
         }
         Cmd::Device {
             cmd: DeviceCmd::Reset { yes },
-        } => device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
+        } => reset::device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
         Cmd::Devices { offline } => {
             let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
             devices::devices(cli.root_dir, node, offline).await
@@ -326,7 +308,7 @@ async fn run() -> Result<()> {
         } => {
             let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
             let qr = qr.then_some(qr_invert);
-            pair_invite(cli.root_dir, node, device_role(limited), qr).await
+            pair::pair_invite(cli.root_dir, node, device_role(limited), qr).await
         }
         Cmd::Pair {
             cmd:
@@ -339,836 +321,9 @@ async fn run() -> Result<()> {
         } => {
             let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
             let root = std::path::absolute(cli.root_dir.unwrap_or_else(default_root_dir))?;
-            let reset = reset.then_some(ResetFirst { yes, root });
-            pair_join(node, Zeroizing::new(invite), name, reset).await
+            let reset = reset.then_some(pair::ResetFirst { yes, root });
+            pair::pair_join(node, Zeroizing::new(invite), name, reset).await
         }
-    }
-}
-
-async fn root_init(root_dir: Option<PathBuf>) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let store = root_store(&dir);
-    let target = dir.clone();
-
-    let id = tokio::task::spawn_blocking(move || init(&store, &target)).await??;
-    println!("{id}");
-    eprintln!("{}", init_notice(&dir));
-    Ok(())
-}
-
-fn init(store: &RootStore, dir: &Path) -> Result<PersonId> {
-    vacant(store, dir)?;
-    let env = phrase_env(std::env::var(quorum::ENV));
-    if env.is_none() && !stdin().is_terminal() {
-        bail!(phrase::INIT_NEEDS_TERMINAL);
-    }
-    let given = env
-        .map(|text| ask_phrase(Some(text), rpassword::prompt_password))
-        .transpose()
-        .map_err(|refusal| anyhow!(refusal))?;
-    let passphrase = choose().map_err(ask_failed)?;
-    let phrase = match given {
-        Some(phrase) => phrase,
-        None => made_phrase(phrase::notice)?,
-    };
-    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    store
-        .init_with_phrase(&passphrase, &phrase, now)
-        .map_err(refuse)
-}
-
-fn refuse_check(error: Error) -> anyhow::Error {
-    match error {
-        Error::InvalidCheckFile { path } => {
-            anyhow!("{}: {}", path.display(), status::BAD_CHECK_FILE)
-        }
-        other => refuse_quorum(other),
-    }
-}
-
-async fn phrase_check(args: NodeArgs) -> Result<bool> {
-    let dir = std::path::absolute(&args.root_dir)?;
-    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    let root = dir.clone();
-    let asked = tokio::task::spawn_blocking(move || {
-        let store = root_store(&root);
-        match store.mode().map_err(refuse)? {
-            RootMode::Stored => bail!(status::NO_PHRASE),
-            RootMode::Phrase => {
-                let phrase = typed_phrase()?;
-                let matches = store.check_phrase(&phrase, now).map_err(refuse_check)?;
-                Ok(Err(matches))
-            }
-            RootMode::Quorum => {
-                let passphrase = unlock().map_err(ask_failed)?;
-                store.load_current(Some(&passphrase)).map_err(refuse)?;
-                Ok(Ok((Arc::new(passphrase), typed_phrase()?)))
-            }
-        }
-    });
-    let (passphrase, phrase) = match asked.await?? {
-        Err(matches) => return Ok(matches),
-        Ok(asked) => asked,
-    };
-    let (_, collected) = collect(args, &dir, passphrase).await?;
-    tokio::task::spawn_blocking(move || {
-        root_store(&dir)
-            .quorum_check_phrase(&phrase, collected, now)
-            .map_err(refuse_check)
-    })
-    .await?
-}
-
-pub(crate) fn made_phrase(
-    notice: fn(&RecoveryPhrase) -> Zeroizing<String>,
-) -> Result<RecoveryPhrase> {
-    new_phrase(
-        phrase_env(std::env::var(quorum::ENV)),
-        stdin().is_terminal(),
-        RecoveryPhrase::generate,
-        notice,
-        |text| println!("{text}"),
-        rpassword::prompt_password,
-    )
-    .map_err(|refusal| anyhow!(refusal))
-}
-
-fn refuse_phrase(error: Error) -> anyhow::Error {
-    match phrase_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse(error),
-    }
-}
-
-fn phrase_start(dir: &Path, key_file: &Path, issued_at: u64, yes: bool) -> Result<()> {
-    let store = root_store(dir);
-    let status = store.status().map_err(refuse)?;
-    match store.mode().map_err(refuse)? {
-        RootMode::Phrase => bail!(phrase::ALREADY),
-        RootMode::Quorum => bail!(quorum::ALREADY),
-        RootMode::Stored if !status.next_on_device() => bail!(no_next(dir)),
-        RootMode::Stored => {}
-    }
-    phrase::start_permitted(yes, stdin().is_terminal(), || {
-        eprint!("{}", phrase::start_question());
-        read_line(stdin().lock())
-    })
-    .map_err(|refusal| anyhow!(refusal))?;
-
-    let passphrase = if status.encrypted() {
-        unlock().map_err(ask_failed)?
-    } else {
-        eprintln!("{PLAIN_KEYS}");
-        choose().map_err(ask_failed)?
-    };
-    let phrase = made_phrase(phrase::notice)?;
-    let own = load_identity(key_file)?.id();
-    let report = store
-        .phrase_start(own, issued_at, &passphrase, &phrase)
-        .map_err(refuse_phrase)?;
-    after_rotation(&store, key_file, own, &report)?;
-    println!("{}", phrase::STARTED);
-    Ok(())
-}
-
-async fn root_show(root_dir: Option<PathBuf>) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let store = root_store(&dir);
-
-    match tokio::task::spawn_blocking(move || store.status()).await? {
-        Ok(status) => {
-            println!("{}", status_text(&status, &dir));
-            Ok(())
-        }
-        Err(error) => Err(refuse(error)),
-    }
-}
-
-async fn root_export(root_dir: Option<PathBuf>, slot: RootSlot) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let store = root_store(&dir);
-
-    let text = tokio::task::spawn_blocking(move || export(&store, slot)).await??;
-    eprintln!("{}", export_warning(slot));
-    println!("{}", text.as_str());
-    Ok(())
-}
-
-fn export(store: &RootStore, slot: RootSlot) -> Result<Zeroizing<String>> {
-    if slot == RootSlot::Next
-        && let Some(refusal) = no_next_file(store.mode().map_err(refuse)?)
-    {
-        bail!(refusal);
-    }
-    match store.export(slot, None) {
-        Err(Error::PassphraseRequired) => {
-            let passphrase = unlock().map_err(ask_failed)?;
-            store.export(slot, Some(&passphrase)).map_err(refuse)
-        }
-        other => other.map_err(refuse),
-    }
-}
-
-fn export_file(dir: &Path, out: &Path) -> Result<String> {
-    let store = root_store(dir);
-    let status = store.status().map_err(refuse)?;
-    if status.mode() == RootMode::Quorum {
-        return Err(refuse(Error::NoBackupInQuorumMode {
-            dir: dir.to_path_buf(),
-        }));
-    }
-    if out.try_exists()? {
-        bail!(file_exists(out));
-    }
-    let passphrase = match status.encrypted() {
-        true => Some(unlock().map_err(ask_failed)?),
-        false => None,
-    };
-    store.load_current(passphrase.as_ref()).map_err(refuse)?;
-    let backup_passphrase = choose_backup().map_err(backup_ask_failed)?;
-    store
-        .export_backup(out, passphrase.as_ref(), &backup_passphrase)
-        .map_err(refuse)?;
-    Ok(backup_notice(out, status.mode()))
-}
-
-fn backup_ask_failed(error: PassphraseError) -> anyhow::Error {
-    anyhow!(backup_passphrase_refusal(&error))
-}
-
-fn import_file(
-    store: &RootStore,
-    dir: &Path,
-    file: &Path,
-    expect: Option<&PersonId>,
-    yes: bool,
-) -> Result<PersonId> {
-    vacant(store, dir)?;
-    let info = store.backup_info(file).map_err(refuse)?;
-    reset::typed(
-        "yes",
-        IMPORT_NEEDS_TERMINAL,
-        yes,
-        stdin().is_terminal(),
-        || {
-            eprint!("{}", stale_question(&info));
-            read_line(stdin().lock())
-        },
-    )
-    .map_err(|refusal| anyhow!(refusal))?;
-    let backup_passphrase = unlock_backup().map_err(backup_ask_failed)?;
-    let passphrase = choose().map_err(ask_failed)?;
-    store
-        .import_backup(file, &backup_passphrase, expect, &passphrase)
-        .map_err(refuse)
-}
-
-async fn root_import(
-    root_dir: Option<PathBuf>,
-    expect: Option<PersonId>,
-    from: Option<PathBuf>,
-    yes: bool,
-) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let store = root_store(&dir);
-    let target = dir.clone();
-
-    let id = tokio::task::spawn_blocking(move || match from {
-        Some(file) => import_file(&store, &target, &file, expect.as_ref(), yes),
-        None => import(&store, &target, expect.as_ref()),
-    })
-    .await??;
-    println!("{id}");
-    eprintln!("{}", import_notice(&dir));
-    Ok(())
-}
-
-fn import(store: &RootStore, dir: &Path, expect: Option<&PersonId>) -> Result<PersonId> {
-    vacant(store, dir)?;
-
-    let input = stdin();
-    let terminal = input.is_terminal();
-    let backups = read_backups(input.lock(), |slot| {
-        if terminal {
-            eprintln!("{}", import_prompt(slot));
-        }
-    })
-    .map_err(|error| anyhow!(input_refusal(&error)))?;
-    let passphrase = choose().map_err(ask_failed)?;
-
-    store
-        .import(backups.current(), backups.next(), expect, &passphrase)
-        .map_err(refuse)
-}
-
-async fn root_rotate(
-    root_dir: Option<PathBuf>,
-    node: NodeArgs,
-    yes: bool,
-    lost_phrase: bool,
-) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    let (store, key_file) = (root_store(&dir), node.key_file.clone());
-    let mode = tokio::task::spawn_blocking(move || store.mode())
-        .await?
-        .map_err(refuse)?;
-    match (lost_phrase, mode) {
-        (true, RootMode::Quorum) => return lost_phrase_rotate(node, dir, issued_at, yes).await,
-        (true, RootMode::Phrase) => bail!(quorum::LOST_IN_PHRASE_MODE),
-        (true, RootMode::Stored) => bail!(quorum::LOST_NEEDS_QUORUM),
-        (false, RootMode::Quorum) => return quorum_rotate(node, dir, issued_at, yes).await,
-        (false, _) => {}
-    }
-    tokio::task::spawn_blocking(move || rotate(&dir, &key_file, issued_at, yes, mode)).await?
-}
-
-fn rotate(dir: &Path, key_file: &Path, issued_at: u64, yes: bool, mode: RootMode) -> Result<()> {
-    let store = root_store(dir);
-    let status = store.status().map_err(refuse)?;
-    if mode == RootMode::Stored && !status.next_on_device() {
-        bail!(no_next(dir));
-    }
-    rotate::permitted(yes, stdin().is_terminal(), || {
-        eprint!("{}", rotate::question());
-        read_line(stdin().lock())
-    })
-    .map_err(|refusal| anyhow!(refusal))?;
-
-    let passphrase = if status.encrypted() {
-        unlock().map_err(ask_failed)?
-    } else {
-        eprintln!("{PLAIN_KEYS}");
-        choose().map_err(ask_failed)?
-    };
-    let own = load_identity(key_file)?.id();
-    let report = match mode {
-        RootMode::Phrase => {
-            let phrase = typed_phrase()?;
-            store
-                .phrase_rotate(own, issued_at, &passphrase, &phrase)
-                .map_err(refuse_phrase)?
-        }
-        _ => store
-            .rotate(own, issued_at, &passphrase)
-            .map_err(|error| match error {
-                Error::NextNotOnDevice { dir } => anyhow!(no_next(&dir)),
-                error => refuse(error),
-            })?,
-    };
-    after_rotation(&store, key_file, own, &report)
-}
-
-pub(crate) fn after_rotation(
-    store: &RootStore,
-    key_file: &Path,
-    own: NodeId,
-    report: &RotationReport,
-) -> Result<()> {
-    println!("{}", report_text(report));
-
-    let path = std::path::absolute(proof_path(key_file))?;
-    let replaced = refresh_own(store, key_file, own).map_err(refuse_proof)?;
-    let own_proof = match (replaced, installed(&path, Some(own))?) {
-        (true, _) => OwnProof::Replaced,
-        (false, Some(_)) => OwnProof::NoCertificate,
-        (false, None) => OwnProof::NoProof,
-    };
-    if replaced {
-        drop_outdated_list(key_file, &DeviceProof::load(&path).map_err(refuse_proof)?)?;
-        if let Some(list) = seed_list(store, key_file, own)? {
-            eprintln!("{}", seeded_notice(&list));
-        }
-        seed_bundle(store, key_file, own).map_err(refuse)?;
-        beside(key_file).seed_relays(store, own).map_err(refuse)?;
-    }
-    eprintln!("{}", own_text(own_proof, &path));
-    if let Some(bundle) = store.rotation_bundle().map_err(refuse)? {
-        let mode = store.mode().map_err(refuse)?;
-        eprintln!("{}", next_steps(&bundle, own, mode));
-    }
-    Ok(())
-}
-
-async fn root_bundle(
-    root_dir: Option<PathBuf>,
-    wanted: String,
-    out: Option<PathBuf>,
-) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let target = out.clone();
-    let proof =
-        tokio::task::spawn_blocking(move || bundled(&dir, &wanted, target.as_deref())).await??;
-    eprintln!("{}", bundle_notice(&proof, out.as_deref()));
-    if out.is_none() {
-        println!("{proof}");
-    }
-    Ok(())
-}
-
-fn bundled(dir: &Path, wanted: &str, out: Option<&Path>) -> Result<DeviceProof> {
-    if let Some(path) = out
-        && path.try_exists()?
-    {
-        bail!(file_exists(path));
-    }
-    let Some(bundle) = root_store(dir).rotation_bundle().map_err(refuse)? else {
-        bail!(NO_BUNDLE);
-    };
-    let node = pick(wanted, &bundle).map_err(|reason| anyhow!(no_device(&reason)))?;
-    let proof = bundle
-        .proof_for(node)
-        .ok_or_else(|| anyhow!(no_device(&rotate::NoDevice::Unknown(wanted.to_string()))))?;
-    if let Some(path) = out {
-        proof.save(path).map_err(not_saved)?;
-    }
-    Ok(proof)
-}
-
-async fn device_reset(root_dir: Option<PathBuf>, key_file: PathBuf, yes: bool) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    tokio::task::spawn_blocking(move || reset_device(&dir, &key_file, yes)).await?
-}
-
-fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
-    if !key_file.try_exists()? {
-        bail!(no_key(key_file));
-    }
-    let proof_file = proof_path(key_file);
-    let owner = owner(&proof_file);
-    let terminal = stdin().is_terminal();
-    permitted(yes, terminal, || {
-        eprint!("{}", question(owner));
-        read_line(stdin().lock())
-    })
-    .map_err(|refusal| anyhow!(refusal))?;
-
-    let reset = beside(key_file).reset_device().map_err(refuse)?;
-    println!("{}", report(&reset));
-    eprintln!("{}", forgot(owner));
-    if dir.try_exists()? {
-        eprintln!("{ROOT_KEYS_STAY}");
-    }
-
-    let asking = Asking {
-        interactive: offers_to_revoke(terminal, yes),
-        revoke: || {
-            eprint!("{REVOKE_QUESTION}");
-            read_line(stdin().lock()).is_some_and(|line| confirmed(&line))
-        },
-        passphrase: |store: &RootStore| unlocked(store, || unlock().map_err(ask_failed)),
-    };
-    let settled = settle_old_key(&root_store(dir), owner, &reset, asking);
-    match (settled, reset.old_node()) {
-        (Ok(OldKey::Revoked(list)), Some(old)) => eprintln!("{}", revoked_here(old, &list)),
-        (Ok(OldKey::NotRevoked { here }), Some(old)) => eprintln!("{}", revoke_hint(old, here)),
-        (Err(error), Some(old)) => {
-            let error = match error.downcast::<Error>() {
-                Ok(error) => refuse(error),
-                Err(error) => error,
-            };
-            bail!(revoke_failed(old, &error));
-        }
-        (Err(error), None) => return Err(error),
-        (Ok(_), _) => {}
-    }
-    Ok(())
-}
-
-async fn pair_invite(
-    root_dir: Option<PathBuf>,
-    args: NodeArgs,
-    role: DeviceRole,
-    qr: Option<bool>,
-) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    let (root, key) = (dir.clone(), args.key_file.clone());
-    let passphrase =
-        tokio::task::spawn_blocking(move || prepare_root(&root, &key, issued_at)).await??;
-
-    let node = bind(args).await?;
-    let issuer = issuer(root_store(&dir), passphrase, issued_at, SystemTime::now);
-    let hosted = Hosted {
-        role,
-        admit: not_revoked(root_store(&dir)),
-        issuer,
-        record: recorder(root_store(&dir)),
-    };
-    let result = invite(&node, hosted, qr).await;
-    node.close().await;
-    eprintln!("{}", paired_notice(&result?));
-    Ok(())
-}
-
-fn prepare_root(dir: &Path, key_file: &Path, issued_at: u64) -> Result<Option<Passphrase>> {
-    let store = root_store(dir);
-    store.status().map_err(refuse)?;
-    require_services(key_file)?;
-    let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
-    let identity = load_identity(key_file)?;
-    own_files(dir, key_file, identity.id());
-    let path = std::path::absolute(proof_path(key_file))?;
-
-    let own = Own {
-        store: &store,
-        dir,
-        node: identity.id(),
-        path: &path,
-        issued_at,
-        passphrase: passphrase.as_ref(),
-    };
-    if let Some(proof) = own_proof(&own, || host_name(ROOT_FALLBACK))? {
-        eprintln!("{}", self_notice(&proof));
-    }
-    if let Some(list) = seed_list(&store, key_file, identity.id())? {
-        eprintln!("{}", seeded_notice(&list));
-    }
-    Ok(passphrase)
-}
-
-struct Hosted<A, I, R> {
-    role: DeviceRole,
-    admit: A,
-    issuer: I,
-    record: R,
-}
-
-async fn invite(
-    node: &Node,
-    hosted: Hosted<
-        impl Fn(NodeId) -> Result<(), Error> + Send + Sync + 'static,
-        impl Fn(NodeId, DeviceRole, DeviceName) -> Result<DeviceProof, Error> + Send + Sync + 'static,
-        impl Fn(&DeviceProof) -> Result<(), Error> + Send + Sync + 'static,
-    >,
-    qr: Option<bool>,
-) -> Result<DeviceName> {
-    let events = node.events();
-    let until = deadline(tokio::time::Instant::now());
-    node.own_relay_ready().await;
-    let hosting = node
-        .host_invite(hosted.role, hosted.admit, hosted.issuer, hosted.record)
-        .map_err(refuse_pair)?;
-    if hosting.invite().is_local_only() {
-        eprintln!("{}", Invite::LOCAL_ONLY);
-    }
-    announce(node, hosting.invite()).await?;
-    let text = hosting.invite().to_text();
-    let code = match qr {
-        Some(invert) => Zeroizing::new(Matrix::of(&text)?.draw(invert)),
-        None => Zeroizing::new(String::new()),
-    };
-    println!("{}", *text);
-    eprint!("{}", *code);
-    eprintln!("{INVITE_HINT}\n{WAITING}");
-
-    let mut lines = stdin_lines();
-    let console = Console {
-        lines: &mut lines,
-        discard_early: stdin().is_terminal(),
-        say: |text: &str| eprint!("{text}"),
-    };
-    host(hosting, events, until, console).await
-}
-
-async fn help_recover(node: &Node) -> Result<&'static str> {
-    let mut events = node.events();
-    let until = deadline(tokio::time::Instant::now());
-    node.own_relay_ready().await;
-    let mut hosting = node.host_recovery().map_err(|error| match error {
-        Error::PairFailed(reason) => anyhow!(help_refusal(reason)),
-        other => other.into(),
-    })?;
-    if hosting.invite().is_local_only() {
-        eprintln!("{}", Invite::LOCAL_ONLY);
-    }
-    announce(node, hosting.invite()).await?;
-    println!("{}", *hosting.invite().to_text());
-    eprintln!(
-        "{}
-{}",
-        help_hint(hosting.root_seq()),
-        recover::WAITING
-    );
-
-    let mut lines = stdin_lines();
-    let request = hosting
-        .request()
-        .await
-        .map_err(|reason| anyhow!(help_refusal(reason)))?;
-    let peer = request.peer();
-    if stdin().is_terminal() {
-        while lines.try_recv().is_ok() {}
-    }
-    eprintln!("{}", recover::request_text(peer, request.code()));
-    eprint!("{}", recover::QUESTION);
-    match tokio::time::timeout_at(until, lines.recv()).await {
-        Ok(Some(line)) if confirmed(&line) => request.approve(),
-        Ok(_) => request.reject(),
-        Err(_) => {
-            eprintln!("{}", recover::TOO_LATE);
-            request.reject();
-        }
-    }
-    loop {
-        let waiting = tokio::time::timeout(pair::OUTCOME_TIMEOUT, events.next());
-        match waiting.await {
-            Ok(Some(NetEvent::RecoveryHelped { peer: helped })) if helped == peer => {
-                return Ok(HELPED);
-            }
-            Ok(Some(NetEvent::PairFailed {
-                peer: failed,
-                reason,
-            })) if failed == peer => bail!(help_refusal(reason)),
-            Ok(Some(_)) => {}
-            _ => bail!(recover::NO_OUTCOME),
-        }
-    }
-}
-
-fn refuse_recover(error: Error) -> anyhow::Error {
-    match recover_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse_pair(error),
-    }
-}
-
-async fn root_recover(
-    args: NodeArgs,
-    texts: Vec<Zeroizing<String>>,
-    name: Option<DeviceName>,
-    keep_all: bool,
-) -> Result<()> {
-    let dir = std::path::absolute(&args.root_dir)?;
-    let path = std::path::absolute(proof_path(&args.key_file))?;
-    let key = args.key_file.clone();
-    let (root, target) = (dir.clone(), path.clone());
-    let (invites, name) = tokio::task::spawn_blocking(move || {
-        if !keep_all && !stdin().is_terminal() {
-            bail!(KEEP_NEEDS_TERMINAL);
-        }
-        vacant(&root_store(&root), &root)?;
-        let invites = texts
-            .iter()
-            .map(|text| Invite::parse(text).map_err(refuse_recover))
-            .collect::<Result<Vec<Invite>>>()?;
-        if !key.try_exists()? {
-            require_reach(&key, &invites)?;
-        }
-        let identity = load_identity(&key)?;
-        if installed(&target, Some(identity.id()))?.is_some() {
-            bail!(recover::HAS_PROOF);
-        }
-        require_reach(&key, &invites)?;
-        let name = match name {
-            Some(name) => name,
-            None => host_name(ROOT_FALLBACK)?,
-        };
-        Ok((invites, name))
-    })
-    .await??;
-
-    let node = bind_for(args.clone(), &invites).await?;
-    let own = node.id();
-    let mut kits = Vec::with_capacity(invites.len());
-    for invite in &invites {
-        let helper = invite.root();
-        let asked = node
-            .recover(invite, |code| {
-                eprintln!("{}", recover::code_notice(helper, code));
-            })
-            .await;
-        match asked {
-            Ok(kit) => {
-                eprintln!("{}", kit_line(&kit));
-                kits.push(kit);
-            }
-            Err(error) => {
-                node.close().await;
-                return Err(refuse_recover(error));
-            }
-        }
-    }
-    node.close().await;
-    drop(invites);
-
-    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    let key = args.key_file;
-    tokio::task::spawn_blocking(move || {
-        recover_here(&dir, &key, &path, own, kits, name, keep_all, issued_at)
-    })
-    .await?
-}
-
-#[allow(clippy::too_many_arguments)]
-fn recover_here(
-    dir: &Path,
-    key_file: &Path,
-    path: &Path,
-    own: NodeId,
-    kits: Vec<RecoveryKit>,
-    name: DeviceName,
-    keep_all: bool,
-    issued_at: u64,
-) -> Result<()> {
-    let store = root_store(dir);
-    let phrase = typed_phrase()?;
-    let plan = store
-        .recovery_plan(kits, own, &phrase)
-        .map_err(refuse_recover)?;
-    drop(phrase);
-
-    eprintln!("{}", candidates_table(plan.candidates()));
-    let found = candidates(plan.candidates());
-    let keep = if keep_all {
-        found.iter().map(|candidate| candidate.node).collect()
-    } else {
-        eprint!("{DROP_QUESTION}");
-        let line = read_line(stdin().lock()).unwrap_or_default();
-        let keep = kept(&found, &line).map_err(|refusal| anyhow!(refusal))?;
-        eprint!("{}", confirm_question(keep.len(), found.len() - keep.len()));
-        if !read_line(stdin().lock()).is_some_and(|line| confirmed(&line)) {
-            bail!(NOT_CONFIRMED);
-        }
-        keep
-    };
-
-    let passphrase = choose().map_err(ask_failed)?;
-    let before = plan.mode();
-    let records = plan.address_records().to_vec();
-    let report = store
-        .recover(plan, &keep, name, issued_at, &passphrase)
-        .map_err(refuse_recover)?;
-
-    let bundle = store.rotation_bundle().map_err(refuse)?;
-    let proof = bundle
-        .and_then(|bundle| bundle.proof_for(own))
-        .ok_or_else(|| anyhow!(NO_BUNDLE))?;
-    proof.install(path, &own).map_err(refuse_proof)?;
-    own_files(dir, key_file, own);
-    if let Err(error) = beside(key_file).keep_records(&records) {
-        eprintln!("{}", relay_addresses_not_kept(&error));
-    }
-    let after = store.mode().map_err(refuse)?;
-    eprintln!("{}", recovered_notice(&report, before, after, dir));
-    Ok(())
-}
-
-async fn pair_join(
-    args: NodeArgs,
-    text: Zeroizing<String>,
-    name: Option<DeviceName>,
-    reset: Option<ResetFirst>,
-) -> Result<()> {
-    let path = std::path::absolute(proof_path(&args.key_file))?;
-    let (key, target) = (args.key_file.clone(), path.clone());
-    let (invite, name, moved) =
-        tokio::task::spawn_blocking(move || join_inputs(&key, &target, text, name, reset))
-            .await??;
-
-    let joined = join_and_install(args, &invite, name).await;
-    match (joined, moved) {
-        (Ok(proof), moved) => {
-            eprintln!("{}", install_notice(&proof, &path));
-            if let Some(hint) = moved.as_ref().and_then(previous_owner_hint) {
-                eprintln!("{hint}");
-            }
-            Ok(())
-        }
-        (Err(error), Some(moved)) => bail!(join_failed(&error, &moved)),
-        (Err(error), None) => Err(error),
-    }
-}
-
-async fn join_and_install(
-    args: NodeArgs,
-    invite: &Invite,
-    name: DeviceName,
-) -> Result<DeviceProof> {
-    let node = bind_for(args, std::slice::from_ref(invite)).await?;
-    let mut events = node.events();
-    let joined = node
-        .join(invite, name, |code| eprintln!("{}", code_notice(code)))
-        .await;
-    if joined.is_ok() && without_relay_list(&mut events).await {
-        eprintln!("{}\n{}", OwnRelays::NOT_TAKEN, relay::HOW_TO_BRING);
-    }
-    node.close().await;
-    joined.map_err(|error| match pair_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse_proof(error),
-    })
-}
-
-async fn without_relay_list(events: &mut Events) -> bool {
-    let mut found = false;
-    while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, events.next()).await {
-        found |= matches!(event, NetEvent::RelayListNotTaken { .. });
-    }
-    found
-}
-
-struct ResetFirst {
-    yes: bool,
-    root: PathBuf,
-}
-
-fn join_inputs(
-    key_file: &Path,
-    path: &Path,
-    text: Zeroizing<String>,
-    name: Option<DeviceName>,
-    reset: Option<ResetFirst>,
-) -> Result<(Invite, DeviceName, Option<Moved>)> {
-    let text = if *text == "-" {
-        Zeroizing::new(read_text(stdin().lock())?)
-    } else {
-        text
-    };
-    let invite = Invite::parse(&text).map_err(refuse_pair)?;
-    let invites = std::slice::from_ref(&invite);
-
-    if !key_file.try_exists()? {
-        require_reach(key_file, invites)?;
-    }
-    let identity = load_identity(key_file)?;
-    let moved = match reset {
-        Some(ResetFirst { yes, root }) => {
-            let files = Files {
-                key: key_file,
-                proof: path,
-                root: &root,
-            };
-            let ready = || require_reach(key_file, invites);
-            let moved = reset_for_join(&files, ready, yes, stdin().is_terminal(), |owner| {
-                eprint!("{}", question(owner));
-                read_line(stdin().lock())
-            })?;
-            if let Some(moved) = &moved {
-                println!("{}", report(&moved.reset));
-                eprintln!("{}", forgot(moved.owner));
-            }
-            moved
-        }
-        None => {
-            if installed(path, Some(identity.id()))?.is_some() {
-                bail!(HAS_PROOF_HERE);
-            }
-            require_reach(key_file, invites)?;
-            None
-        }
-    };
-    let name = match name {
-        Some(name) => name,
-        None => host_name(NEW_FALLBACK)?,
-    };
-    Ok((invite, name, moved))
-}
-
-fn refuse_pair(error: Error) -> anyhow::Error {
-    match pair_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => error.into(),
     }
 }
 
@@ -1176,14 +331,6 @@ pub(crate) fn not_saved(error: Error) -> anyhow::Error {
     match save_refusal(&error) {
         Some(text) => anyhow!(text),
         None => error.into(),
-    }
-}
-
-fn vacant(store: &RootStore, dir: &Path) -> Result<()> {
-    match store.status() {
-        Err(Error::NoRoot { .. }) => Ok(()),
-        Ok(_) => bail!(identity_exists(dir)),
-        Err(error) => Err(refuse(error)),
     }
 }
 
@@ -1316,7 +463,7 @@ async fn relay_key(key_file: PathBuf) -> Result<()> {
     Ok(())
 }
 
-async fn announce(node: &Node, invite: &Invite) -> Result<()> {
+pub(crate) async fn announce(node: &Node, invite: &Invite) -> Result<()> {
     node.announce_invite(invite)
         .await
         .map_err(|error| match error {
@@ -1636,7 +783,7 @@ pub(crate) async fn bind(args: NodeArgs) -> Result<Node> {
     Ok(Node::bind(config).await?)
 }
 
-async fn bind_for(args: NodeArgs, invites: &[Invite]) -> Result<Node> {
+pub(crate) async fn bind_for(args: NodeArgs, invites: &[Invite]) -> Result<Node> {
     let copies = invites
         .iter()
         .map(|invite| Invite::parse(&invite.to_text()))
