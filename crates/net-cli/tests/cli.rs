@@ -5376,7 +5376,7 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
         dial.args(["dial", &root_node]).args(more);
         Running::start(dial)
     };
-    let mut first = dial(&["--count", "1"]);
+    let mut first = dial(&["--count", "3"]);
     assert_eq!(first.ended(), Some(0), "{}\n{}", first.out(), first.err());
     assert!(first.out().contains("connected in"), "{}", first.out());
 
