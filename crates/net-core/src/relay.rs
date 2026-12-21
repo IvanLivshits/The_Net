@@ -795,6 +795,7 @@ pub(crate) mod admitted;
 mod admitted_tests;
 pub(crate) mod control;
 pub(crate) mod lists;
+pub(crate) mod names;
 pub(crate) mod net;
 #[cfg(test)]
 mod store_tests;

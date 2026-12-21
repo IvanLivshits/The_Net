@@ -81,7 +81,7 @@ pub use recover::RecoveryKit;
 pub use relay::{
     AddressRecord, AdmittedList, InvitePlaces, OwnRelayState, OwnRelays, RelayKey, RelayList,
     RelayLists, RelayPack, RelaySecret,
-    reach::{AddressSource, RelayListsStatus, RelayReach, RelayStatus},
+    reach::{AddressSource, RelayListsStatus, RelayNote, RelayReach, RelayStatus},
 };
 #[cfg(feature = "relay")]
 pub use relay::{

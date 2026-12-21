@@ -224,7 +224,8 @@ impl Node {
                     tokio::join!(
                         syncer.clone().watch_files(),
                         syncer.clone().watch_relays(),
-                        syncer.bring_packs()
+                        syncer.clone().bring_packs(),
+                        syncer.report_reach()
                     );
                 }
             }),
@@ -811,6 +812,7 @@ pub(crate) fn own_builder(
         .clear_address_lookup()
         .portmapper_config(PortmapperConfig::Disabled)
         .ca_tls_config(relays.trust())
+        .dns_resolver(relays.names().resolver())
         .hooks(Guard(relays.clone()))
         .secret_key(secret)
         .alpns(vec![ALPN.to_vec()]);

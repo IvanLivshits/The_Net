@@ -40,6 +40,29 @@ Another party, n0, runs the public relays and the public lookup service. A devic
 
 With the choice off, a device contacts no server of another party. It reaches another device only through a relay of your own ([ADR 0011](docs/adr/0011-own-relay.md)): a device that holds your relay list and an address record runs on your relays, whatever the choice is. `net relay serve --address <IP:PORT>` runs your relay and the node of the machine until Ctrl-C, on the machine that holds the root keys. The address is the one that your devices reach the machine at, and you can give up to 4. The relay listens on port 7842, for TCP and for UDP, and `--port` changes it. It serves only your devices, and the new device of a live invite. On first use the command makes the relay key and adds it to your relay list, and it asks for the passphrase for that. While `net relay serve` runs, start `net pair invite` in another terminal: the first command says that it is paused, and it works again when the second ends. `net relay key` prints the key of the relay of a machine and makes it on first use. `net relay add <KEY>` and `net relay remove <KEY>` run on the machine that holds the root keys: they ask for the passphrase and sign a new relay list. `net relay import <LIST> [<RECORD>...]` stores the relay list of the person and the address records of its relays next to the node key, after it checks their signatures. With the choice off and no relay of your own, each command that needs another device stops with one line that names `net services on`, before it asks for a passphrase or changes a file: `listen`, `dial`, `pair invite`, `pair join`, `device help-recover`, `root recover`, `root quorum start`, `root quorum renew` and `root rotate` in quorum mode. `pair join` and `root recover` do not stop when the invite says where the other machine is. `net devices` prints the local table and a note. The [threat model](docs/threat-model.md) has the full list of what the servers see.
 
+### A relay on another machine
+
+A relay can run on a machine that holds no root keys, for example a rented server with a public address. That machine holds the relay key and signed lists. It holds no root key and no device proof.
+
+1. On the relay machine: `net relay key`. It prints the key of the relay, which starts with `tnr_`.
+2. On the machine with the root keys: `net relay add <KEY>`, then `net relay export relay.pack`. The pack holds no secret.
+3. Copy `relay.pack` to the relay machine. There: `net relay import relay.pack`, then `net relay serve --address <IP:PORT>`. The command runs until Ctrl-C.
+4. On the relay machine, in another terminal: `net relay record relay.record`. Copy the file to the machine with the root keys. There: `net relay import relay.record`. Your devices get the record from that machine when they connect to it.
+
+After that the machine with the root keys brings newer lists to the relay by itself, while a command that stays online runs there, for example `net listen`. A new device can pair through the relay.
+
+When you revoke a device: `net device revoke <NAME>`, and then keep `net listen` running on the machine with the root keys until `net relay status` on the relay machine shows the new version of the revocation list. If that machine cannot reach the relay, run `net relay export relay.pack` again, copy the file, and run `net relay import relay.pack` on the relay machine. Until one of the two is done, the relay still serves the revoked device. Your other devices refuse it at once.
+
+`net relay status` shows the addresses of the relay, what it knows about its reach from outside, and on a relay machine the version of each list. The admitted list has the date of its signature. The revocation list and the relay list show the date when the relay received them. A confirmed reach holds for 24 hours without a new report of a device.
+
+IPv6: give the address in brackets, `net relay serve --address [2001:db8::7]:7842`. The relay then listens on IPv4 and IPv6. You can give both addresses, up to 4. The limits:
+
+- Both ends need IPv6. A device on a network without IPv6 cannot reach a relay that has only an IPv6 address. Give an IPv4 address too if the machine has one.
+- An IPv6 address of a home network can change, and the prefix with it. Devices away from home then lose the relay until they meet a device that knows the new address. A server with a fixed address does not have this limit.
+- A home router normally drops incoming IPv6 traffic. Add a rule for the port of the relay on the router.
+- On Windows the relay serves one family on a port. With an IPv6 address from you it serves only IPv6, and the status says so.
+
+
 Wait for connections and answer pings. Stop with Ctrl-C.
 
 ```

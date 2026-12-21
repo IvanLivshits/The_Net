@@ -155,11 +155,17 @@ fn reach_lines(status: &RelayStatus) -> Vec<String> {
         false => format!("address  : {}", addresses.join(", ")),
     }];
     lines.push(match status.reach {
-        RelayReach::Confirmed { by, .. } => {
-            format!("reach    : {} Device: {}", status.reach_text(), by.short())
-        }
-        _ => format!("reach    : {}", status.reach_text()),
+        RelayReach::Confirmed { by, at } => format!(
+            "reach    : {} Device: {}, {}. This holds for 24 hours without a new report.",
+            status.reach.explain(),
+            by.short(),
+            date(at)
+        ),
+        _ => format!("reach    : {}", status.reach.explain()),
     });
+    for note in &status.notes {
+        lines.push(format!("[!] {}", note.explain()));
+    }
     if !status.direct_hint && status.reach != RelayReach::NotReachable {
         lines.push(format!("[!] {}", RelayStatus::NO_DIRECT_HINT));
     }
@@ -185,11 +191,18 @@ pub fn status_text(status: &RelayStatus) -> String {
             date(lists.admitted_signed_at),
             devices(lists.devices)
         ));
+        let received = date(lists.taken_at);
         lines.push(match lists.revoked_version {
             0 => "revoked  : none".to_string(),
-            version => format!("revoked  : version {version}, {}", devices(lists.revoked)),
+            version => format!(
+                "revoked  : version {version}, {}, received {received}",
+                devices(lists.revoked)
+            ),
         });
-        lines.push(format!("lists    : taken {}", date(lists.taken_at)));
+        lines.push(format!(
+            "relays   : version {}, received {received}",
+            lists.relays_version
+        ));
         lines.push(format!("[!] {} {AFTER_A_CHANGE}", RelayStatus::LISTS_LAG));
     }
     if !status.running {
@@ -299,6 +312,7 @@ mod tests {
             direct_hint: true,
             running: true,
             lists: None,
+            notes: Vec::new(),
         }
     }
 
@@ -317,19 +331,23 @@ mod tests {
             revoked_version: 2,
             revoked: 1,
             taken_at: 1_797_941_352,
+            relays_version: 2,
         });
+        only.notes = vec![net_core::RelayNote::Ipv6Only];
         let text = status_text(&only);
         let lines: Vec<&str> = text.lines().skip(2).collect();
         assert_eq!(
             lines,
             [
                 "address  : 203.0.113.7:443",
-                "reach    : The relay uses the addresses that you gave. This relay cannot test them: \
-                 they work if a device of yours on another network connects through it.",
+                "reach    : The relay uses the addresses that you gave. They are not tested yet: \
+                 a device of yours confirms them when it connects from another network.",
+                "[!] The relay has only an IPv6 address for the outside. \
+                 A device on a network without IPv6 cannot reach it.",
                 "mode     : relay only: no root keys and no device proof on this machine",
                 "admitted : version 4, signed 2026-12-21, serves 3 devices",
-                "revoked  : version 2, 1 device",
-                "lists    : taken 2026-12-22",
+                "revoked  : version 2, 1 device, received 2026-12-22",
+                "relays   : version 2, received 2026-12-22",
                 "[!] This relay learns of a new device and of a revoked device from the machine with your root keys, \
                  while that machine is online, or from a file. Until then it serves a device that you revoked. \
                  The lists come while a command that stays online runs on the machine with the root keys, for example `net listen`. \
@@ -346,7 +364,26 @@ mod tests {
         });
         let text = status_text(&none);
         assert!(
-            text.contains("serves 1 device\nrevoked  : none\n"),
+            text.contains("serves 1 device\nrevoked  : none\nrelays   : version 2, received"),
+            "{text}"
+        );
+
+        let mut confirmed = only.clone();
+        let by: net_core::NodeId =
+            "9b84afa7bab14ac8e875b9921ea6b2fe780b4d84918887e0c1b6bedba5e06ce1"
+                .parse()
+                .unwrap();
+        confirmed.reach = RelayReach::Confirmed {
+            by,
+            at: 1_797_941_352,
+        };
+        let text = status_text(&confirmed);
+        assert!(
+            text.contains(&format!(
+                "reach    : A device of yours reached this relay from outside your network. \
+                 Device: {}, 2026-12-22. This holds for 24 hours without a new report.\n",
+                by.short()
+            )),
             "{text}"
         );
     }
@@ -444,7 +481,8 @@ mod tests {
         let text = status_text(&confirmed);
         assert!(
             text.ends_with(&format!(
-                "reach    : A device of yours reached this relay from outside your network. Device: {}",
+                "reach    : A device of yours reached this relay from outside your network. \
+                 Device: {}, 1970-01-01. This holds for 24 hours without a new report.",
                 by.short()
             )),
             "{text}"

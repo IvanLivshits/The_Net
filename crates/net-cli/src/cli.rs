@@ -147,15 +147,15 @@ pub enum RelayCmd {
         key: RelayKey,
     },
     #[cfg(feature = "relay")]
-    #[command(
-        about = "Run the relay of this machine and its node, on the machine with the root keys, until Ctrl-C. \
-                 Here `--port` is the port of the relay, for TCP and for UDP [default: 7842]"
-    )]
+    #[command(about = "Run the relay of this machine and its node, until Ctrl-C. \
+                 On a machine without the root keys it runs the relay alone, with the lists of `net relay import`. \
+                 Here `--port` is the port of the relay, for TCP and for UDP [default: 7842]")]
     Serve {
         #[arg(
             long,
             value_name = "IP:PORT",
-            help = "An address that the devices reach this relay at, up to 4. With it the relay asks no router. \
+            help = "An address that the devices reach this relay at, up to 4. An IPv6 address is in brackets: [2001:db8::7]:7842. \
+                    With an address the relay asks no router. \
                     Without it the relay finds its addresses: a public address of this machine, or a port that it asks the router of this network to open"
         )]
         address: Vec<SocketAddr>,

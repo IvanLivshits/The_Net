@@ -1,8 +1,9 @@
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -11,7 +12,7 @@ use super::{PEER_TIMEOUT, Syncer};
 use crate::{
     id::NodeId,
     relay::{
-        RelayKey,
+        RelayKey, control,
         guests::now,
         reach::{Seen, is_outside, sees_from_outside},
     },
@@ -30,6 +31,9 @@ const SETTLE: Duration = Duration::from_millis(500);
 #[cfg(test)]
 const SETTLE: Duration = Duration::from_millis(50);
 const SETTLE_TRIES: u32 = 10;
+const LOOK: Duration = Duration::from_secs(5);
+const REPORT_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const AGAIN: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Report {
@@ -101,6 +105,43 @@ impl Syncer {
                 })
             })
             .collect()
+    }
+
+    pub(crate) async fn report_reach(self: Arc<Self>) {
+        let here = self.own_relay.as_ref().map(|own| own.0);
+        let mut told: HashMap<RelayKey, (Report, Instant)> = HashMap::new();
+        let mut silent: HashMap<RelayKey, Instant> = HashMap::new();
+        loop {
+            tokio::time::sleep(LOOK).await;
+            if self.own.person().is_none() {
+                continue;
+            }
+            for report in self.seen_from_outside() {
+                let relay = report.relay;
+                let fresh =
+                    |(held, at): &(Report, Instant)| *held == report && at.elapsed() < REPORT_EVERY;
+                let waits = silent.get(&relay).is_some_and(|at| at.elapsed() < AGAIN);
+                if Some(relay) == here || waits || told.get(&relay).is_some_and(fresh) {
+                    continue;
+                }
+                let desks = self.relays.desks(|key| *key == relay);
+                let Some((_, desk)) = desks.into_iter().next() else {
+                    continue;
+                };
+                let bytes = report.to_bytes();
+                let reply =
+                    control::tell(&self.endpoint, desk, control::REACH, &bytes, PEER_TIMEOUT);
+                match reply.await {
+                    Some(_) => {
+                        silent.remove(&relay);
+                        told.insert(relay, (report, Instant::now()));
+                    }
+                    None => {
+                        silent.insert(relay, Instant::now());
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) async fn offer_reach(self: Arc<Self>, conn: Connection) {

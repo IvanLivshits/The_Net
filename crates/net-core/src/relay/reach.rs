@@ -45,7 +45,9 @@ pub enum RelayReach {
         source: AddressSource,
     },
     /// A device of the person reached the relay through its outside address, and that
-    /// device was not on the network of the relay.
+    /// device was not on the network of the relay. The state ends after
+    /// [`RelayReach::CONFIRMED_FOR`], when the relay starts again, and when the address
+    /// changes.
     Confirmed {
         /// The device that reached the relay.
         by: NodeId,
@@ -55,6 +57,9 @@ pub enum RelayReach {
 }
 
 impl RelayReach {
+    /// How long a confirmation holds without a new report of a device: 24 hours.
+    pub const CONFIRMED_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
     /// One sentence for the person. It names no command and no button, and it claims no
     /// more than the relay knows.
     pub fn explain(&self) -> &'static str {
@@ -82,6 +87,67 @@ impl RelayReach {
     }
 }
 
+/// A limit of a relay that the person must know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RelayNote {
+    /// Each outside address of the relay is an IPv6 address.
+    Ipv6Only,
+    /// The relay found the IPv6 address of the machine itself, and it cannot tell that
+    /// the address is a stable one.
+    Ipv6MayChange,
+    /// This system does not serve IPv4 and IPv6 on one port, and the relay serves IPv6.
+    /// It publishes no IPv4 address.
+    Ipv4NotServed,
+    /// The relay does not serve IPv6 on this system. It publishes no IPv6 address.
+    Ipv6NotServed,
+}
+
+impl RelayNote {
+    /// One or two sentences for the person. They name no command and no button.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::Ipv6Only => {
+                "The relay has only an IPv6 address for the outside. \
+                 A device on a network without IPv6 cannot reach it."
+            }
+            Self::Ipv6MayChange => {
+                "The IPv6 address of this machine can change often. \
+                 A device away from this network loses the relay when the address changes, \
+                 until it meets a device that knows the new address."
+            }
+            Self::Ipv4NotServed => {
+                "This system does not serve IPv4 and IPv6 on one port. \
+                 The relay serves only IPv6 and publishes no IPv4 address."
+            }
+            Self::Ipv6NotServed => {
+                "The relay does not serve IPv6 on this system. \
+                 It serves only IPv4 and publishes no IPv6 address."
+            }
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Ipv6Only => "ipv6-only",
+            Self::Ipv6MayChange => "ipv6-may-change",
+            Self::Ipv4NotServed => "ipv4-not-served",
+            Self::Ipv6NotServed => "ipv6-not-served",
+        }
+    }
+
+    fn of(word: &str) -> Option<Self> {
+        [
+            Self::Ipv6Only,
+            Self::Ipv6MayChange,
+            Self::Ipv4NotServed,
+            Self::Ipv6NotServed,
+        ]
+        .into_iter()
+        .find(|note| note.word() == word)
+    }
+}
+
 /// What the relay of this machine says about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayStatus {
@@ -105,6 +171,8 @@ pub struct RelayStatus {
     /// The lists of a relay on a machine without the root keys. `None` for a relay that
     /// reads the registry of the root directory.
     pub lists: Option<RelayListsStatus>,
+    /// The limits of the relay that the person must know. Empty if there is none.
+    pub notes: Vec<RelayNote>,
 }
 
 /// The lists that a relay on a machine without the root keys holds, as numbers for the
@@ -122,8 +190,12 @@ pub struct RelayListsStatus {
     pub revoked_version: u64,
     /// How many devices the revocation list holds.
     pub revoked: usize,
-    /// When the relay machine took the lists from a file, in seconds since 1970.
+    /// When the relay machine received the lists that it holds, from a file or from a
+    /// device, in seconds since 1970 by its own clock. The revocation list and the relay
+    /// list carry no date of their own.
     pub taken_at: u64,
+    /// The version of the relay list.
+    pub relays_version: u64,
 }
 
 impl From<&RelayLists> for RelayListsStatus {
@@ -136,6 +208,7 @@ impl From<&RelayLists> for RelayListsStatus {
             revoked_version: revoked.map_or(0, |list| list.version()),
             revoked: revoked.map_or(0, |list| list.nodes().len()),
             taken_at: lists.taken_at(),
+            relays_version: lists.relays_version(),
         }
     }
 }
@@ -161,43 +234,6 @@ impl RelayStatus {
     pub const LISTS_LAG: &str = "This relay learns of a new device and of a revoked device from the machine with your root keys, \
          while that machine is online, or from a file. Until then it serves a device that you revoked.";
 
-    /// One sentence for the person about the reach of the relay. It is
-    /// [`RelayReach::explain`], except for a relay on a machine without the root keys
-    /// whose addresses are not tested: no device can report to such a relay, so the
-    /// sentence does not promise a confirmation.
-    pub fn reach_text(&self) -> &'static str {
-        match (self.lists.is_some(), self.reach) {
-            (
-                true,
-                RelayReach::NotTested {
-                    source: AddressSource::Person,
-                },
-            ) => {
-                "The relay uses the addresses that you gave. This relay cannot test them: \
-                 they work if a device of yours on another network connects through it."
-            }
-            (
-                true,
-                RelayReach::NotTested {
-                    source: AddressSource::Interface,
-                },
-            ) => {
-                "This machine has a public address. This relay cannot test it: \
-                 it works if a device of yours on another network connects through it."
-            }
-            (
-                true,
-                RelayReach::NotTested {
-                    source: AddressSource::Router,
-                },
-            ) => {
-                "A port is open on your router. This relay cannot test it: \
-                 it works if a device of yours on another network connects through it."
-            }
-            _ => self.reach.explain(),
-        }
-    }
-
     #[cfg(any(feature = "relay", test))]
     fn to_text(&self) -> String {
         let mut lines = vec![
@@ -217,14 +253,19 @@ impl RelayStatus {
         });
         if let Some(lists) = &self.lists {
             lines.push(format!(
-                "lists: {} {} {} {} {} {}",
+                "lists: {} {} {} {} {} {} {}",
                 lists.admitted_version,
                 lists.admitted_signed_at,
                 lists.devices,
                 lists.revoked_version,
                 lists.revoked,
-                lists.taken_at
+                lists.taken_at,
+                lists.relays_version
             ));
+        }
+        if !self.notes.is_empty() {
+            let words: Vec<&str> = self.notes.iter().map(|note| note.word()).collect();
+            lines.push(format!("notes: {}", words.join(" ")));
         }
         for address in &self.addresses {
             lines.push(format!("address: {address}"));
@@ -240,6 +281,7 @@ impl RelayStatus {
         let (mut key, mut port, mut udp_port, mut hint, mut reach) = (None, None, None, None, None);
         let mut addresses = Vec::new();
         let mut lists = None;
+        let mut notes = Vec::new();
         for line in lines {
             let (name, value) = line.split_once(": ")?;
             match name {
@@ -249,6 +291,9 @@ impl RelayStatus {
                 "direct-hint" => hint = Some(yes_or_no(value)?),
                 "state" => reach = Some(reach_of(value)?),
                 "lists" => lists = Some(lists_of(value)?),
+                "notes" => {
+                    notes = value.split(' ').map(RelayNote::of).collect::<Option<_>>()?;
+                }
                 "address" if addresses.len() < MAX_ADDRESSES => addresses.push(value.parse().ok()?),
                 _ => return None,
             }
@@ -262,6 +307,7 @@ impl RelayStatus {
             direct_hint: hint?,
             running: false,
             lists,
+            notes,
         })
     }
 
@@ -304,16 +350,20 @@ fn lists_of(value: &str) -> Option<RelayListsStatus> {
         .split(' ')
         .map(|word| word.parse().ok())
         .collect::<Option<_>>()?;
-    let [
-        version,
-        signed_at,
-        devices,
-        revoked_version,
-        revoked,
-        taken_at,
-    ] = numbers[..]
-    else {
-        return None;
+    let (
+        [
+            version,
+            signed_at,
+            devices,
+            revoked_version,
+            revoked,
+            taken_at,
+        ],
+        relays_version,
+    ) = match numbers[..] {
+        [a, b, c, d, e, f] => ([a, b, c, d, e, f], 0),
+        [a, b, c, d, e, f, relays] => ([a, b, c, d, e, f], relays),
+        _ => return None,
     };
     Some(RelayListsStatus {
         admitted_version: version,
@@ -322,6 +372,7 @@ fn lists_of(value: &str) -> Option<RelayListsStatus> {
         revoked_version,
         revoked: usize::try_from(revoked).ok()?,
         taken_at,
+        relays_version,
     })
 }
 
@@ -471,6 +522,142 @@ pub(crate) fn sees_from_outside(relay: SocketAddr, own: &[IpAddr]) -> bool {
 pub(crate) struct Found {
     pub(crate) addresses: Vec<SocketAddr>,
     pub(crate) source: Option<AddressSource>,
+    pub(crate) notes: Vec<RelayNote>,
+}
+
+#[cfg(any(feature = "relay", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Served {
+    pub(crate) v4: bool,
+    pub(crate) v6: bool,
+}
+
+#[cfg(any(feature = "relay", test))]
+impl Served {
+    pub(crate) const BOTH: Self = Self { v4: true, v6: true };
+    pub(crate) const V4: Self = Self {
+        v4: true,
+        v6: false,
+    };
+}
+
+#[cfg(any(feature = "relay", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnV6 {
+    pub(crate) ip: Ipv6Addr,
+    pub(crate) stable: bool,
+}
+
+#[cfg(any(feature = "relay", test))]
+const TEMPORARY: u8 = 0x01;
+#[cfg(any(feature = "relay", test))]
+const NOT_READY: u8 = 0x20 | 0x40;
+
+#[cfg(any(feature = "relay", test))]
+pub(crate) fn stable_v6(table: &str, routed: Ipv6Addr) -> Option<Ipv6Addr> {
+    let rows: Vec<(Ipv6Addr, u8, u8, &str)> = table
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let ip = u128::from_str_radix(words.next()?, 16).ok()?;
+            let _index = words.next()?;
+            let _prefix = words.next()?;
+            let scope = u8::from_str_radix(words.next()?, 16).ok()?;
+            let flags = u8::from_str_radix(words.next()?, 16).ok()?;
+            Some((Ipv6Addr::from(ip), scope, flags, words.next()?))
+        })
+        .collect();
+    let interface = rows.iter().find(|row| row.0 == routed)?.3;
+    rows.iter()
+        .find(|(ip, scope, flags, name)| {
+            *name == interface
+                && *scope == 0
+                && flags & (TEMPORARY | NOT_READY) == 0
+                && is_outside(IpAddr::V6(*ip))
+        })
+        .map(|row| row.0)
+}
+
+#[cfg(any(feature = "relay", test))]
+const OUTSIDE_V6: (Ipv6Addr, u16) = (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 9);
+#[cfg(any(feature = "relay", test))]
+const V6_TABLE: &str = "/proc/net/if_inet6";
+
+#[cfg(any(feature = "relay", test))]
+pub(crate) fn own_v6() -> Option<OwnV6> {
+    let socket = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect(OUTSIDE_V6).ok()?;
+    let IpAddr::V6(routed) = socket.local_addr().ok()?.ip() else {
+        return None;
+    };
+    if !is_outside(IpAddr::V6(routed)) {
+        return None;
+    }
+    let table = read_limited(Path::new(V6_TABLE), 1024 * 1024).ok();
+    let stable = table
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|table| stable_v6(&table, routed));
+    Some(match stable {
+        Some(ip) => OwnV6 { ip, stable: true },
+        None => OwnV6 {
+            ip: routed,
+            stable: false,
+        },
+    })
+}
+
+#[cfg(any(feature = "relay", test))]
+pub(crate) fn find_with(
+    given: &[SocketAddr],
+    routed: Option<IpAddr>,
+    mapped: Option<std::net::SocketAddrV4>,
+    port: u16,
+    own: Option<OwnV6>,
+    served: Served,
+) -> Found {
+    let mut found = find(given, routed, mapped, port);
+    let own = own.filter(|own| given.is_empty() && is_outside(IpAddr::V6(own.ip)));
+    if let Some(own) = own
+        && served.v6
+        && found.addresses.len() < MAX_ADDRESSES
+    {
+        found.addresses.push(SocketAddr::from((own.ip, port)));
+        found.source = found.source.or(Some(AddressSource::Interface));
+        if !own.stable {
+            found.notes.push(RelayNote::Ipv6MayChange);
+        }
+    }
+    let wanted_v6 = own.is_some() || given.iter().any(SocketAddr::is_ipv6);
+    found.addresses.retain(|address| match address {
+        SocketAddr::V4(_) => served.v4,
+        SocketAddr::V6(_) => served.v6,
+    });
+    if !served.v4 {
+        found.notes.push(RelayNote::Ipv4NotServed);
+    }
+    if !served.v6 && wanted_v6 {
+        found.notes.push(RelayNote::Ipv6NotServed);
+    }
+    let mut outside = found
+        .addresses
+        .iter()
+        .filter(|address| is_outside(address.ip()))
+        .peekable();
+    if outside.peek().is_some() && outside.all(SocketAddr::is_ipv6) {
+        found.notes.push(RelayNote::Ipv6Only);
+    }
+    if !found
+        .addresses
+        .iter()
+        .any(|address| is_outside(address.ip()))
+        && given.is_empty()
+    {
+        found.source = None;
+    }
+    if found.addresses.is_empty() {
+        found.source = None;
+    }
+    found
 }
 
 #[cfg(any(feature = "relay", test))]
@@ -501,12 +688,14 @@ pub(crate) fn find(
         return Found {
             addresses,
             source: Some(AddressSource::Person),
+            notes: Vec::new(),
         };
     }
     if let Some(ip) = routed.filter(|ip| is_outside(*ip)) {
         return Found {
             addresses: vec![SocketAddr::from((ip, port))],
             source: Some(AddressSource::Interface),
+            notes: Vec::new(),
         };
     }
     match mapped.filter(|mapped| is_outside(IpAddr::V4(*mapped.ip()))) {
@@ -515,10 +704,12 @@ pub(crate) fn find(
                 .chain(local)
                 .collect(),
             source: Some(AddressSource::Router),
+            notes: Vec::new(),
         },
         None => Found {
             addresses: local.into_iter().collect(),
             source: None,
+            notes: Vec::new(),
         },
     }
 }
@@ -528,8 +719,9 @@ mod tests {
     use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 
     use super::{
-        AddressSource, Found, RelayListsStatus, RelayReach, RelayStatus, Seen, find, is_outside,
-        running_file, seen_file, sees_from_outside, status_file,
+        AddressSource, Found, OwnV6, RelayListsStatus, RelayNote, RelayReach, RelayStatus, Seen,
+        Served, find, find_with, is_outside, running_file, seen_file, sees_from_outside, stable_v6,
+        status_file,
     };
     use crate::{
         error::Error, fs::testing::TempDir, id::NodeId, relay::testing::relay_key, running::Marker,
@@ -616,12 +808,169 @@ mod tests {
     }
 
     #[test]
+    fn an_ipv6_address_of_the_machine_is_added_and_the_notes_say_its_limits() {
+        let home = Some(ip("192.168.1.139"));
+        let mapped = Some(v4("203.0.113.7:40001"));
+        let v6 = |stable| {
+            Some(OwnV6 {
+                ip: "2001:db8:1:2::7".parse().unwrap(),
+                stable,
+            })
+        };
+        let look = |given: &[&str], routed, mapped, own, served| {
+            let given: Vec<SocketAddr> = given.iter().map(|text| at(text)).collect();
+            let found = find_with(&given, routed, mapped, 7842, own, served);
+            let texts: Vec<String> = found.addresses.iter().map(ToString::to_string).collect();
+            (texts, found.source, found.notes)
+        };
+        let (router, interface, person) = (
+            Some(AddressSource::Router),
+            Some(AddressSource::Interface),
+            Some(AddressSource::Person),
+        );
+        let own = "[2001:db8:1:2::7]:7842".to_string();
+        let local = "192.168.1.139:7842".to_string();
+
+        assert_eq!(
+            look(&[], home, mapped, v6(true), Served::BOTH),
+            (
+                vec!["203.0.113.7:40001".to_string(), local.clone(), own.clone()],
+                router,
+                vec![]
+            )
+        );
+        assert_eq!(
+            look(&[], home, None, v6(true), Served::BOTH),
+            (
+                vec![local.clone(), own.clone()],
+                interface,
+                vec![RelayNote::Ipv6Only]
+            )
+        );
+        assert_eq!(
+            look(&[], home, None, v6(false), Served::BOTH),
+            (
+                vec![local.clone(), own.clone()],
+                interface,
+                vec![RelayNote::Ipv6MayChange, RelayNote::Ipv6Only]
+            )
+        );
+        assert_eq!(
+            look(&[], None, None, v6(true), Served::BOTH),
+            (vec![own.clone()], interface, vec![RelayNote::Ipv6Only])
+        );
+        assert_eq!(
+            look(&[], home, None, v6(true), Served::V4),
+            (vec![local.clone()], None, vec![RelayNote::Ipv6NotServed])
+        );
+        assert_eq!(
+            look(&[], home, None, None, Served::V4),
+            (vec![local.clone()], None, vec![])
+        );
+        let private = Some(OwnV6 {
+            ip: "fd00::7".parse().unwrap(),
+            stable: true,
+        });
+        assert_eq!(
+            look(&[], home, None, private, Served::BOTH),
+            (vec![local.clone()], None, vec![])
+        );
+
+        let given = ["[2001:db8:9::1]:443", "198.51.100.1:443"];
+        assert_eq!(
+            look(&given, home, mapped, v6(false), Served::BOTH),
+            (
+                vec![
+                    "[2001:db8:9::1]:443".to_string(),
+                    "198.51.100.1:443".to_string(),
+                    local.clone()
+                ],
+                person,
+                vec![]
+            )
+        );
+        let only_v6 = Served {
+            v4: false,
+            v6: true,
+        };
+        assert_eq!(
+            look(&given, home, mapped, None, only_v6),
+            (
+                vec!["[2001:db8:9::1]:443".to_string()],
+                person,
+                vec![RelayNote::Ipv4NotServed, RelayNote::Ipv6Only]
+            )
+        );
+        assert_eq!(
+            look(&given[..1], None, None, None, Served::BOTH),
+            (
+                vec!["[2001:db8:9::1]:443".to_string()],
+                person,
+                vec![RelayNote::Ipv6Only]
+            )
+        );
+        assert_eq!(
+            look(&given, home, None, None, Served::V4),
+            (
+                vec!["198.51.100.1:443".to_string(), local],
+                person,
+                vec![RelayNote::Ipv6NotServed]
+            )
+        );
+        for note in [
+            RelayNote::Ipv6Only,
+            RelayNote::Ipv6MayChange,
+            RelayNote::Ipv4NotServed,
+            RelayNote::Ipv6NotServed,
+        ] {
+            let text = note.explain();
+            assert!(text.ends_with('.') && !text.contains("net ") && !text.contains('`'));
+            assert!(
+                !text.contains("router") && !text.contains("port is open"),
+                "{text}"
+            );
+            assert_eq!(RelayNote::of(note.word()), Some(note));
+        }
+        assert_eq!(RelayNote::of("other"), None);
+    }
+
+    #[test]
+    fn the_stable_ipv6_address_of_the_routed_interface_is_picked_from_the_table() {
+        let table = "\
+fe80000000000000ed91fe102bd9121a 03 40 20 80   wlp7s0
+00000000000000000000000000000001 01 80 10 80       lo
+2a0c5a85d500d900d17e2f65d1613700 03 40 00 01   wlp7s0
+20010db8000000000000000000000099 04 40 00 80     eth1
+2a0c5a85d500d90075d72c17663915e0 03 40 00 80   wlp7s0
+a line that is not a row
+";
+        let temporary: std::net::Ipv6Addr =
+            "2a0c:5a85:d500:d900:d17e:2f65:d161:3700".parse().unwrap();
+        let stable: std::net::Ipv6Addr = "2a0c:5a85:d500:d900:75d7:2c17:6639:15e0".parse().unwrap();
+        assert_eq!(stable_v6(table, temporary), Some(stable));
+        assert_eq!(stable_v6(table, stable), Some(stable));
+
+        let only_temporary = "2a0c5a85d500d900d17e2f65d1613700 03 40 00 01   wlp7s0\n";
+        assert_eq!(stable_v6(only_temporary, temporary), None);
+        let not_ready = "\
+2a0c5a85d500d900d17e2f65d1613700 03 40 00 01   wlp7s0
+2a0c5a85d500d90075d72c17663915e0 03 40 00 a0   wlp7s0
+2a0c5a85d500d90075d72c17663915e1 03 40 00 c0   wlp7s0
+fd00000000000000000000000000abcd 03 40 00 80   wlp7s0
+";
+        assert_eq!(stable_v6(not_ready, temporary), None);
+        assert_eq!(stable_v6(table, "2001:db8::1".parse().unwrap()), None);
+        assert_eq!(stable_v6("", temporary), None);
+    }
+
+    #[test]
     fn the_addresses_of_a_relay_come_from_the_person_the_interface_or_the_router() {
         let home = Some(ip("192.168.1.139"));
         let mapped = Some(v4("203.0.113.7:40001"));
         let found = |addresses: &[&str], source| Found {
             addresses: addresses.iter().map(|text| at(text)).collect(),
             source,
+            notes: Vec::new(),
         };
 
         assert_eq!(
@@ -733,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_without_the_root_keys_promises_no_confirmation_and_says_how_its_lists_come() {
+    fn a_relay_without_the_root_keys_says_how_its_lists_come_and_keeps_them_in_its_status() {
         let lists = RelayListsStatus {
             admitted_version: 3,
             admitted_signed_at: 1_700_000_000,
@@ -741,25 +1090,8 @@ mod tests {
             revoked_version: 1,
             revoked: 1,
             taken_at: 1_700_000_500,
+            relays_version: 2,
         };
-        for source in [
-            AddressSource::Router,
-            AddressSource::Interface,
-            AddressSource::Person,
-        ] {
-            let mut only = status(RelayReach::NotTested { source });
-            let with_root = only.reach_text();
-            assert_eq!(with_root, only.reach.explain());
-            only.lists = Some(lists);
-            let text = only.reach_text();
-            assert_ne!(text, with_root);
-            assert!(text.contains("This relay cannot test"), "{text}");
-            assert!(!text.contains("confirm"), "{text}");
-            assert!(text.ends_with('.') && !text.contains("net ") && !text.contains('`'));
-        }
-        let mut inside = status(RelayReach::NotReachable);
-        inside.lists = Some(lists);
-        assert_eq!(inside.reach_text(), RelayReach::NotReachable.explain());
         let text = RelayStatus::LISTS_LAG;
         assert!(
             text.contains("revoked")
@@ -777,8 +1109,23 @@ mod tests {
             source: AddressSource::Person,
         });
         stored.lists = Some(lists);
+        stored.notes = vec![RelayNote::Ipv6MayChange, RelayNote::Ipv6Only];
         stored.store(base).unwrap();
-        assert_eq!(RelayStatus::load(base).unwrap(), Some(stored));
+        assert_eq!(RelayStatus::load(base).unwrap(), Some(stored.clone()));
+
+        let text = stored.to_text();
+        assert!(
+            text.contains("lists: 3 1700000000 2 1 1 1700000500 2\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("notes: ipv6-may-change ipv6-only\n"),
+            "{text}"
+        );
+        let older = text.replace(" 1700000500 2\n", " 1700000500\n");
+        let lists = RelayStatus::from_text(&older).unwrap().lists.unwrap();
+        assert_eq!((lists.taken_at, lists.relays_version), (1_700_000_500, 0));
+        assert!(RelayStatus::from_text(&text.replace("ipv6-only", "ipv7-only")).is_none());
     }
 
     fn status(reach: RelayReach) -> RelayStatus {
@@ -791,6 +1138,7 @@ mod tests {
             direct_hint: false,
             running: false,
             lists: None,
+            notes: Vec::new(),
         }
     }
 

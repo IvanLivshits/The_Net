@@ -141,7 +141,7 @@ Task 4.1.2b makes the relay itself. It has five parts:
 | 3 | The addresses and the address record, the port mapping, the three states of reachability with the check from outside, `net relay status` | done |
 | 4a | A relay on a machine without the root keys: the signed list of admitted node keys, the pack that carries it as a file, `net relay export`, `net relay record`, and `net relay serve` with no root directory | done |
 | 4b | The control endpoint of a relay without the root keys: a new device pairs through such a relay, and the root machine brings it newer lists by the network | done |
-| 4c | IPv6 for the relay, and a time limit for a confirmed reach | open |
+| 4c | IPv6 for the relay, a time limit for a confirmed reach, and the confirmation of a relay without the root keys | done |
 | 5 | The button of the app, the guides and the size of the binary | open |
 
 Decided before the code of 4.1.2b:
@@ -235,6 +235,37 @@ Part 4b as built. It changes three statements of part 4a: the relay machine now 
 - The first pack still comes by a file: before it the relay trusts no one and serves no one, so no device can reach its control endpoint.
 - The reach of such a relay is still not confirmed. That is part 4c.
 - Checked with real processes on localhost: a tablet pairs through the relay process that has no root keys; `net listen` on the root machine brings the lists, and the relay serves the tablet with no file; after `net device revoke` the relay cuts the phone off with no file; an old pack file is refused.
+
+Part 4c as built. With it, part 4.1.2b is complete.
+
+IPv6:
+
+- `iroh-relay` 1.5.0 takes one listen address. Its UDP socket on `[::]` serves both families on each system, because the library clears the IPv6-only flag. Its TCP socket is a plain bind: `[::]` serves both families on Linux and macOS, and only IPv6 on Windows and on a Linux with `bindv6only`. Two servers for the two families are two relays, and their clients do not meet.
+- So the relay listens on `[::]` when an IPv6 address is in use: the person gave one, or the person gave no address and the machine has a public IPv6 address. In each other case it listens on `0.0.0.0`, as before.
+- After the start the relay checks itself with a TLS handshake on `127.0.0.1` and on `::1`. The rule: it listens on each family whose address it publishes. If the system serves only IPv6 on `[::]`, a relay with an IPv6 address of the person stays there, publishes no IPv4 address and says so. A relay that only found an IPv6 address starts again on `0.0.0.0` and publishes no IPv6 address. `RelayNote` carries these facts to the status. On a Linux machine this case does not occur.
+- The address of the machine. The relay takes the public IPv6 address of the interface of the default route. On Linux it reads `/proc/net/if_inet6` and takes an address that is not temporary, not deprecated and not tentative. A temporary address changes each day, and each change makes a new record that devices away from home do not have. On another system, or with only a temporary address, the relay takes the address that the system uses for outgoing traffic, and the status says that the address can change often. `netwatch`, which is in the tree through iroh, knows the flag on each system; the relay does not use it yet.
+- An address of the machine is published as not tested. A home router normally drops incoming IPv6 traffic until the person adds a rule.
+- The record needs no change: the format had the IPv6 address from the start. A device probes each address of a record and uses the first that answers, so it takes the family that works on its network.
+- A defect of iroh-relay 1.5.0. Its client cannot connect to a relay URL that holds an IPv6 address: it takes the TLS server name from the URL with the brackets, and rustls refuses that text. The issue is [n0-computer/iroh#4792](https://github.com/n0-computer/iroh/issues/4792).
+- The way around it, for IPv6 only. The node gives iroh a URL with a name that carries the address: `v6-<32 hex digits>.relay.thenet.invalid`. A resolver in the process of the node turns that name back into the exact address, from memory. It answers no other name: not a real host and not a name of n0. The name is under `.invalid`, which no DNS server resolves, so a mistake fails closed. No DNS packet leaves the machine. The TLS check is the same: it pins the relay key and ignores the name. An IPv4 address stays in the URL as before. What a person sees is the address, not the name.
+- The status claims no port on a router for an IPv6 address. The router sentence comes only with an IPv4 port mapping.
+- The rule of the same network stays: for IPv6, two addresses with the same first 64 bits are on one network.
+- The limits. Both ends need IPv6: a device on a network without IPv6 cannot reach a relay that has only an IPv6 address. The address and the prefix can change, and devices away from home then lose the relay until they meet a device with the new record. This is the open case of point 4, with or without IPv6.
+- Tested on `::1`: both families on one port; a record with an IPv6 address; two devices that use it and talk; address discovery over UDP on IPv6; a pairing and a dial with real processes; no name asked except the own name. Tested as pure functions: the choice of a stable address, the notes, the choice of the family when the system serves one. Reasoned, not tested: the Windows case, a network without IPv6, a prefix that changes.
+
+The time limit of a confirmation:
+
+- A `Confirmed` state holds for 24 hours (`RelayReach::CONFIRMED_FOR`) after the last report. It also ends when the relay starts again and when the address or the port of the record changes. A report that was written before the start of the relay is not taken.
+- After the end the state is `NotTested`, and `net relay serve` asks the devices again every 10 minutes, as before. A device that is on another network confirms again.
+
+The confirmation of a relay without the root keys:
+
+- The control endpoint of part 4b takes a third message, `0x08`: the report of part 3, with the same bytes. The relay takes it only from an admitted device, and only if it names this relay, the number of the current record, an address of that record, and an address that is not a private one.
+- The rule against a false "reachable" is on the device, as in part 3: it reports only if it uses an outside address of the relay and is itself on another network.
+- A device reports when it is online through such a relay, and again every 6 hours, so the confirmation of a relay that can ask no one does not end while a device outside uses it.
+- So the sentence for a relay with addresses of the person is the same on each machine: the addresses are not tested yet, and a device confirms them when it connects from another network.
+
+The status of a relay without the root keys shows the version of the admitted list with the date of its signature, and the version of the revocation list and of the relay list with the date when the relay received them. The last two lists carry no date of their own, and their formats did not change.
 
 ### 4. Reachability
 

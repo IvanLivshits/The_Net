@@ -39,6 +39,7 @@ pub struct RelayLists {
     admitted: AdmittedList,
     revoked: Option<RevocationList>,
     taken_at: u64,
+    relays_version: u64,
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -80,9 +81,15 @@ impl RelayLists {
         self.revoked.as_ref()
     }
 
-    /// When the relay machine took the lists, in seconds since 1970, by its own clock.
+    /// When the relay machine received the lists, in seconds since 1970, by its own clock.
     pub fn taken_at(&self) -> u64 {
         self.taken_at
+    }
+
+    /// The version of the relay list that came with the lists. 0 if the machine holds
+    /// none.
+    pub fn relays_version(&self) -> u64 {
+        self.relays_version
     }
 
     /// The node keys that the relay serves: those of the admitted list that the
@@ -132,11 +139,16 @@ impl RelayLists {
             }
             None => None,
         };
+        let relays_version = OwnRelays::load(&files.relays, &files.records, &log)
+            .ok()
+            .and_then(|book| book.list().map(RelayList::version))
+            .unwrap_or(0);
         Ok(Some(Self {
             log,
             admitted,
             revoked,
             taken_at: u64::from_be_bytes(taken_at),
+            relays_version,
         }))
     }
 
@@ -202,6 +214,7 @@ impl RelayLists {
             admitted: pack.admitted.clone(),
             revoked: pack.revoked.clone(),
             taken_at: now,
+            relays_version: pack.relays.version(),
         };
         Ok((lists, pack.relays.clone()))
     }

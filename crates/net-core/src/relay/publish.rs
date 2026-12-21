@@ -3,7 +3,7 @@ use std::{
     num::NonZeroU16,
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use portmapper::{Client, Config, Protocol};
@@ -12,7 +12,10 @@ use tokio::sync::{oneshot, watch};
 use super::{
     RelayKey, RelaySecret,
     guests::now,
-    reach::{AddressSource, RelayListsStatus, RelayReach, RelayStatus, Seen, find, is_outside},
+    reach::{
+        AddressSource, OwnV6, RelayListsStatus, RelayReach, RelayStatus, Seen, Served, find_with,
+        is_outside, own_v6,
+    },
 };
 use crate::{id::NodeId, locations::Locations, pair::routed};
 
@@ -52,6 +55,7 @@ pub struct FakeRouter {
     pub(crate) udp: watch::Receiver<Outside>,
     pub(crate) asked: Arc<std::sync::Mutex<Vec<(&'static str, u16)>>>,
     pub(crate) routed: Option<IpAddr>,
+    pub(crate) v6: Option<OwnV6>,
 }
 
 #[derive(Debug)]
@@ -61,6 +65,14 @@ struct Mapper {
     clients: Vec<(Client, NonZeroU16)>,
     idle: Option<watch::Sender<Outside>>,
     routed: Option<Option<IpAddr>>,
+    v6: Option<Option<OwnV6>>,
+}
+
+pub(crate) fn machine_v6() -> Option<OwnV6> {
+    match cfg!(test) {
+        true => None,
+        false => own_v6(),
+    }
 }
 
 impl Mapper {
@@ -73,12 +85,14 @@ impl Mapper {
                 clients: Vec::new(),
                 idle: Some(idle),
                 routed: None,
+                v6: None,
             }
         };
         match mapping {
             #[cfg(test)]
             PortMapping::Fake(router) if !asks => Self {
                 routed: Some(router.routed),
+                v6: Some(router.v6),
                 ..off()
             },
             #[cfg(test)]
@@ -93,6 +107,7 @@ impl Mapper {
                     clients: Vec::new(),
                     idle: None,
                     routed: Some(router.routed),
+                    v6: Some(router.v6),
                 }
             }
             _ if !asks || cfg!(test) => off(),
@@ -118,6 +133,7 @@ impl Mapper {
                     clients: vec![(tcp, tcp_port), (udp, udp_port)],
                     idle: None,
                     routed: None,
+                    v6: None,
                 }
             }
         }
@@ -186,9 +202,12 @@ pub(crate) struct Publisher {
     pub(crate) port: u16,
     pub(crate) udp_port: u16,
     by_lists: bool,
+    served: Served,
+    started: u64,
+    confirmed_for: Duration,
     mapper: Mapper,
     signed: Signed,
-    confirmed: Option<(NodeId, u64, SocketAddr)>,
+    confirmed: Option<(NodeId, u64, SocketAddr, Instant)>,
     written: Option<RelayStatus>,
     status: watch::Sender<RelayStatus>,
     #[cfg(test)]
@@ -197,6 +216,7 @@ pub(crate) struct Publisher {
 
 struct Step {
     routed: Option<IpAddr>,
+    v6: Option<OwnV6>,
     signed: Signed,
     seen: Option<Seen>,
     lists: Option<RelayListsStatus>,
@@ -209,16 +229,18 @@ fn base_of(locations: &Option<Locations>) -> Option<PathBuf> {
 fn step(
     locations: Option<Locations>,
     secret: &RelaySecret,
-    wanted: impl FnOnce(Option<IpAddr>) -> Vec<SocketAddr>,
+    wanted: impl FnOnce(Option<IpAddr>, Option<OwnV6>) -> Vec<SocketAddr>,
     mut signed: Signed,
-    routed_as: Option<Option<IpAddr>>,
+    (routed_as, v6_as): (Option<Option<IpAddr>>, Option<Option<OwnV6>>),
     by_lists: bool,
 ) -> Step {
     let routed = routed_as.unwrap_or_else(routed);
-    let wanted = wanted(routed);
+    let v6 = v6_as.unwrap_or_else(machine_v6);
+    let wanted = wanted(routed, v6);
     let Some(locations) = locations else {
         return Step {
             routed,
+            v6,
             signed: Signed {
                 addresses: wanted,
                 seq: 0,
@@ -255,6 +277,7 @@ fn step(
     };
     Step {
         routed,
+        v6,
         signed,
         seen: Seen::take(&locations.guests_file()),
         lists,
@@ -268,7 +291,7 @@ impl Publisher {
         given: Vec<SocketAddr>,
         mapping: PortMapping,
         (port, udp_port): (u16, u16),
-        by_lists: bool,
+        (by_lists, served, confirmed_for): (bool, Served, Duration),
     ) -> (Self, watch::Receiver<RelayStatus>) {
         let key = secret.public();
         let (status, watching) = watch::channel(RelayStatus {
@@ -280,6 +303,7 @@ impl Publisher {
             direct_hint: true,
             running: true,
             lists: None,
+            notes: Vec::new(),
         });
         let publisher = Self {
             key,
@@ -288,6 +312,9 @@ impl Publisher {
             port,
             udp_port,
             by_lists,
+            served,
+            started: now(),
+            confirmed_for,
             mapper: Mapper::start(mapping, port, udp_port, given.is_empty()),
             given,
             signed: Signed::default(),
@@ -328,38 +355,50 @@ impl Publisher {
             self.secret.clone(),
             self.signed.clone(),
         );
-        let (routed_as, by_lists) = (self.mapper.routed, self.by_lists);
+        let (fixed, by_lists, served) = (
+            (self.mapper.routed, self.mapper.v6),
+            self.by_lists,
+            self.served,
+        );
         let stepped = tokio::task::spawn_blocking(move || {
-            let wanted = |routed| find(&given, routed, tcp, port).addresses;
-            step(locations, &secret, wanted, signed, routed_as, by_lists)
+            let wanted = |routed, v6| find_with(&given, routed, tcp, port, v6, served).addresses;
+            step(locations, &secret, wanted, signed, fixed, by_lists)
         })
         .await;
         let Ok(stepped) = stepped else {
             return;
         };
-        let found = find(&self.given, stepped.routed, tcp, self.port);
+        let found = find_with(
+            &self.given,
+            stepped.routed,
+            tcp,
+            self.port,
+            stepped.v6,
+            self.served,
+        );
         self.signed = stepped.signed;
         let published = self.signed.addresses == found.addresses;
 
         if let Some(seen) = stepped.seen
             && published
+            && seen.at >= self.started
             && seen.relay == self.key
             && seen.record == self.signed.seq
             && self.signed.addresses.contains(&seen.address)
             && is_outside(seen.address.ip())
         {
-            self.confirmed = Some((seen.by, now(), seen.address));
+            self.confirmed = Some((seen.by, now(), seen.address, Instant::now()));
         }
-        if self
-            .confirmed
-            .is_some_and(|(_, _, address)| !published || !found.addresses.contains(&address))
-        {
+        let limit = self.confirmed_for;
+        if self.confirmed.is_some_and(|(_, _, address, at)| {
+            !published || !found.addresses.contains(&address) || at.elapsed() >= limit
+        }) {
             self.confirmed = None;
         }
 
         let reach = match (found.source, self.confirmed) {
             (None, _) => RelayReach::NotReachable,
-            (Some(_), Some((by, at, _))) => RelayReach::Confirmed { by, at },
+            (Some(_), Some((by, at, _, _))) => RelayReach::Confirmed { by, at },
             (Some(source), None) => RelayReach::NotTested { source },
         };
         let direct_hint = match found.source {
@@ -378,6 +417,7 @@ impl Publisher {
             direct_hint,
             running: true,
             lists: stepped.lists,
+            notes: found.notes,
         };
         if self.written.as_ref() != Some(&status) {
             if let Some(base) = base_of(&self.locations) {
