@@ -27,6 +27,8 @@ const ROUTER_WAIT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const ROUTER_WAIT: Duration = Duration::from_millis(300);
 const RELEASE_WAIT: Duration = Duration::from_secs(3);
+const PROBE_WAIT: Duration = Duration::from_secs(5);
+const ASK_AGAIN: Duration = Duration::from_secs(60);
 
 /// How a relay gets a port on the router of its network.
 #[derive(Debug, Clone, Default)]
@@ -56,7 +58,7 @@ pub struct FakeRouter {
 struct Mapper {
     tcp: watch::Receiver<Outside>,
     udp: watch::Receiver<Outside>,
-    clients: Vec<Client>,
+    clients: Vec<(Client, NonZeroU16)>,
     idle: Option<watch::Sender<Outside>>,
     routed: Option<Option<IpAddr>>,
 }
@@ -101,24 +103,19 @@ impl Mapper {
                 else {
                     return off();
                 };
-                let client = |protocol, port| {
-                    let client = Client::new(Config {
+                let client = |protocol| {
+                    Client::new(Config {
                         enable_upnp: true,
                         enable_pcp: true,
                         enable_nat_pmp: true,
                         protocol,
-                    });
-                    client.update_local_port(port);
-                    client
+                    })
                 };
-                let (tcp, udp) = (
-                    client(Protocol::Tcp, tcp_port),
-                    client(Protocol::Udp, udp_port),
-                );
+                let (tcp, udp) = (client(Protocol::Tcp), client(Protocol::Udp));
                 Self {
                     tcp: tcp.watch_external_address(),
                     udp: udp.watch_external_address(),
-                    clients: vec![tcp, udp],
+                    clients: vec![(tcp, tcp_port), (udp, udp_port)],
                     idle: None,
                     routed: None,
                 }
@@ -128,6 +125,18 @@ impl Mapper {
 
     fn asks_a_router(&self) -> bool {
         self.idle.is_none()
+    }
+
+    fn lacks_a_port(&self) -> bool {
+        !self.clients.is_empty() && (self.tcp.borrow().is_none() || self.udp.borrow().is_none())
+    }
+
+    async fn ask(&self) {
+        for (client, port) in &self.clients {
+            let _ = tokio::time::timeout(PROBE_WAIT, client.probe()).await;
+            client.update_local_port(*port);
+            client.procure_mapping();
+        }
     }
 
     fn current(&self) -> (Outside, Outside) {
@@ -150,7 +159,7 @@ impl Mapper {
         if self.clients.is_empty() {
             return;
         }
-        for client in &self.clients {
+        for (client, _) in &self.clients {
             client.deactivate();
         }
         let released = async {
@@ -274,6 +283,7 @@ impl Publisher {
     }
 
     pub(crate) async fn first(&mut self) {
+        self.mapper.ask().await;
         if self.mapper.asks_a_router() {
             let answered = async {
                 while self.mapper.current().0.is_none() {
@@ -361,11 +371,19 @@ impl Publisher {
     }
 
     pub(crate) async fn run(mut self, mut stop: oneshot::Receiver<()>) {
+        let mut ask_at = tokio::time::Instant::now() + ASK_AGAIN;
         loop {
             tokio::select! {
                 _ = &mut stop => break,
                 () = self.mapper.changed() => {}
                 () = tokio::time::sleep(EVERY) => {}
+            }
+            if self.mapper.lacks_a_port() && tokio::time::Instant::now() >= ask_at {
+                tokio::select! {
+                    _ = &mut stop => break,
+                    () = self.mapper.ask() => {}
+                }
+                ask_at = tokio::time::Instant::now() + ASK_AGAIN;
             }
             self.pass().await;
         }
