@@ -1,11 +1,22 @@
-use std::{io::BufRead, path::Path};
+use std::{
+    io::{BufRead, IsTerminal, stdin},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
     DeviceProof, DeviceReset, Error, NodeId, Passphrase, PersonId, RevocationList, RootStore,
 };
 
-use crate::proof::beside;
+use crate::{
+    ask_failed,
+    cli::default_root_dir,
+    pair::{confirmed, unlocked},
+    passphrase::unlock,
+    phrase::root_store,
+    proof::{beside, proof_path},
+    refuse,
+};
 
 pub const NEEDS_TERMINAL: &str = "a reset needs your answer, and standard input is not a terminal. \
      Nothing was changed. Use `--yes` to reset without the question.";
@@ -220,6 +231,60 @@ pub fn revoke_failed(old: NodeId, error: &anyhow::Error) -> String {
         "The device is reset, but the old key is not revoked: {error:#}\n{}",
         revoke_hint(old, true)
     )
+}
+
+pub(crate) async fn device_reset(
+    root_dir: Option<PathBuf>,
+    key_file: PathBuf,
+    yes: bool,
+) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    tokio::task::spawn_blocking(move || reset_device(&dir, &key_file, yes)).await?
+}
+
+pub(crate) fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
+    if !key_file.try_exists()? {
+        bail!(no_key(key_file));
+    }
+    let proof_file = proof_path(key_file);
+    let owner = owner(&proof_file);
+    let terminal = stdin().is_terminal();
+    permitted(yes, terminal, || {
+        eprint!("{}", question(owner));
+        read_line(stdin().lock())
+    })
+    .map_err(|refusal| anyhow!(refusal))?;
+
+    let reset = beside(key_file).reset_device().map_err(refuse)?;
+    println!("{}", report(&reset));
+    eprintln!("{}", forgot(owner));
+    if dir.try_exists()? {
+        eprintln!("{ROOT_KEYS_STAY}");
+    }
+
+    let asking = Asking {
+        interactive: offers_to_revoke(terminal, yes),
+        revoke: || {
+            eprint!("{REVOKE_QUESTION}");
+            read_line(stdin().lock()).is_some_and(|line| confirmed(&line))
+        },
+        passphrase: |store: &RootStore| unlocked(store, || unlock().map_err(ask_failed)),
+    };
+    let settled = settle_old_key(&root_store(dir), owner, &reset, asking);
+    match (settled, reset.old_node()) {
+        (Ok(OldKey::Revoked(list)), Some(old)) => eprintln!("{}", revoked_here(old, &list)),
+        (Ok(OldKey::NotRevoked { here }), Some(old)) => eprintln!("{}", revoke_hint(old, here)),
+        (Err(error), Some(old)) => {
+            let error = match error.downcast::<Error>() {
+                Ok(error) => refuse(error),
+                Err(error) => error,
+            };
+            bail!(revoke_failed(old, &error));
+        }
+        (Err(error), None) => return Err(error),
+        (Ok(_), _) => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]

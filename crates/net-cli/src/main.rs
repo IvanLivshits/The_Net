@@ -85,9 +85,8 @@ use crate::{
         recovered_notice,
     },
     reset::{
-        Asking, Files, Moved, OldKey, REVOKE_QUESTION, ROOT_KEYS_STAY, forgot, join_failed, no_key,
-        offers_to_revoke, owner, permitted, previous_owner_hint, question, read_line, report,
-        reset_for_join, revoke_failed, revoke_hint, revoked_here, settle_old_key,
+        Files, Moved, forgot, join_failed, previous_owner_hint, question, read_line, report,
+        reset_for_join,
     },
     rotate::{
         NO_BUNDLE, OwnProof, PLAIN_KEYS, bundle_notice, caught_up, next_steps, no_device, no_next,
@@ -311,7 +310,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Device {
             cmd: DeviceCmd::Reset { yes },
-        } => device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
+        } => reset::device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
         Cmd::Devices { offline } => {
             let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
             devices::devices(cli.root_dir, node, offline).await
@@ -723,56 +722,6 @@ fn bundled(dir: &Path, wanted: &str, out: Option<&Path>) -> Result<DeviceProof> 
         proof.save(path).map_err(not_saved)?;
     }
     Ok(proof)
-}
-
-async fn device_reset(root_dir: Option<PathBuf>, key_file: PathBuf, yes: bool) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    tokio::task::spawn_blocking(move || reset_device(&dir, &key_file, yes)).await?
-}
-
-fn reset_device(dir: &Path, key_file: &Path, yes: bool) -> Result<()> {
-    if !key_file.try_exists()? {
-        bail!(no_key(key_file));
-    }
-    let proof_file = proof_path(key_file);
-    let owner = owner(&proof_file);
-    let terminal = stdin().is_terminal();
-    permitted(yes, terminal, || {
-        eprint!("{}", question(owner));
-        read_line(stdin().lock())
-    })
-    .map_err(|refusal| anyhow!(refusal))?;
-
-    let reset = beside(key_file).reset_device().map_err(refuse)?;
-    println!("{}", report(&reset));
-    eprintln!("{}", forgot(owner));
-    if dir.try_exists()? {
-        eprintln!("{ROOT_KEYS_STAY}");
-    }
-
-    let asking = Asking {
-        interactive: offers_to_revoke(terminal, yes),
-        revoke: || {
-            eprint!("{REVOKE_QUESTION}");
-            read_line(stdin().lock()).is_some_and(|line| confirmed(&line))
-        },
-        passphrase: |store: &RootStore| unlocked(store, || unlock().map_err(ask_failed)),
-    };
-    let settled = settle_old_key(&root_store(dir), owner, &reset, asking);
-    match (settled, reset.old_node()) {
-        (Ok(OldKey::Revoked(list)), Some(old)) => eprintln!("{}", revoked_here(old, &list)),
-        (Ok(OldKey::NotRevoked { here }), Some(old)) => eprintln!("{}", revoke_hint(old, here)),
-        (Err(error), Some(old)) => {
-            let error = match error.downcast::<Error>() {
-                Ok(error) => refuse(error),
-                Err(error) => error,
-            };
-            bail!(revoke_failed(old, &error));
-        }
-        (Err(error), None) => return Err(error),
-        (Ok(_), _) => {}
-    }
-    Ok(())
 }
 
 async fn pair_invite(
