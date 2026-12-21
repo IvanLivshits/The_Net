@@ -633,6 +633,53 @@ pub enum Error {
     #[error("the relay of this machine does not run, so it did not take the invite")]
     RelayNotRunning,
 
+    /// The bytes are not an admitted list.
+    #[error("the bytes are not an admitted list: {0}")]
+    InvalidAdmittedList(&'static str),
+
+    /// The admitted list is older than the list that the relay machine holds.
+    #[error("the admitted list has the version {found}, and the stored list has {held}")]
+    AdmittedListNotNewer {
+        /// The version of the list that the relay machine holds.
+        held: u64,
+        /// The version of the list that was refused.
+        found: u64,
+    },
+
+    /// The revocation list is older than the list that the relay machine holds.
+    #[error("the revocation list has the version {found}, and the stored list has {held}")]
+    RevocationListNotNewer {
+        /// The version of the list that the relay machine holds.
+        held: u64,
+        /// The version of the list that was refused.
+        found: u64,
+    },
+
+    /// The bytes are not a pack for a relay machine.
+    #[error("the bytes are not a pack for a relay: {0}")]
+    InvalidRelayPack(&'static str),
+
+    /// The key log of the pack does not continue the key log that the relay machine
+    /// holds: it is the log of another person, a shorter log, or a log with another
+    /// rotation at the same place.
+    #[error("the key log of the pack does not continue the key log of this relay: {0}")]
+    RelayTrustMismatch(&'static str),
+
+    /// The pack does not name the relay of this machine in its relay list.
+    #[error("the relay list of the pack does not hold the relay {relay} of this machine")]
+    RelayNotInPack {
+        /// The key of the relay of this machine.
+        relay: RelayKey,
+    },
+
+    /// The relay machine holds no lists: no pack was imported.
+    #[error("this machine holds no admitted list")]
+    NoRelayLists,
+
+    /// The person has no relay, so there is nothing to give to a relay machine.
+    #[error("the person has no relay")]
+    NoRelayListed,
+
     /// The file with the status of the relay of this machine is damaged.
     #[error("{path} does not hold the status of a relay")]
     InvalidRelayStatus {

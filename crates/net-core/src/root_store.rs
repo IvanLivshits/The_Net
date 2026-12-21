@@ -36,7 +36,10 @@ const QUORUM: &str = "quorum.state";
 const PENDING: &str = "pending-shares";
 const PHRASE: &str = "phrase.state";
 const RELAYS: &str = "relays.list";
+const ADMITTED: &str = "admitted.list";
+const ADMITTED_NEXT: &str = "admitted.next";
 
+mod admitted;
 #[cfg(test)]
 mod backup_tests;
 mod phrase;
@@ -445,6 +448,7 @@ impl RootStore {
             .write(&issued::encode(&devices))
             .and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
+        self.keep_admitted(&root, proof.log());
         Ok(proof)
     }
 
@@ -452,7 +456,9 @@ impl RootStore {
     /// the device into the registry. [`RootStore::record_device`] writes it later.
     ///
     /// A pairing uses the two steps: the device is recorded only after it confirmed that it
-    /// stored its proof. Nothing is written.
+    /// stored its proof. The registry is not written. If the person has a relay, the store
+    /// keeps an admitted list with the new device aside, and
+    /// [`RootStore::record_device`] makes it the current list.
     pub fn sign_device(
         &self,
         node: NodeId,
@@ -468,6 +474,7 @@ impl RootStore {
         let cert = DeviceCert::issue(&root, &log, node, role, name, issued_at)?;
         let proof = DeviceProof::new(log, cert);
         proof.verify()?;
+        self.stage_admitted(&root, proof.log(), node);
         Ok(proof)
     }
 
@@ -477,7 +484,8 @@ impl RootStore {
     /// The proof must hold the key log of this store and a certificate that the current
     /// root key signed: any other proof gives [`Error::NotOfCurrentRoot`]. A revoked device
     /// gives [`Error::DeviceIsRevoked`]. On an error nothing is written. No root key is
-    /// read, so no passphrase is needed.
+    /// read, so no passphrase is needed. The admitted list that
+    /// [`RootStore::sign_device`] kept aside becomes the current one.
     pub fn record_device(&self, proof: &DeviceProof) -> Result<bool> {
         self.status()?;
         let log = self.load_log()?;
@@ -519,6 +527,7 @@ impl RootStore {
             .write(&issued::encode(&devices))
             .and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
+        self.promote_admitted(&log);
         Ok(true)
     }
 
@@ -678,6 +687,7 @@ impl RootStore {
             .and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
         let _ = share::remove_pending(&self.dir.join(PENDING), node);
+        self.keep_admitted(&root, &log);
         Ok(list)
     }
 
@@ -876,6 +886,7 @@ impl RootStore {
             .write(&list.to_canonical_bytes())
             .and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
+        self.keep_admitted(&root, &log);
         Ok(list)
     }
 

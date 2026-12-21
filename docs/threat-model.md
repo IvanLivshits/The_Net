@@ -168,6 +168,26 @@ The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
 - A record holds IP addresses and no name. A device asks no name server for a relay.
 - The relay key is on the relay machine without a passphrase, in the file `node.relay-key` with mode `0600`. Each program that runs as the same user can read it. A thief of that machine can sign a record with a false address and a high sequence number. The devices then try that address. The person removes the key with a new relay list. Each device that takes the list drops the record of the key and refuses each later record of it.
 - A device that did not get the new list yet still holds the old one and the record of the removed key.
+- A relay on a machine without the root keys, relay-only mode. The machine holds the relay key, the key log of the person, the relay list, the admitted list and the revocation list. It holds no root key, no node key and no device proof.
+- A thief of that machine gains the relay key and the node keys of the admitted list. With the relay key the thief can sign a false address record, as said above, and can act as the relay: see who connects and when, see the size and the time of the traffic, drop it or delay it. The thief cannot read the traffic, which is encrypted between the devices. The node keys are public keys. Each relay that a device uses and each peer of a device already sees its key. New for the thief is the complete set: also the keys of devices that never used this relay. The list has no names and no roles. The registry, with the names, stays on the root machine.
+- The thief cannot connect to a device of the person. A device accepts only a peer with a device proof of the same person, and the machine has none.
+- A stale relay. The lists reach a relay-only machine only by a file. After the person revokes a device, the relay serves it until a new pack is imported. The other devices refuse the revoked device themselves. The revoked device keeps its place on the relay: it can stay connected, and it can use the traffic limit of one client. The status of the relay shows the version and the date of each list.
+- Someone who can write files on the relay machine cannot make it serve another person: a pack must continue the stored key log. Before the first import the machine trusts no one, and the first pack decides. So the first pack must come from the person.
+- An old pack is refused, so a thief of an old copy cannot bring a revoked device back.
+- The device mode, not built yet. If the relay machine is also a paired device, a thief gains its device proof and its node key in addition. Roles are not enforced yet, so each device of the person accepts that identity until the person revokes it. What it reaches today:
+
+| Service | What the thief gets or can do |
+| --- | --- |
+| hello | The proof of each peer, with its name and role, and the key log |
+| `0x01` ping | Whether a device is online |
+| `0x02` revocation list | Reads the list. Cannot forge one: the root key signs it |
+| `0x03` rotation bundle | Reads the certificates of the devices: names and roles |
+| `0x04` delivery of a share | Can send a share. A device takes only a share that the root key signed |
+| `0x05` request for a share | Needs a request that verifies against the key log, and the approval of the person on the device that holds the share. The proof alone gives nothing |
+| `0x06` relay list and records | Reads the addresses of the relays. Can spread a false record only with a relay key, which a stolen relay machine also has |
+| `0x08` report of reach | Can tell the node of a relay machine that the relay is confirmed |
+
+- The same thief sees the network addresses of the devices when a direct path is made, and reaches each service that a later part adds. It cannot issue or revoke a device, rotate the root key or read a share. For a rented machine the recommendation is relay-only.
 - The port mapping. The relay asks the router of its network to open one TCP port and one UDP port. The requests go only to that router. After that, anyone on the internet can connect to the relay port. The relay admits only the node keys of the person and the guest of a live invite, after the TLS handshake. Not limited: the rate of handshakes from strangers.
 - A program on the local network can answer the UPnP search in place of the router and give a false outside address. The relay then signs a record with that address. The devices try it, the TLS check on the relay key fails there, and they use the other addresses of the record. The cost is a relay that devices outside cannot reach, and a state that says "not tested".
 - The report that a device reached the relay from outside comes only from a device of the same person, after the hello. A device of the person that lies can make the status say "confirmed". It gains nothing else: the status opens no access. A stranger cannot send the report.

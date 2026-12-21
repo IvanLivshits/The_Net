@@ -12,7 +12,7 @@ use tokio::sync::{oneshot, watch};
 use super::{
     RelayKey, RelaySecret,
     guests::now,
-    reach::{AddressSource, RelayReach, RelayStatus, Seen, find, is_outside},
+    reach::{AddressSource, RelayListsStatus, RelayReach, RelayStatus, Seen, find, is_outside},
 };
 use crate::{id::NodeId, locations::Locations, pair::routed};
 
@@ -185,6 +185,7 @@ pub(crate) struct Publisher {
     pub(crate) given: Vec<SocketAddr>,
     pub(crate) port: u16,
     pub(crate) udp_port: u16,
+    by_lists: bool,
     mapper: Mapper,
     signed: Signed,
     confirmed: Option<(NodeId, u64, SocketAddr)>,
@@ -198,6 +199,7 @@ struct Step {
     routed: Option<IpAddr>,
     signed: Signed,
     seen: Option<Seen>,
+    lists: Option<RelayListsStatus>,
 }
 
 fn base_of(locations: &Option<Locations>) -> Option<PathBuf> {
@@ -210,6 +212,7 @@ fn step(
     wanted: impl FnOnce(Option<IpAddr>) -> Vec<SocketAddr>,
     mut signed: Signed,
     routed_as: Option<Option<IpAddr>>,
+    by_lists: bool,
 ) -> Step {
     let routed = routed_as.unwrap_or_else(routed);
     let wanted = wanted(routed);
@@ -221,17 +224,19 @@ fn step(
                 seq: 0,
             },
             seen: None,
+            lists: None,
         };
     };
     if !wanted.is_empty()
         && wanted != signed.addresses
         && locations.sign_relay_record(secret, &wanted, now()).is_ok()
     {
-        let relay = secret.public();
-        let held = locations.own_relays().ok().and_then(|relays| {
-            let record = relays.records().iter().find(|one| one.relay() == relay)?;
-            (record.addresses() == wanted).then(|| record.seq())
-        });
+        let held = locations
+            .relay_record_of(secret.public())
+            .ok()
+            .flatten()
+            .filter(|record| record.addresses() == wanted)
+            .map(|record| record.seq());
         if let Some(seq) = held {
             signed = Signed {
                 addresses: wanted,
@@ -239,10 +244,20 @@ fn step(
             };
         }
     }
+    let lists = match by_lists {
+        true => locations
+            .relay_lists()
+            .ok()
+            .flatten()
+            .as_ref()
+            .map(Into::into),
+        false => None,
+    };
     Step {
         routed,
         signed,
         seen: Seen::take(&locations.guests_file()),
+        lists,
     }
 }
 
@@ -253,6 +268,7 @@ impl Publisher {
         given: Vec<SocketAddr>,
         mapping: PortMapping,
         (port, udp_port): (u16, u16),
+        by_lists: bool,
     ) -> (Self, watch::Receiver<RelayStatus>) {
         let key = secret.public();
         let (status, watching) = watch::channel(RelayStatus {
@@ -263,6 +279,7 @@ impl Publisher {
             reach: RelayReach::NotReachable,
             direct_hint: true,
             running: true,
+            lists: None,
         });
         let publisher = Self {
             key,
@@ -270,6 +287,7 @@ impl Publisher {
             locations,
             port,
             udp_port,
+            by_lists,
             mapper: Mapper::start(mapping, port, udp_port, given.is_empty()),
             given,
             signed: Signed::default(),
@@ -310,10 +328,10 @@ impl Publisher {
             self.secret.clone(),
             self.signed.clone(),
         );
-        let routed_as = self.mapper.routed;
+        let (routed_as, by_lists) = (self.mapper.routed, self.by_lists);
         let stepped = tokio::task::spawn_blocking(move || {
             let wanted = |routed| find(&given, routed, tcp, port).addresses;
-            step(locations, &secret, wanted, signed, routed_as)
+            step(locations, &secret, wanted, signed, routed_as, by_lists)
         })
         .await;
         let Ok(stepped) = stepped else {
@@ -359,6 +377,7 @@ impl Publisher {
             reach,
             direct_hint,
             running: true,
+            lists: stepped.lists,
         };
         if self.written.as_ref() != Some(&status) {
             if let Some(base) = base_of(&self.locations) {

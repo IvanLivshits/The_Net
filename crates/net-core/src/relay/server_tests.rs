@@ -12,7 +12,7 @@ use super::{
     net_tests::{Device, LIMIT, World, event, online, pass, until},
     publish::PortMapping,
     reach::{AddressSource, RelayReach, RelayStatus},
-    server::{RelayServer, RelayServerConfig},
+    server::{Admission, RelayServer, RelayServerConfig},
     testing::{TestRelay, secret},
 };
 use crate::{
@@ -41,7 +41,7 @@ async fn serve(world: &World, locations: Option<Locations>) -> RelayServer {
         secret: secret(7),
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: free_port(),
-        store: world.store.clone(),
+        admission: Admission::Registry(world.store.clone()),
         locations,
         addresses: Vec::new(),
         mapping: PortMapping::Off,
@@ -96,7 +96,7 @@ async fn the_relay_serves_tls_on_its_key_with_one_port_number_and_plain_http_on_
         secret: secret(7),
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port: server.port(),
-        store: world.store.clone(),
+        admission: Admission::Registry(world.store.clone()),
         locations: None,
         addresses: Vec::new(),
         mapping: PortMapping::Off,
@@ -455,7 +455,7 @@ async fn publishing(
         secret: secret(7),
         bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
         port,
-        store: world.store.clone(),
+        admission: Admission::Registry(world.store.clone()),
         locations: Some(locations.clone()),
         addresses: addresses.to_vec(),
         mapping,
@@ -777,5 +777,133 @@ async fn a_confirmation_ends_when_the_outside_address_changes() {
             source: AddressSource::Router
         }
     );
+    server.shutdown().await;
+}
+
+fn relay_machine(world: &World) -> Locations {
+    let locations = Locations {
+        key_file: world.dir.file("vps.key"),
+        root_dir: world.dir.file("vps-has-no-root"),
+    };
+    let mut bytes = vec![0x01];
+    bytes.extend_from_slice(secret(7).0.as_bytes());
+    crate::fs::create(&locations.relay_key_file(), &bytes).unwrap();
+    locations
+}
+
+fn bring_the_pack(world: &World, relay: &Locations) {
+    let pack = world.store.relay_pack(Some(&pass())).unwrap();
+    relay.import_relay_pack(&pack, now()).unwrap();
+}
+
+#[tokio::test]
+async fn a_relay_without_the_root_keys_serves_the_admitted_devices_and_learns_changes_by_file() {
+    let world = World::new("server-lists");
+    let (laptop, phone) = (world.device("laptop"), world.device("phone"));
+    let list = world.list(&[7]);
+    let relay = relay_machine(&world);
+    let port = free_port();
+    let config = || {
+        let mut config = RelayServerConfig::relay_only(secret(7), relay.clone());
+        config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        config.port = port;
+        config.addresses = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
+        config
+    };
+
+    let no_lists = RelayServer::spawn(config()).await.unwrap_err();
+    assert!(matches!(no_lists, Error::NoRelayLists), "{no_lists}");
+
+    bring_the_pack(&world, &relay);
+    let server = RelayServer::spawn(config()).await.unwrap();
+    assert!(!relay.proof_file().exists());
+    assert!(!relay.key_file.exists());
+    let status = server.status();
+    let lists = status.lists.unwrap();
+    assert_eq!(
+        (lists.devices, lists.revoked, lists.revoked_version),
+        (2, 0, 0)
+    );
+    assert_eq!(
+        status.reach,
+        RelayReach::NotTested {
+            source: AddressSource::Person
+        }
+    );
+    assert!(status.reach_text().contains("This relay cannot test them"));
+    assert_eq!(
+        status.addresses,
+        [SocketAddr::from((Ipv4Addr::LOCALHOST, port))]
+    );
+    assert_eq!(
+        relay.own_relay_record().unwrap().unwrap().addresses(),
+        status.addresses
+    );
+    assert_eq!(relay.relay_status().unwrap(), Some(status));
+
+    let book = OwnRelays::load(
+        &relay.relays_file(),
+        &relay.addresses_file(),
+        &world.store.key_log().unwrap(),
+    )
+    .unwrap();
+    let [record] = book.records() else {
+        panic!("{:?}", book.records());
+    };
+    record.verify().unwrap();
+    let known = world.known(&list, std::slice::from_ref(record));
+
+    let laptop = laptop.relay_only(known.clone()).await;
+    let phone = phone.relay_only(known.clone()).await;
+    online(&laptop).await;
+    online(&phone).await;
+    ping(&phone, &laptop).await.unwrap();
+
+    let tablet = world.device("tablet").relay_only(known).await;
+    until(
+        "the relay refused a device that its list does not hold",
+        || server.refused(tablet.id()),
+    )
+    .await;
+    assert!(!server.serves(tablet.id()));
+
+    bring_the_pack(&world, &relay);
+    until("the relay serves the device of the newer list", || {
+        server.serves(tablet.id())
+    })
+    .await;
+    online(&tablet).await;
+    ping(&tablet, &laptop).await.unwrap();
+    let lists = status_with(&server, "the status shows the newer list", |status| {
+        status.lists.is_some_and(|lists| lists.devices == 3)
+    })
+    .await
+    .lists
+    .unwrap();
+    assert_eq!(lists.admitted_version, 2);
+
+    world
+        .store
+        .revoke(phone.id(), laptop.id(), Some(&pass()))
+        .unwrap();
+    looked(&server).await;
+    assert!(server.serves(phone.id()));
+    ping(&phone, &laptop).await.unwrap();
+
+    let brought_at = Instant::now();
+    bring_the_pack(&world, &relay);
+    until("the relay cut off the revoked device", || {
+        !server.serves(phone.id())
+    })
+    .await;
+    assert!(brought_at.elapsed() < Duration::from_secs(3));
+    let lists = status_with(&server, "the status shows the revocation list", |status| {
+        status.lists.is_some_and(|lists| lists.revoked == 1)
+    })
+    .await
+    .lists
+    .unwrap();
+    assert_eq!((lists.devices, lists.revoked_version), (2, 1));
+    assert!(server.serves(laptop.id()) && server.serves(tablet.id()));
     server.shutdown().await;
 }

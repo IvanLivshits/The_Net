@@ -79,14 +79,16 @@ pub use probe::{Probe, ProbeStatus};
 pub use quorum::{CollectedShares, QuorumState, ShareCall};
 pub use recover::RecoveryKit;
 pub use relay::{
-    AddressRecord, InvitePlaces, OwnRelayState, OwnRelays, RelayKey, RelayList, RelaySecret,
-    reach::{AddressSource, RelayReach, RelayStatus},
+    AddressRecord, AdmittedList, InvitePlaces, OwnRelayState, OwnRelays, RelayKey, RelayList,
+    RelayLists, RelayPack, RelaySecret,
+    reach::{AddressSource, RelayListsStatus, RelayReach, RelayStatus},
 };
 #[cfg(feature = "relay")]
 pub use relay::{
     publish::PortMapping,
     server::{
-        CLIENT_BURST_BYTES, CLIENT_BYTES_PER_SECOND, MAX_GUESTS, RelayServer, RelayServerConfig,
+        Admission, CLIENT_BURST_BYTES, CLIENT_BYTES_PER_SECOND, MAX_GUESTS, RelayServer,
+        RelayServerConfig,
     },
 };
 pub use revocation::RevocationList;

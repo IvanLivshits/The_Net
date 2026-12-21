@@ -790,11 +790,17 @@ fn broken(path: &Path, source: Error) -> Error {
     }
 }
 
+pub(crate) mod admitted;
+#[cfg(test)]
+mod admitted_tests;
+pub(crate) mod lists;
 pub(crate) mod net;
 #[cfg(test)]
 mod store_tests;
 pub(crate) mod tls;
 
+pub use admitted::{AdmittedList, RelayPack};
+pub use lists::RelayLists;
 pub use net::{InvitePlaces, OwnRelayState};
 
 #[cfg(test)]

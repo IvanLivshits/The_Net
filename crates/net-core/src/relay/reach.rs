@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{MAX_ADDRESSES, RelayKey};
+use super::{MAX_ADDRESSES, RelayKey, RelayLists};
 use crate::{
     error::{Error, Result},
     fs::{promote, read_limited, stage},
@@ -71,7 +71,10 @@ impl RelayReach {
             } => "This machine has a public address. This is not tested from outside.",
             Self::NotTested {
                 source: AddressSource::Person,
-            } => "The relay uses the addresses that you gave. This is not tested from outside.",
+            } => {
+                "The relay uses the addresses that you gave. They are not tested yet: \
+                 a device of yours confirms them when it connects from another network."
+            }
             Self::Confirmed { .. } => {
                 "A device of yours reached this relay from outside your network."
             }
@@ -99,6 +102,42 @@ pub struct RelayStatus {
     /// Tells if a relay process runs now. `false` means that the other fields are what
     /// the last process wrote.
     pub running: bool,
+    /// The lists of a relay on a machine without the root keys. `None` for a relay that
+    /// reads the registry of the root directory.
+    pub lists: Option<RelayListsStatus>,
+}
+
+/// The lists that a relay on a machine without the root keys holds, as numbers for the
+/// person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RelayListsStatus {
+    /// The version of the admitted list.
+    pub admitted_version: u64,
+    /// When the admitted list was signed, in seconds since 1970.
+    pub admitted_signed_at: u64,
+    /// How many devices the relay serves: those of the admitted list that the revocation
+    /// list does not hold.
+    pub devices: usize,
+    /// The version of the revocation list. 0 if the relay holds none.
+    pub revoked_version: u64,
+    /// How many devices the revocation list holds.
+    pub revoked: usize,
+    /// When the relay machine took the lists from a file, in seconds since 1970.
+    pub taken_at: u64,
+}
+
+impl From<&RelayLists> for RelayListsStatus {
+    fn from(lists: &RelayLists) -> Self {
+        let revoked = lists.revoked();
+        Self {
+            admitted_version: lists.admitted().version(),
+            admitted_signed_at: lists.admitted().signed_at(),
+            devices: lists.members().len(),
+            revoked_version: revoked.map_or(0, |list| list.version()),
+            revoked: revoked.map_or(0, |list| list.nodes().len()),
+            taken_at: lists.taken_at(),
+        }
+    }
 }
 
 impl RelayStatus {
@@ -117,6 +156,48 @@ impl RelayStatus {
     pub const NO_ADDRESS: &str =
         "The relay found no address of this machine, so no device can find it.";
 
+    /// What the person must know about a relay on a machine without the root keys. It
+    /// names no command and no button.
+    pub const LISTS_BY_FILE: &str = "This relay learns of a new device and of a revoked device only from a new file. \
+         It serves a device that you revoked until you bring that file.";
+
+    /// One sentence for the person about the reach of the relay. It is
+    /// [`RelayReach::explain`], except for a relay on a machine without the root keys
+    /// whose addresses are not tested: no device can report to such a relay, so the
+    /// sentence does not promise a confirmation.
+    pub fn reach_text(&self) -> &'static str {
+        match (self.lists.is_some(), self.reach) {
+            (
+                true,
+                RelayReach::NotTested {
+                    source: AddressSource::Person,
+                },
+            ) => {
+                "The relay uses the addresses that you gave. This relay cannot test them: \
+                 they work if a device of yours on another network connects through it."
+            }
+            (
+                true,
+                RelayReach::NotTested {
+                    source: AddressSource::Interface,
+                },
+            ) => {
+                "This machine has a public address. This relay cannot test it: \
+                 it works if a device of yours on another network connects through it."
+            }
+            (
+                true,
+                RelayReach::NotTested {
+                    source: AddressSource::Router,
+                },
+            ) => {
+                "A port is open on your router. This relay cannot test it: \
+                 it works if a device of yours on another network connects through it."
+            }
+            _ => self.reach.explain(),
+        }
+    }
+
     #[cfg(any(feature = "relay", test))]
     fn to_text(&self) -> String {
         let mut lines = vec![
@@ -134,6 +215,17 @@ impl RelayStatus {
             RelayReach::NotTested { source } => format!("state: not-tested {source}"),
             RelayReach::Confirmed { by, at } => format!("state: confirmed {by} {at}"),
         });
+        if let Some(lists) = &self.lists {
+            lines.push(format!(
+                "lists: {} {} {} {} {} {}",
+                lists.admitted_version,
+                lists.admitted_signed_at,
+                lists.devices,
+                lists.revoked_version,
+                lists.revoked,
+                lists.taken_at
+            ));
+        }
         for address in &self.addresses {
             lines.push(format!("address: {address}"));
         }
@@ -147,6 +239,7 @@ impl RelayStatus {
         }
         let (mut key, mut port, mut udp_port, mut hint, mut reach) = (None, None, None, None, None);
         let mut addresses = Vec::new();
+        let mut lists = None;
         for line in lines {
             let (name, value) = line.split_once(": ")?;
             match name {
@@ -155,6 +248,7 @@ impl RelayStatus {
                 "udp-port" => udp_port = Some(value.parse().ok()?),
                 "direct-hint" => hint = Some(yes_or_no(value)?),
                 "state" => reach = Some(reach_of(value)?),
+                "lists" => lists = Some(lists_of(value)?),
                 "address" if addresses.len() < MAX_ADDRESSES => addresses.push(value.parse().ok()?),
                 _ => return None,
             }
@@ -167,6 +261,7 @@ impl RelayStatus {
             reach: reach?,
             direct_hint: hint?,
             running: false,
+            lists,
         })
     }
 
@@ -202,6 +297,32 @@ impl fmt::Display for AddressSource {
             Self::Person => "person",
         })
     }
+}
+
+fn lists_of(value: &str) -> Option<RelayListsStatus> {
+    let numbers: Vec<u64> = value
+        .split(' ')
+        .map(|word| word.parse().ok())
+        .collect::<Option<_>>()?;
+    let [
+        version,
+        signed_at,
+        devices,
+        revoked_version,
+        revoked,
+        taken_at,
+    ] = numbers[..]
+    else {
+        return None;
+    };
+    Some(RelayListsStatus {
+        admitted_version: version,
+        admitted_signed_at: signed_at,
+        devices: usize::try_from(devices).ok()?,
+        revoked_version,
+        revoked: usize::try_from(revoked).ok()?,
+        taken_at,
+    })
 }
 
 fn yes_or_no(value: &str) -> Option<bool> {
@@ -407,8 +528,8 @@ mod tests {
     use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 
     use super::{
-        AddressSource, Found, RelayReach, RelayStatus, Seen, find, is_outside, running_file,
-        seen_file, sees_from_outside, status_file,
+        AddressSource, Found, RelayListsStatus, RelayReach, RelayStatus, Seen, find, is_outside,
+        running_file, seen_file, sees_from_outside, status_file,
     };
     use crate::{
         error::Error, fs::testing::TempDir, id::NodeId, relay::testing::relay_key, running::Marker,
@@ -604,11 +725,57 @@ mod tests {
                 .explain()
                 .ends_with("This is not tested from outside.")
         );
-        assert!(
-            states[3]
-                .explain()
-                .ends_with("This is not tested from outside.")
+        assert_eq!(
+            states[3].explain(),
+            "The relay uses the addresses that you gave. They are not tested yet: \
+             a device of yours confirms them when it connects from another network."
         );
+    }
+
+    #[test]
+    fn a_relay_without_the_root_keys_promises_no_confirmation_and_says_how_its_lists_come() {
+        let lists = RelayListsStatus {
+            admitted_version: 3,
+            admitted_signed_at: 1_700_000_000,
+            devices: 2,
+            revoked_version: 1,
+            revoked: 1,
+            taken_at: 1_700_000_500,
+        };
+        for source in [
+            AddressSource::Router,
+            AddressSource::Interface,
+            AddressSource::Person,
+        ] {
+            let mut only = status(RelayReach::NotTested { source });
+            let with_root = only.reach_text();
+            assert_eq!(with_root, only.reach.explain());
+            only.lists = Some(lists);
+            let text = only.reach_text();
+            assert_ne!(text, with_root);
+            assert!(text.contains("This relay cannot test"), "{text}");
+            assert!(!text.contains("confirm"), "{text}");
+            assert!(text.ends_with('.') && !text.contains("net ") && !text.contains('`'));
+        }
+        let mut inside = status(RelayReach::NotReachable);
+        inside.lists = Some(lists);
+        assert_eq!(inside.reach_text(), RelayReach::NotReachable.explain());
+        let text = RelayStatus::LISTS_BY_FILE;
+        assert!(text.contains("revoked") && text.contains("only from a new file"));
+        assert!(text.ends_with('.') && !text.contains("net ") && !text.contains('`'));
+
+        let dir = TempDir::new("reach-status-lists");
+        let base = dir.file("node.guest");
+        only_lists(&base, lists);
+    }
+
+    fn only_lists(base: &std::path::Path, lists: RelayListsStatus) {
+        let mut stored = status(RelayReach::NotTested {
+            source: AddressSource::Person,
+        });
+        stored.lists = Some(lists);
+        stored.store(base).unwrap();
+        assert_eq!(RelayStatus::load(base).unwrap(), Some(stored));
     }
 
     fn status(reach: RelayReach) -> RelayStatus {
@@ -620,6 +787,7 @@ mod tests {
             reach,
             direct_hint: false,
             running: false,
+            lists: None,
         }
     }
 

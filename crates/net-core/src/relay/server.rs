@@ -82,9 +82,8 @@ pub struct RelayServerConfig {
     /// on the UDP port with the same number. With 0, the system picks a free TCP port and
     /// a free UDP port, which then differ.
     pub port: u16,
-    /// The root directory of the person. The relay admits each device of its registry
-    /// that the revocation list does not hold.
-    pub store: RootStore,
+    /// How the relay learns which node keys it serves.
+    pub admission: Admission,
     /// The paths of this machine. With them the relay signs its address record and stores
     /// it next to the node key, writes its status there, and takes from there the guest
     /// token of an invite of another process and the report of a device that reached the
@@ -111,8 +110,24 @@ impl RelayServerConfig {
             secret,
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: Self::DEFAULT_PORT,
-            store,
+            admission: Admission::Registry(store),
             locations: None,
+            addresses: Vec::new(),
+            mapping: PortMapping::Off,
+        }
+    }
+
+    /// A configuration for a relay on a machine without the root keys, with the default
+    /// address and the default port. The relay serves the node keys of the lists that
+    /// [`Locations::import_relay_pack`] stored, and it signs its address record with the
+    /// key log of those lists.
+    pub fn relay_only(secret: RelaySecret, locations: Locations) -> Self {
+        Self {
+            secret,
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: Self::DEFAULT_PORT,
+            admission: Admission::Lists(locations.clone()),
+            locations: Some(locations),
             addresses: Vec::new(),
             mapping: PortMapping::Off,
         }
@@ -169,14 +184,37 @@ struct State {
     refused: Vec<EndpointId>,
 }
 
+/// How a relay learns which node keys it serves.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum Admission {
+    /// The relay is on the machine with the root keys. It reads the registry and the
+    /// revocation list of the root directory.
+    Registry(RootStore),
+    /// The relay is on a machine without the root keys. It reads the admitted list and
+    /// the revocation list that the person brought as a file, next to the node key.
+    Lists(Locations),
+}
+
 #[derive(Debug)]
 struct Door {
-    store: RootStore,
+    admission: Admission,
     members: RwLock<HashSet<EndpointId>>,
     state: Mutex<State>,
 }
 
-fn members_of(store: &RootStore) -> Result<HashSet<EndpointId>> {
+fn members_of(admission: &Admission) -> Result<HashSet<EndpointId>> {
+    let store = match admission {
+        Admission::Registry(store) => store,
+        Admission::Lists(locations) => {
+            let lists = locations.relay_lists()?.ok_or(Error::NoRelayLists)?;
+            return Ok(lists
+                .members()
+                .into_iter()
+                .map(NodeId::endpoint_id)
+                .collect());
+        }
+    };
     let revoked = store.revocation_list()?;
     Ok(store
         .devices()?
@@ -195,8 +233,8 @@ impl Door {
     }
 
     async fn reload(&self) {
-        let store = self.store.clone();
-        let read = tokio::task::spawn_blocking(move || members_of(&store)).await;
+        let admission = self.admission.clone();
+        let read = tokio::task::spawn_blocking(move || members_of(&admission)).await;
         if let (Ok(Ok(read)), Ok(mut members)) = (read, self.members.write()) {
             *members = read;
         }
@@ -381,12 +419,13 @@ impl RelayServer {
     pub async fn spawn(config: RelayServerConfig) -> Result<Self> {
         let key = config.secret.public();
         let tls_config = tls(&config.secret)?;
-        let store = config.store.clone();
-        let members = tokio::task::spawn_blocking(move || members_of(&store))
+        let admission = config.admission.clone();
+        let by_lists = matches!(admission, Admission::Lists(_));
+        let members = tokio::task::spawn_blocking(move || members_of(&admission))
             .await
             .map_err(|error| Error::RelayStart(error.to_string()))??;
         let door = Arc::new(Door {
-            store: config.store,
+            admission: config.admission,
             members: RwLock::new(members),
             state: Mutex::new(State::default()),
         });
@@ -434,6 +473,7 @@ impl RelayServer {
             config.addresses,
             config.mapping,
             (tls.port(), quic.port()),
+            by_lists,
         );
         publisher.first().await;
         #[cfg(test)]

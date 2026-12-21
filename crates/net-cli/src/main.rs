@@ -31,10 +31,10 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity, Invite,
-    NetEvent, Node, NodeId, OpenDirectory, OwnRelays, PairFailure, Passphrase, PersonId,
-    PublicServices, RecoveryKit, RecoveryPhrase, RelayAddr, RelayKey, RelaySecret, RootMode,
-    RootSlot, RootStore, RotationReport, ShareRequests,
+    AddressRecord, CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity,
+    Invite, NetEvent, Node, NodeId, OpenDirectory, OwnRelays, PairFailure, Passphrase, PersonId,
+    PublicServices, RecoveryKit, RecoveryPhrase, RelayAddr, RelayKey, RelayList, RelayPack,
+    RelaySecret, RootMode, RootSlot, RootStore, RotationReport, ShareRequests,
 };
 #[cfg(feature = "relay")]
 use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
@@ -138,8 +138,14 @@ async fn run() -> Result<()> {
         }
         Cmd::Services { cmd } => services(key_file(cli.key_file), cmd).await,
         Cmd::Relay {
-            cmd: RelayCmd::Import { list, records },
-        } => relay_import(key_file(cli.key_file), list, records).await,
+            cmd: RelayCmd::Import { files },
+        } => relay_import(key_file(cli.key_file), files).await,
+        Cmd::Relay {
+            cmd: RelayCmd::Export { file },
+        } => relay_export(cli.root_dir, file).await,
+        Cmd::Relay {
+            cmd: RelayCmd::Record { file },
+        } => relay_record(key_file(cli.key_file), file).await,
         Cmd::Relay { cmd: RelayCmd::Key } => relay_key(key_file(cli.key_file)).await,
         Cmd::Relay {
             cmd: RelayCmd::Add { key },
@@ -1760,17 +1766,103 @@ fn refuse(error: Error) -> anyhow::Error {
     }
 }
 
-async fn relay_import(key_file: PathBuf, list: PathBuf, records: Vec<PathBuf>) -> Result<()> {
-    let imported =
-        tokio::task::spawn_blocking(move || beside(&key_file).import_relays(&list, &records))
-            .await?;
-    match imported {
-        Ok(relays) => {
-            println!("{}", relay::imported_text(&relays));
-            Ok(())
-        }
-        Err(error) => bail!(relay::refusal(&error)),
+const PACK_PROBE: usize = 4;
+
+fn is_pack(path: &Path) -> bool {
+    use std::io::Read;
+
+    let mut head = [0u8; PACK_PROBE];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .is_ok_and(|()| RelayPack::is_pack(&head))
+}
+
+fn import_files(key_file: &Path, files: &[PathBuf], now: u64) -> Result<String> {
+    let locations = beside(key_file);
+    let refused = |error: Error| anyhow!(relay::refusal(&error));
+    if let [pack] = files
+        && is_pack(pack)
+    {
+        let pack = RelayPack::load(pack).map_err(refused)?;
+        let lists = locations.import_relay_pack(&pack, now).map_err(refused)?;
+        return Ok(relay::pack_taken_text(&lists));
     }
+    if files.iter().any(|file| is_pack(file)) {
+        bail!(relay::PACK_ALONE);
+    }
+    let (list, records) = match files.split_first() {
+        Some((first, rest)) if RelayList::load(first).is_ok_and(|list| list.is_some()) => {
+            (Some(first), rest)
+        }
+        _ => (None, files),
+    };
+    let relays = match list {
+        Some(list) => locations.import_relays(list, records).map_err(refused)?,
+        None => {
+            let loaded: Vec<AddressRecord> = records
+                .iter()
+                .map(|path| AddressRecord::load(path))
+                .collect::<std::result::Result<_, Error>>()
+                .map_err(refused)?;
+            DeviceProof::load(&locations.proof_file()).map_err(refused)?;
+            let taken = locations.keep_records(&loaded).map_err(refused)?;
+            if taken == 0 {
+                bail!(relay::NO_RECORD_TAKEN);
+            }
+            locations.own_relays().map_err(refused)?
+        }
+    };
+    Ok(relay::imported_text(&relays))
+}
+
+async fn relay_import(key_file: PathBuf, files: Vec<PathBuf>) -> Result<()> {
+    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    let text = tokio::task::spawn_blocking(move || import_files(&key_file, &files, now)).await??;
+    println!("{text}");
+    Ok(())
+}
+
+fn export_pack(dir: &Path, file: &Path) -> Result<String> {
+    let store = root_store(dir);
+    store
+        .status()
+        .map_err(|error| refuse(error).context(relay::NEEDS_ROOT))?;
+    let needs_key = store.relay_pack_needs_key().map_err(refuse)?;
+    let passphrase = match needs_key {
+        true => unlocked(&store, || unlock().map_err(ask_failed))?,
+        false => None,
+    };
+    let pack = store
+        .relay_pack(passphrase.as_ref())
+        .map_err(|error| match error {
+            Error::NoRelayListed => anyhow!(relay::NO_RELAY_TO_EXPORT),
+            other => refuse(other),
+        })?;
+    pack.store(file).map_err(refuse)?;
+    Ok(relay::pack_made_text(&pack, file))
+}
+
+async fn relay_export(root_dir: Option<PathBuf>, file: PathBuf) -> Result<()> {
+    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
+    let text = tokio::task::spawn_blocking(move || export_pack(&dir, &file)).await??;
+    println!("{text}");
+    Ok(())
+}
+
+fn write_record(key_file: &Path, file: &Path) -> Result<String> {
+    let locations = beside(key_file);
+    let record = locations
+        .own_relay_record()
+        .map_err(|error| anyhow!(relay::refusal(&error)))?
+        .ok_or_else(|| anyhow!(relay::NO_RECORD_YET))?;
+    std::fs::write(file, record.to_canonical_bytes())?;
+    Ok(relay::record_written_text(&record, file))
+}
+
+async fn relay_record(key_file: PathBuf, file: PathBuf) -> Result<()> {
+    let text = tokio::task::spawn_blocking(move || write_record(&key_file, &file)).await??;
+    println!("{text}");
+    Ok(())
 }
 
 async fn relay_key(key_file: PathBuf) -> Result<()> {
@@ -1810,6 +1902,11 @@ async fn relay_serve(
     let dir = std::path::absolute(&args.root_dir)?;
     let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
     let key_file = args.key_file.clone();
+    let (root_dir, locations) = (dir.clone(), beside(&args.key_file));
+    let only = tokio::task::spawn_blocking(move || relay_only_config(&root_dir, &locations));
+    if let Some(config) = only.await?? {
+        return serve_relay_only(config, port, addresses, mapping).await;
+    }
     let prepared = tokio::task::spawn_blocking(move || prepare_relay(&dir, &key_file, now));
     let mut config = prepared.await??;
     config.port = port;
@@ -1840,6 +1937,59 @@ async fn relay_serve(
     node.close().await;
     server.shutdown().await;
     result
+}
+
+#[cfg(feature = "relay")]
+fn relay_only_config(dir: &Path, locations: &Locations) -> Result<Option<RelayServerConfig>> {
+    if !matches!(root_store(dir).status(), Err(Error::NoRoot { .. })) {
+        return Ok(None);
+    }
+    let lists = locations
+        .relay_lists()
+        .map_err(|error| anyhow!(relay::refusal(&error)))?;
+    if lists.is_none() {
+        bail!(relay::SERVE_NEEDS_LISTS);
+    }
+    let secret = RelaySecret::load(&locations.relay_key_file())?
+        .ok_or_else(|| anyhow!(relay::NO_RELAY_KEY))?;
+    Ok(Some(RelayServerConfig::relay_only(
+        secret,
+        locations.clone(),
+    )))
+}
+
+#[cfg(feature = "relay")]
+async fn serve_relay_only(
+    mut config: RelayServerConfig,
+    port: u16,
+    addresses: Vec<SocketAddr>,
+    mapping: PortMapping,
+) -> Result<()> {
+    config.port = port;
+    config.addresses = addresses;
+    config.mapping = mapping;
+    let server = RelayServer::spawn(config)
+        .await
+        .map_err(|error| anyhow!(relay::start_refusal(&error, port)))?;
+    let mut seen = server.status();
+    if seen.addresses.is_empty() {
+        server.shutdown().await;
+        bail!("{}\n{}", RelayStatus::NO_ADDRESS, relay::NO_ADDRESS);
+    }
+    println!("{}", relay::status_text(&seen));
+    println!("\n{}\n", relay::RELAY_ONLY_WAITING);
+    loop {
+        tokio::select! {
+            next = server.status_after(&seen) => {
+                let Some(next) = next else { break };
+                println!("{}", relay::change_text(&seen, &next));
+                seen = next;
+            }
+            _ = tokio::signal::ctrl_c() => break,
+        }
+    }
+    server.shutdown().await;
+    Ok(())
 }
 
 #[cfg(feature = "relay")]
@@ -1953,7 +2103,10 @@ async fn relay_change(
 
 fn change_relays(dir: &Path, key_file: &Path, key: RelayKey, add: bool) -> Result<()> {
     let store = root_store(dir);
-    let held = store.relay_list().map_err(refuse)?;
+    let held = store.relay_list().map_err(|error| match error {
+        Error::NoRoot { .. } => refuse(error).context(relay::NEEDS_ROOT),
+        other => refuse(other),
+    })?;
     let listed = held.is_some_and(|list| list.contains(&key));
     let early = match (add, listed) {
         (true, true) => Some(Error::RelayAlreadyListed { relay: key }),

@@ -1,6 +1,12 @@
 use std::error::Error as _;
 
-use net_core::{Error, OwnRelays, RelayList, RelayReach, RelayStatus};
+use std::path::Path;
+
+use net_core::{
+    AddressRecord, Error, OwnRelays, RelayList, RelayLists, RelayPack, RelayReach, RelayStatus,
+};
+
+use crate::devices::date;
 
 pub const NO_PROOF: &str = "no device proof installed, so this device cannot check a relay list. \
      Get one with `net device issue` on the root machine.";
@@ -43,8 +49,81 @@ pub const HOW_TO_BRING: &str =
     "Copy the relay list and an address record to this device and run `net relay import`.";
 
 #[cfg(feature = "relay")]
-pub const SERVE_NEEDS_ROOT: &str =
-    "In this version `net relay serve` runs on the machine that holds the root keys.";
+pub const SERVE_NEEDS_ROOT: &str = "This machine does not hold a complete identity, so it cannot run the relay of the root machine.";
+#[cfg(feature = "relay")]
+pub const SERVE_NEEDS_LISTS: &str = "This machine holds no root keys and no lists of a relay, so its relay would serve no device. \
+     If this is the machine of your root keys, create the identity first with `net root init`. \
+     If it is only a relay, on the machine with the root keys: `net relay add` with the key that `net relay key` prints here, then `net relay export FILE`. \
+     Copy the file to this machine and run `net relay import FILE`, then `net relay serve --address IP:PORT`.";
+#[cfg(feature = "relay")]
+pub const RELAY_ONLY_WAITING: &str = "The relay serves your devices. This machine runs no node. Stop with Ctrl-C.\n\
+     Carry the address record to the machine with the root keys: `net relay record FILE` here, then `net relay import FILE` there.";
+pub const NEEDS_ROOT: &str = "This command runs on the machine that holds the root keys.";
+pub const NO_RELAY_TO_EXPORT: &str = "the person has no relay, so there is nothing to export. \
+     Add the key of the relay first: `net relay add KEY`.";
+pub const NO_RELAY_KEY: &str = "this machine has no relay key. Make one with `net relay key`.";
+pub const NO_RECORD_YET: &str = "the relay of this machine signed no address record yet. Start it with `net relay serve` first.";
+pub const PACK_ALONE: &str =
+    "a pack for a relay machine is imported alone: give only that file. Nothing was changed.";
+pub const NO_RECORD_TAKEN: &str = "this device took no record: its relay list does not name the relay, or it already holds this record or a newer one. Nothing was changed.";
+pub const AFTER_A_CHANGE: &str = "After you add or revoke a device: run `net relay export` on the machine with the root keys and `net relay import` here.";
+
+fn devices(count: usize) -> String {
+    match count {
+        1 => "1 device".to_string(),
+        count => format!("{count} devices"),
+    }
+}
+
+pub fn pack_made_text(pack: &RelayPack, file: &Path) -> String {
+    let admitted = pack.admitted();
+    let revoked = match pack.revoked() {
+        Some(list) => format!(
+            "revoked  : version {}, {}",
+            list.version(),
+            devices(list.nodes().len())
+        ),
+        None => "revoked  : none".to_string(),
+    };
+    format!(
+        "admitted : version {}, {}\n{revoked}\nwritten to {}\n\
+         Copy the file to the relay machine and run `net relay import` there. It holds no secret.",
+        admitted.version(),
+        devices(admitted.nodes().len()),
+        file.display()
+    )
+}
+
+pub fn pack_taken_text(lists: &RelayLists) -> String {
+    let admitted = lists.admitted();
+    let revoked = match lists.revoked() {
+        Some(list) => format!(
+            "revoked  : version {}, {}",
+            list.version(),
+            devices(list.nodes().len())
+        ),
+        None => "revoked  : none".to_string(),
+    };
+    format!(
+        "person   : {}\nadmitted : version {}, signed {}\n{revoked}\nserves   : {}",
+        lists.person_id(),
+        admitted.version(),
+        date(admitted.signed_at()),
+        devices(lists.members().len())
+    )
+}
+
+pub fn record_written_text(record: &AddressRecord, file: &Path) -> String {
+    let addresses: Vec<String> = record.addresses().iter().map(ToString::to_string).collect();
+    format!(
+        "record {} of the relay {}: {}\nwritten to {}\n\
+         Copy the file to the machine with the root keys and run `net relay import` there.",
+        record.seq(),
+        record.relay(),
+        addresses.join(", "),
+        file.display()
+    )
+}
 #[cfg(feature = "relay")]
 pub const NO_ADDRESS: &str =
     "Give the address that the devices reach this machine at: `net relay serve --address IP:PORT`.";
@@ -70,13 +149,9 @@ fn reach_lines(status: &RelayStatus) -> Vec<String> {
     }];
     lines.push(match status.reach {
         RelayReach::Confirmed { by, .. } => {
-            format!(
-                "reach    : {} Device: {}",
-                status.reach.explain(),
-                by.short()
-            )
+            format!("reach    : {} Device: {}", status.reach_text(), by.short())
         }
-        _ => format!("reach    : {}", status.reach.explain()),
+        _ => format!("reach    : {}", status.reach_text()),
     });
     if !status.direct_hint && status.reach != RelayReach::NotReachable {
         lines.push(format!("[!] {}", RelayStatus::NO_DIRECT_HINT));
@@ -94,6 +169,28 @@ pub fn status_text(status: &RelayStatus) -> String {
         format!("relay on : {ports}"),
     ];
     lines.extend(reach_lines(status));
+    if let Some(lists) = &status.lists {
+        lines
+            .push("mode     : relay only: no root keys and no device proof on this machine".into());
+        lines.push(format!(
+            "admitted : version {}, signed {}, serves {}",
+            lists.admitted_version,
+            date(lists.admitted_signed_at),
+            devices(lists.devices)
+        ));
+        lines.push(match lists.revoked_version {
+            0 => "revoked  : none".to_string(),
+            version => format!("revoked  : version {version}, {}", devices(lists.revoked)),
+        });
+        lines.push(format!(
+            "lists    : taken from a file {}",
+            date(lists.taken_at)
+        ));
+        lines.push(format!(
+            "[!] {} {AFTER_A_CHANGE}",
+            RelayStatus::LISTS_BY_FILE
+        ));
+    }
     if !status.running {
         lines.push(format!("[!] {}", RelayStatus::NOT_RUNNING));
     }
@@ -161,6 +258,19 @@ pub fn refusal(error: &Error) -> String {
         Error::RelayListPersonMismatch { .. } => {
             "the relay list belongs to another person.".to_string()
         }
+        Error::AdmittedListNotNewer { held, found } => format!(
+            "this relay already holds an admitted list with the version {held}, and the pack has the version {found}: the pack is older."
+        ),
+        Error::RevocationListNotNewer { held, found } => format!(
+            "this relay already holds a revocation list with the version {held}, and the pack has the version {found}: the pack is older."
+        ),
+        Error::RelayTrustMismatch(reason) => {
+            format!("the pack does not continue the key log that this relay trusts: {reason}.")
+        }
+        Error::RelayNotInPack { relay } => format!(
+            "the relay list of the pack does not hold the relay {relay} of this machine. Run `net relay add` with this key on the machine with the root keys, and export again."
+        ),
+        Error::InvalidRelayKeyFile { .. } => NO_RELAY_KEY.to_string(),
         Error::InvalidRelayFile { .. } => match error.source() {
             Some(source) => format!("{error}: {source}."),
             None => format!("{error}."),
@@ -187,7 +297,88 @@ mod tests {
             reach,
             direct_hint: true,
             running: true,
+            lists: None,
         }
+    }
+
+    #[test]
+    fn the_status_of_a_relay_without_the_root_keys_shows_its_lists_and_how_they_come() {
+        use net_core::{AddressSource, RelayListsStatus, RelayReach};
+
+        let by_person = RelayReach::NotTested {
+            source: AddressSource::Person,
+        };
+        let mut only = status(by_person, &["203.0.113.7:443"]);
+        only.lists = Some(RelayListsStatus {
+            admitted_version: 4,
+            admitted_signed_at: 1_797_854_952,
+            devices: 3,
+            revoked_version: 2,
+            revoked: 1,
+            taken_at: 1_797_941_352,
+        });
+        let text = status_text(&only);
+        let lines: Vec<&str> = text.lines().skip(2).collect();
+        assert_eq!(
+            lines,
+            [
+                "address  : 203.0.113.7:443",
+                "reach    : The relay uses the addresses that you gave. This relay cannot test them: \
+                 they work if a device of yours on another network connects through it.",
+                "mode     : relay only: no root keys and no device proof on this machine",
+                "admitted : version 4, signed 2026-12-21, serves 3 devices",
+                "revoked  : version 2, 1 device",
+                "lists    : taken from a file 2026-12-22",
+                "[!] This relay learns of a new device and of a revoked device only from a new file. \
+                 It serves a device that you revoked until you bring that file. \
+                 After you add or revoke a device: run `net relay export` on the machine with the root keys \
+                 and `net relay import` here.",
+            ]
+        );
+
+        let mut none = only.clone();
+        none.lists = Some(RelayListsStatus {
+            revoked_version: 0,
+            revoked: 0,
+            devices: 1,
+            ..only.lists.unwrap()
+        });
+        let text = status_text(&none);
+        assert!(
+            text.contains("serves 1 device\nrevoked  : none\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_refusals_of_a_pack_say_what_is_wrong_and_that_nothing_changed() {
+        let relay = RelaySecret::generate().unwrap().public();
+        for (error, part) in [
+            (
+                Error::AdmittedListNotNewer { held: 5, found: 4 },
+                "an admitted list with the version 5, and the pack has the version 4: the pack is older.",
+            ),
+            (
+                Error::RevocationListNotNewer { held: 2, found: 0 },
+                "a revocation list with the version 2, and the pack has the version 0: the pack is older.",
+            ),
+            (
+                Error::RelayTrustMismatch("it is shorter"),
+                "the pack does not continue the key log that this relay trusts: it is shorter.",
+            ),
+            (
+                Error::RelayNotInPack { relay },
+                "Run `net relay add` with this key on the machine with the root keys, and export again.",
+            ),
+        ] {
+            let text = refusal(&error);
+            assert!(text.contains(part), "{text}");
+            assert!(text.ends_with("Nothing was changed."), "{text}");
+        }
+        let no_key = refusal(&Error::InvalidRelayKeyFile {
+            path: PathBuf::from("node.relay-key"),
+        });
+        assert!(no_key.contains("`net relay key`"), "{no_key}");
     }
 
     #[test]

@@ -102,19 +102,33 @@ pub enum Cmd {
 #[derive(Subcommand, Debug)]
 pub enum RelayCmd {
     #[command(
-        about = "Take a relay list and address records of its relays from files, and store them next to the node key"
+        about = "Take files from another machine and store their content next to the node key: \
+                 on a device, a relay list and address records of its relays; \
+                 on a relay machine without the root keys, the pack of `net relay export`"
     )]
     Import {
         #[arg(
-            value_name = "LIST",
-            help = "The file with the relay list of the person"
+            value_name = "FILE",
+            required = true,
+            help = "A relay list, an address record of one relay, or a pack for a relay machine"
         )]
-        list: PathBuf,
-        #[arg(
-            value_name = "RECORD",
-            help = "A file with the address record of one relay of the list"
-        )]
-        records: Vec<PathBuf>,
+        files: Vec<PathBuf>,
+    },
+    #[command(
+        about = "Write the pack for a relay on a machine without the root keys: the key log, the relay list, \
+                 the admitted list and the revocation list. Run it on the machine with the root keys, \
+                 again after each device that you add or revoke"
+    )]
+    Export {
+        #[arg(value_name = "FILE", help = "The file to write the pack to")]
+        file: PathBuf,
+    },
+    #[command(
+        about = "Write the address record of the relay of this machine to a file, to carry it to the machine with the root keys"
+    )]
+    Record {
+        #[arg(value_name = "FILE", help = "The file to write the address record to")]
+        file: PathBuf,
     },
     #[command(about = "Print the key of the relay of this machine, and make the key on first use")]
     Key,
@@ -946,24 +960,36 @@ mod tests {
     }
 
     #[test]
-    fn relay_import_takes_one_list_and_any_number_of_records() {
+    fn relay_import_takes_one_file_or_more_and_export_and_record_take_one() {
         let parsed = |args: &[&str]| match Cli::try_parse_from(args).unwrap().cmd {
             Cmd::Relay {
-                cmd: RelayCmd::Import { list, records },
-            } => (list, records),
+                cmd: RelayCmd::Import { files },
+            } => files,
             other => panic!("{other:?}"),
         };
 
-        let (list, records) = parsed(&["net", "relay", "import", "a.list"]);
-        assert_eq!(list, PathBuf::from("a.list"));
-        assert!(records.is_empty());
-        let (_, records) = parsed(&["net", "relay", "import", "a.list", "b.record", "c.record"]);
         assert_eq!(
-            records,
-            [PathBuf::from("b.record"), PathBuf::from("c.record")]
+            parsed(&["net", "relay", "import", "a.list"]),
+            [PathBuf::from("a.list")]
+        );
+        assert_eq!(
+            parsed(&["net", "relay", "import", "a.list", "b.record", "c.record"]).len(),
+            3
         );
         assert!(Cli::try_parse_from(["net", "relay", "import"]).is_err());
-        assert!(Cli::try_parse_from(["net", "relay"]).is_err());
+
+        let export = Cli::try_parse_from(["net", "relay", "export", "relay.pack"]).unwrap();
+        assert!(matches!(
+            export.cmd,
+            Cmd::Relay { cmd: RelayCmd::Export { file } } if file.as_os_str() == "relay.pack"
+        ));
+        let record = Cli::try_parse_from(["net", "relay", "record", "relay.record"]).unwrap();
+        assert!(matches!(
+            record.cmd,
+            Cmd::Relay { cmd: RelayCmd::Record { file } } if file.as_os_str() == "relay.record"
+        ));
+        assert!(Cli::try_parse_from(["net", "relay", "export"]).is_err());
+        assert!(Cli::try_parse_from(["net", "relay", "record"]).is_err());
     }
 
     #[test]

@@ -388,11 +388,34 @@ fn help_describes_every_command_and_flag() {
             .unwrap(),
     );
     for text in [
-        "Take a relay list and address records of its relays from files",
-        "The file with the relay list of the person",
-        "A file with the address record of one relay of the list",
+        "Take files from another machine and store their content next to the node key",
+        "a relay list and address records of its relays",
+        "the pack of `net relay export`",
+        "A relay list, an address record of one relay, or a pack for a relay machine",
     ] {
         assert!(relay.contains(text), "missing `{text}` in:\n{relay}");
+    }
+    let help = |command: &str| {
+        let output = net(&key_file)
+            .args(["relay", command, "--help"])
+            .output()
+            .unwrap();
+        stdout(&output)
+    };
+    let export = help("export");
+    for text in [
+        "Write the pack for a relay on a machine without the root keys",
+        "again after each device that you add or revoke",
+        "The file to write the pack to",
+    ] {
+        assert!(export.contains(text), "missing `{text}` in:\n{export}");
+    }
+    let record = help("record");
+    for text in [
+        "Write the address record of the relay of this machine to a file",
+        "The file to write the address record to",
+    ] {
+        assert!(record.contains(text), "missing `{text}` in:\n{record}");
     }
     for text in [
         "Public key of the node to connect to",
@@ -4934,7 +4957,8 @@ fn relay_serve_runs_the_relay_and_a_new_device_pairs_through_it_and_talks() {
     );
     assert!(
         out.contains(
-            "reach    : The relay uses the addresses that you gave. This is not tested from outside."
+            "reach    : The relay uses the addresses that you gave. They are not tested yet: \
+             a device of yours confirms them when it connects from another network."
         ),
         "{out}"
     );
@@ -5056,7 +5080,8 @@ fn relay_serve_refuses_without_an_identity_on_a_busy_port_and_with_too_many_addr
     let err = stderr(&no_root);
     assert!(err.contains("net root init"), "{err}");
     assert!(
-        err.contains("`net relay serve` runs on the machine that holds the root keys"),
+        err.contains("This machine holds no root keys and no lists of a relay")
+            && err.contains("net relay import FILE"),
         "{err}"
     );
     assert!(!dir.file("node.relay-key").exists());
@@ -5121,5 +5146,238 @@ fn relay_serve_refuses_without_an_identity_on_a_busy_port_and_with_too_many_addr
         stderr(&many).contains("a relay has at most 4 addresses. Nothing was changed."),
         "{}",
         stderr(&many)
+    );
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
+    let dir = TempDir::new("relay-only");
+    let (key, root_dir) = (dir.file("node.key"), dir.file("root"));
+    let (vps, no_root) = (dir.file("vps.key"), dir.file("vps-root"));
+    person(&dir);
+    let home = || net_env(&key, &root_dir);
+    let relay = || {
+        let mut command = net_env(&vps, &no_root);
+        command
+            .env_remove("NET_ROOT_PASSPHRASE")
+            .stdin(Stdio::null());
+        command
+    };
+    let ok = |mut command: Command, args: &[&str]| {
+        let output = command.args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        stdout(&output)
+    };
+    let refused = |mut command: Command, args: &[&str]| {
+        let output = command.args(args).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{args:?}: {}",
+            stdout(&output)
+        );
+        stderr(&output)
+    };
+
+    let home_port = free_port();
+    let mut serve = home();
+    serve.args([
+        "relay",
+        "serve",
+        "--port",
+        &home_port.to_string(),
+        "--address",
+    ]);
+    serve.arg(format!("127.0.0.1:{home_port}"));
+    let serve = Running::start(serve);
+    serve.until(
+        "the relay of the root machine and its node run",
+        |out, _| out.contains("own relay: ") && out.contains("waiting for connections"),
+    );
+    let mut invite = home();
+    invite.args(["pair", "invite"]);
+    let mut invite = Running::start(invite);
+    invite.until("the invite is shown", |out, _| out.contains("tni_"));
+    let text = invite.out().trim().to_string();
+    let phone = dir.file("phone.key");
+    let mut join = net_env(&phone, &dir.file("phone-root"));
+    join.env_remove("NET_ROOT_PASSPHRASE")
+        .args(["pair", "join", "-", "--name", "phone"]);
+    let mut join = Running::start(join);
+    join.say(&format!("{text}\n"));
+    join.end_input();
+    invite.until("the root machine asks about the new device", |_, err| {
+        err.contains("Do the 6 digits match the new device? Name: phone")
+    });
+    invite.say("yes\n");
+    assert_eq!(join.ended(), Some(0), "{}", join.err());
+    assert_eq!(invite.ended(), Some(0), "{}", invite.err());
+    drop(serve);
+
+    let serve_early = refused(relay(), &["relay", "serve", "--address", "127.0.0.1:1"]);
+    assert!(
+        serve_early.contains("holds no root keys and no lists of a relay")
+            && serve_early.contains("net relay export FILE"),
+        "{serve_early}"
+    );
+    let relay_key = ok(relay(), &["relay", "key"]).trim().to_string();
+    assert!(relay_key.starts_with("tnr_"), "{relay_key}");
+    for change in ["add", "remove"] {
+        let on_the_relay = refused(relay(), &["relay", change, &relay_key]);
+        assert!(
+            on_the_relay.contains("This command runs on the machine that holds the root keys."),
+            "{on_the_relay}"
+        );
+    }
+    let export_there = refused(relay(), &["relay", "export", "x"]);
+    assert!(
+        export_there.contains("This command runs on the machine that holds the root keys."),
+        "{export_there}"
+    );
+
+    let pack = dir.file("relay.pack");
+    let pack_text = pack.to_str().unwrap();
+    let early = refused(
+        relay(),
+        &["relay", "import", dir.file("none").to_str().unwrap()],
+    );
+    assert!(early.contains("Nothing was changed."), "{early}");
+    ok(home(), &["relay", "add", &relay_key]);
+    let mut export = home();
+    export
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .stdin(Stdio::null());
+    let exported = ok(export, &["relay", "export", pack_text]);
+    assert!(
+        exported.starts_with("admitted : version 2, 2 devices\nrevoked  : none\n"),
+        "{exported}"
+    );
+    assert!(exported.contains("It holds no secret."), "{exported}");
+
+    let taken = ok(relay(), &["relay", "import", pack_text]);
+    assert!(taken.contains("serves   : 2 devices"), "{taken}");
+    assert!(taken.contains("admitted : version 2, signed 20"), "{taken}");
+    let port = free_port();
+    let address = format!("127.0.0.1:{port}");
+    let mut serve = relay();
+    serve.args([
+        "relay",
+        "serve",
+        "--port",
+        &port.to_string(),
+        "--address",
+        &address,
+    ]);
+    let serve = Running::start(serve);
+    serve.until("the relay without the root keys serves", |out, _| {
+        out.contains("The relay serves your devices. This machine runs no node.")
+    });
+    let out = serve.out();
+    for line in [
+        format!("relay    : {relay_key}\n"),
+        format!("address  : {address}\n"),
+        "reach    : The relay uses the addresses that you gave. This relay cannot test them: "
+            .into(),
+        "mode     : relay only: no root keys and no device proof on this machine\n".into(),
+        "serves 2 devices\n".into(),
+        "revoked  : none\n".into(),
+        "[!] This relay learns of a new device and of a revoked device only from a new file."
+            .into(),
+        "run `net relay export` on the machine with the root keys and `net relay import` here"
+            .into(),
+        "`net relay record FILE` here".into(),
+    ] {
+        assert!(out.contains(&line), "{line}\n{out}");
+    }
+    assert!(!out.contains("node key"), "{out}");
+    for absent in ["vps.key", "vps.proof", "vps-root"] {
+        assert!(!dir.file(absent).exists(), "{absent}");
+    }
+    let names: Vec<String> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("vps.running"))
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+
+    let record = dir.file("relay.record");
+    let record_text = record.to_str().unwrap();
+    let written = ok(relay(), &["relay", "record", record_text]);
+    assert!(written.contains(&address), "{written}");
+    let at_home = ok(home(), &["relay", "import", record_text]);
+    assert!(
+        at_home.contains(&format!("relay {relay_key}: {address}")),
+        "{at_home}"
+    );
+    let twice = refused(home(), &["relay", "import", record_text]);
+    assert!(twice.contains("this device took no record"), "{twice}");
+    let list = root_dir.join("relays.list");
+    let on_the_phone = ok(
+        net_env(&phone, &dir.file("phone-root")),
+        &["relay", "import", list.to_str().unwrap(), record_text],
+    );
+    assert!(
+        on_the_phone.contains("relay list: version 2, 2 relays"),
+        "{on_the_phone}"
+    );
+    assert!(!dir.file("node.services").exists() && !dir.file("phone.services").exists());
+
+    let mut listen = home();
+    listen.arg("listen");
+    let listen = Running::start(listen);
+    listen.until(
+        "the root machine is online through the far relay",
+        |out, _| out.contains("own relay: ") && out.contains("waiting for connections"),
+    );
+    let root_node = node_id(&key);
+    let dial = || {
+        let mut dial = net_env(&phone, &dir.file("phone-root"));
+        dial.args(["dial", &root_node]);
+        Running::start(dial)
+    };
+    let mut first = dial();
+    assert_eq!(first.ended(), Some(0), "{}\n{}", first.out(), first.err());
+    assert!(first.out().contains("connected in"), "{}", first.out());
+
+    ok(home(), &["device", "revoke", "phone"]);
+    let status = |what: &str| {
+        let wanted = what.to_string();
+        let mut last = String::new();
+        for _ in 0..200 {
+            last = ok(relay(), &["relay", "status"]);
+            if last.contains(&wanted) {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("not in time: the status of the relay shows {what:?}\n{last}");
+    };
+    let stale = status("serves 2 devices");
+    assert!(stale.contains("revoked  : none"), "{stale}");
+
+    let mut export = home();
+    export
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .stdin(Stdio::null());
+    let exported = ok(export, &["relay", "export", pack_text]);
+    assert!(
+        exported.starts_with("admitted : version 3, 1 device\nrevoked  : version 1, 1 device\n"),
+        "{exported}"
+    );
+    let taken = ok(relay(), &["relay", "import", pack_text]);
+    assert!(taken.contains("serves   : 1 device"), "{taken}");
+    let fresh = status("serves 1 device");
+    assert!(fresh.contains("revoked  : version 1, 1 device"), "{fresh}");
+    let mut cut_off = dial();
+    assert_eq!(cut_off.ended(), Some(1), "{}", cut_off.out());
+    assert!(!cut_off.out().contains("connected in"), "{}", cut_off.out());
+
+    drop(listen);
+    drop(serve);
+    let stopped = ok(relay(), &["relay", "status"]);
+    assert!(
+        stopped.ends_with("[!] The relay of this machine does not run now.\n"),
+        "{stopped}"
     );
 }

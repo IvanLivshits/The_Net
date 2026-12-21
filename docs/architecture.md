@@ -696,6 +696,9 @@ The addresses and the reach of a relay (`relay/reach.rs`, `relay/publish.rs`, `s
 - Every second the relay finds its addresses, signs a new address record through `Locations::sign_relay_record` when they changed, and writes its `RelayStatus`. `RelayServer::status` gives the status and `RelayServer::status_after` waits for the next one. `Locations::relay_status` reads the file in another process.
 - `RelayReach` is the state: `NotReachable`, `NotTested` with its `AddressSource`, or `Confirmed`. `RelayReach::explain` gives the sentence.
 - A device reports that it reached the relay from outside over the service byte `0x08`. `NodeConfig::own_relay` tells the node of the relay machine which reports to take. `RelayServer::ask_devices` dials the devices so that they report.
+- `RelayServerConfig::admission` says how the relay learns its node keys. `Admission::Registry` reads the registry and the revocation list of the root directory. `Admission::Lists` reads the files that `Locations::import_relay_pack` stored: `RelayLists` gives the node keys of the `AdmittedList` that the revocation list does not hold. `RelayServerConfig::relay_only` builds the second kind.
+- `RootStore::relay_pack` makes the `RelayPack` for a relay machine, and `RootStore::admitted_list` gives the list that the store keeps. `relay/admitted.rs` holds the list and the pack, `relay/lists.rs` the files of the relay machine and the check of the key log.
+- A relay with `Admission::Lists` runs with no node. `RelayStatus::lists` holds its numbers, `RelayStatus::reach_text` gives the sentence of its reach, and `RelayStatus::LISTS_BY_FILE` says that the lists come only by file.
 - A test never uses `PortMapping::Router`. The tests of the core use a fake router, and each test process of the command line sets `NET_TEST_NO_PORT_MAPPING`.
 
 ## Revocation sync

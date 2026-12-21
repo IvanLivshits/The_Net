@@ -12,9 +12,13 @@ use crate::{
     id::NodeId,
     identity::{DeviceReset, Identity},
     invite::Invite,
-    relay::{AddressRecord, InvitePlaces, OwnRelays, RelayList, RelaySecret, reach::RelayStatus},
+    relay::{
+        AddressRecord, InvitePlaces, OwnRelays, RelayKey, RelayList, RelayLists, RelayPack,
+        RelaySecret, lists::ListFiles, reach::RelayStatus,
+    },
     revocation::RevocationList,
     root_store::RootStore,
+    rotation::KeyLog,
     services::PublicServices,
 };
 
@@ -30,6 +34,9 @@ const SERVICES: &str = "services";
 const RELAYS: &str = "relays";
 const ADDRESSES: &str = "addresses";
 const RELAY_KEY: &str = "relay-key";
+const RELAY_TRUST: &str = "relay-trust";
+const RELAY_ADMITTED: &str = "relay-admitted";
+const RELAY_REVOKED: &str = "relay-revoked";
 const RUNNING: &str = "running";
 const GUEST: &str = "guest";
 const BESIDE: [&str; 7] = [PROOF, REVOKED, BUNDLE, SHARE, SERVICES, RELAYS, ADDRESSES];
@@ -159,6 +166,88 @@ impl Locations {
         RelayStatus::load(&self.guests_file())
     }
 
+    fn list_files(&self) -> ListFiles {
+        ListFiles {
+            trust: self.relay_trust_file(),
+            admitted: self.admitted_file(),
+            revoked: self.relay_revoked_file(),
+            relays: self.relays_file(),
+            records: self.addresses_file(),
+        }
+    }
+
+    /// The file with the key log that the relay of this machine trusts, when the machine
+    /// holds no root keys. It lies next to the key file and has the extension
+    /// `relay-trust`.
+    pub fn relay_trust_file(&self) -> PathBuf {
+        self.proof_file().with_extension(RELAY_TRUST)
+    }
+
+    /// The file with the admitted list of the relay of this machine. It lies next to the
+    /// key file and has the extension `relay-admitted`.
+    pub fn admitted_file(&self) -> PathBuf {
+        self.proof_file().with_extension(RELAY_ADMITTED)
+    }
+
+    /// The file with the revocation list of the relay of this machine. It lies next to
+    /// the key file and has the extension `relay-revoked`.
+    pub fn relay_revoked_file(&self) -> PathBuf {
+        self.proof_file().with_extension(RELAY_REVOKED)
+    }
+
+    /// Takes a pack for a relay on a machine without the root keys, and stores its parts
+    /// next to the key of this node. Returns what the relay holds after that.
+    ///
+    /// The first pack fixes the person of the relay. A later pack is taken only if its
+    /// key log is the stored log or continues it: the log of another person, a shorter
+    /// log and a log with another rotation at the same place give
+    /// [`Error::RelayTrustMismatch`]. Each list must be signed by the current root key of
+    /// the log. The relay list must hold the relay key of this machine:
+    /// [`Error::RelayNotInPack`]. An admitted list or a revocation list that is older than
+    /// the stored one gives [`Error::AdmittedListNotNewer`] or
+    /// [`Error::RevocationListNotNewer`]. On an error nothing is stored. A machine without
+    /// a relay key gives [`Error::InvalidRelayKeyFile`].
+    pub fn import_relay_pack(&self, pack: &RelayPack, now: u64) -> Result<RelayLists> {
+        let key_file = self.relay_key_file();
+        let own = RelaySecret::load(&key_file)?
+            .ok_or(Error::InvalidRelayKeyFile { path: key_file })?
+            .public();
+        RelayLists::take(&self.list_files(), pack, own, now).map(|(lists, _)| lists)
+    }
+
+    /// The lists of the relay of this machine, when the machine holds no root keys.
+    /// `None` if no pack was imported. A file that is damaged or does not verify is an
+    /// [`Error::InvalidRelayFile`].
+    pub fn relay_lists(&self) -> Result<Option<RelayLists>> {
+        RelayLists::load(&self.list_files())
+    }
+
+    /// The address record that the relay of this machine signed last, or `None` if the
+    /// machine has no relay key or its relay signed no record yet.
+    pub fn own_relay_record(&self) -> Result<Option<AddressRecord>> {
+        match RelaySecret::load(&self.relay_key_file())? {
+            Some(secret) => self.relay_record_of(secret.public()),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn relay_record_of(&self, relay: RelayKey) -> Result<Option<AddressRecord>> {
+        let log = self.trusted_log()?;
+        let relays = OwnRelays::load(&self.relays_file(), &self.addresses_file(), &log)?;
+        let record = relays.records().iter().find(|held| held.relay() == relay);
+        Ok(record.cloned())
+    }
+
+    fn trusted_log(&self) -> Result<KeyLog> {
+        match DeviceProof::load(&self.proof_file()) {
+            Ok(proof) => Ok(proof.log().clone()),
+            Err(Error::ProofMissing { path }) => {
+                RelayLists::load_log(&self.list_files())?.ok_or(Error::ProofMissing { path })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// What this device knows about the relays of its person.
     ///
     /// The relay list is checked with the key log of the device proof. A device without a
@@ -240,17 +329,18 @@ impl Locations {
     ///
     /// The sequence number is `now`, in seconds, or one more than that of the record that
     /// the node holds, whichever is higher. The relay list of the node must name the
-    /// relay: otherwise the error is [`Error::RelayNotListed`]. A device without a proof
-    /// gives [`Error::ProofMissing`].
+    /// relay: otherwise the error is [`Error::RelayNotListed`]. The list is checked with
+    /// the key log of the device proof, or with the key log of an imported pack on a
+    /// machine without a proof. A machine with neither gives [`Error::ProofMissing`].
     pub fn sign_relay_record(
         &self,
         secret: &RelaySecret,
         addresses: &[SocketAddr],
         now: u64,
     ) -> Result<Option<AddressRecord>> {
-        let proof = DeviceProof::load(&self.proof_file())?;
+        let log = self.trusted_log()?;
         let (list_file, records_file) = (self.relays_file(), self.addresses_file());
-        let mut relays = OwnRelays::load(&list_file, &records_file, proof.log())?;
+        let mut relays = OwnRelays::load(&list_file, &records_file, &log)?;
         let relay = secret.public();
         let held = relays.records().iter().find(|held| held.relay() == relay);
         if held.is_some_and(|held| held.addresses() == addresses) {
@@ -510,6 +600,9 @@ impl Locations {
         let _ = std::fs::remove_file(self.relays_file());
         let _ = std::fs::remove_file(self.addresses_file());
         let _ = std::fs::remove_file(self.relay_key_file());
+        let _ = std::fs::remove_file(self.relay_trust_file());
+        let _ = std::fs::remove_file(self.admitted_file());
+        let _ = std::fs::remove_file(self.relay_revoked_file());
         let _ = std::fs::remove_file(crate::relay::reach::status_file(&self.guests_file()));
         let _ = std::fs::remove_file(crate::relay::reach::seen_file(&self.guests_file()));
         Ok(reset)
