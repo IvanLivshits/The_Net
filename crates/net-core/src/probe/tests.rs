@@ -1,0 +1,427 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use super::{
+    AT_ONCE, HELLO_FAILED, KEY_LOG_CONFLICT, NO_ANSWER, NOT_CHECKED, NOT_REISSUED, ONE_LIMIT,
+    Probe, ProbeStatus, REJECTED, probe_all, reason, wait_until,
+};
+use crate::{
+    bundle::RotationBundle,
+    config::{Discovery, LocalDirectory, NodeConfig},
+    device_proof::testing::{ROTATED, bundle_with, proof_of, proof_with},
+    event::{NetEvent, Route},
+    hello::Refusal,
+    id::NodeId,
+    identity::Identity,
+    node::Node,
+    person::InceptionRecord,
+    revocation::RevocationList,
+    root::RootKey,
+    rotation::KeyLog,
+};
+
+const ALICE: u8 = 1;
+const BOB: u8 = 5;
+
+async fn node(
+    directory: &LocalDirectory,
+    person: Option<u8>,
+    list: Option<RevocationList>,
+) -> Node {
+    let identity = Identity::generate();
+    let proof = person.map(|seed| proof_of(seed, identity.id()));
+    Node::bind(NodeConfig {
+        identity,
+        discovery: Discovery::Local(directory.clone()),
+        port: None,
+        proof,
+        revocation: list,
+        revocation_file: None,
+        proof_file: None,
+        bundle: None,
+        bundle_file: None,
+        share_file: None,
+        pending_shares: None,
+        registry_dir: None,
+        relays: Default::default(),
+        relays_files: None,
+        places: Default::default(),
+        running_file: None,
+        own_relay: None,
+    })
+    .await
+    .unwrap()
+}
+
+fn revoked(nodes: &[NodeId]) -> RevocationList {
+    let root = RootKey::from_seed([ALICE; 32]);
+    let next = RootKey::from_seed([ALICE.wrapping_add(2); 32]);
+    let record = KeyLog::from(InceptionRecord::new(&root.public(), &next.public()));
+    RevocationList::sign(&root, &record, 1, nodes.to_vec()).unwrap()
+}
+
+fn ids(count: usize) -> Vec<NodeId> {
+    (0..count).map(|_| Identity::generate().id()).collect()
+}
+
+fn online() -> ProbeStatus {
+    ProbeStatus::Online {
+        route: None,
+        rtt: Duration::from_millis(1),
+    }
+}
+
+#[tokio::test]
+async fn own_devices_that_run_are_online_and_one_that_does_not_run_gives_no_answer() {
+    let directory = LocalDirectory::new();
+    let root = node(&directory, Some(ALICE), None).await;
+    let (laptop, phone) = (
+        node(&directory, Some(ALICE), None).await,
+        node(&directory, Some(ALICE), None).await,
+    );
+    let off = Identity::generate().id();
+    let started = Instant::now();
+
+    let probes = root
+        .probe(&[laptop.id(), off, phone.id()], Duration::from_secs(10))
+        .await;
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let nodes: Vec<NodeId> = probes.iter().map(Probe::node).collect();
+    assert_eq!(nodes, [laptop.id(), off, phone.id()]);
+    for probe in [&probes[0], &probes[2]] {
+        let ProbeStatus::Online { route, rtt } = probe.status() else {
+            panic!("{probe:?}");
+        };
+        assert!(
+            matches!(route, Some(Route::Direct(addr)) if addr.ip().is_loopback()),
+            "{route:?}"
+        );
+        assert!(*rtt > Duration::ZERO && *rtt < Duration::from_secs(5));
+    }
+    assert_eq!(probes[1].status(), &ProbeStatus::Offline(NO_ANSWER));
+}
+
+#[tokio::test]
+async fn a_revoked_device_and_a_device_of_another_person_are_rejected() {
+    let directory = LocalDirectory::new();
+    let gone = node(&directory, Some(ALICE), None).await;
+    let foreign = node(&directory, Some(BOB), None).await;
+    let open = node(&directory, None, None).await;
+    let own = node(&directory, Some(ALICE), None).await;
+    let root = node(&directory, Some(ALICE), Some(revoked(&[gone.id()]))).await;
+
+    let probes = root
+        .probe(
+            &[gone.id(), foreign.id(), open.id(), own.id()],
+            Duration::from_secs(10),
+        )
+        .await;
+
+    for probe in &probes[..3] {
+        assert_eq!(probe.status(), &ProbeStatus::Offline(REJECTED), "{probe:?}");
+    }
+    assert!(matches!(probes[3].status(), ProbeStatus::Online { .. }));
+}
+
+#[tokio::test]
+async fn a_probe_sends_no_events_and_leaves_no_connection_and_no_list() {
+    let directory = LocalDirectory::new();
+    let stranger = Identity::generate().id();
+    let laptop = node(&directory, Some(ALICE), None).await;
+    let root = node(&directory, Some(ALICE), Some(revoked(&[stranger]))).await;
+    let mut events = root.events();
+    let mut seen = laptop.events();
+
+    let probes = root.probe(&[laptop.id()], Duration::from_secs(10)).await;
+
+    assert!(matches!(probes[0].status(), ProbeStatus::Online { .. }));
+    let closed = async {
+        loop {
+            if let Some(NetEvent::Disconnected { peer, .. }) = seen.next().await {
+                return peer;
+            }
+        }
+    };
+    let peer = tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("the probe left its connection open");
+    assert_eq!(peer, root.id());
+    assert_eq!(laptop.revocation_list(), None);
+    let quiet = tokio::time::timeout(Duration::from_millis(200), async {
+        loop {
+            match events.next().await {
+                Some(NetEvent::LocalMode) => continue,
+                other => return other,
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "{quiet:?}");
+}
+
+#[tokio::test]
+async fn no_more_than_the_limit_of_probes_run_at_once() {
+    let (running, most, calls) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let nodes = ids(20);
+
+    let probes = probe_all(&nodes, 3, Duration::from_secs(10), |_| {
+        let (running, most, calls) = (running.clone(), most.clone(), calls.clone());
+        async move {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            running.fetch_sub(1, Ordering::SeqCst);
+            online()
+        }
+    })
+    .await;
+
+    assert_eq!(most.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 20);
+    assert_eq!(probes.len(), 20);
+    assert!(probes.iter().all(|probe| probe.status() == &online()));
+    assert_eq!(AT_ONCE, 8);
+    assert_eq!(ONE_LIMIT, Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn the_results_keep_the_order_of_the_nodes() {
+    let nodes = ids(6);
+    let first = nodes[0];
+
+    let probes = probe_all(&nodes, 6, Duration::from_secs(10), move |node| async move {
+        if node == first {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            ProbeStatus::Offline(NO_ANSWER)
+        } else {
+            online()
+        }
+    })
+    .await;
+
+    let order: Vec<NodeId> = probes.iter().map(Probe::node).collect();
+    assert_eq!(order, nodes);
+    assert_eq!(probes[0].status(), &ProbeStatus::Offline(NO_ANSWER));
+    assert!(probes[1..].iter().all(|probe| probe.status() == &online()));
+}
+
+#[tokio::test]
+async fn a_probe_that_is_not_done_at_the_time_limit_is_not_checked() {
+    let nodes = ids(5);
+    let slow = nodes[1];
+    let started = Instant::now();
+
+    let probes = probe_all(
+        &nodes,
+        2,
+        Duration::from_millis(500),
+        move |node| async move {
+            if node == slow {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            } else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            online()
+        },
+    )
+    .await;
+
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let statuses: Vec<&ProbeStatus> = probes.iter().map(Probe::status).collect();
+    let late = ProbeStatus::Offline(NOT_CHECKED);
+    assert_eq!(statuses, [&online(), &late, &online(), &late, &late]);
+}
+
+#[tokio::test]
+async fn a_probe_of_no_nodes_returns_at_once() {
+    let probes = probe_all(&[], 8, Duration::from_secs(10), |_| async { online() }).await;
+
+    assert!(probes.is_empty());
+}
+
+#[test]
+fn each_status_has_one_plain_sentence_for_the_person() {
+    let online = |route| ProbeStatus::Online {
+        route,
+        rtt: Duration::from_micros(12_400),
+    };
+    let direct = Route::Direct(([127, 0, 0, 1], 4000).into());
+    let relay = Route::Relay("https://relay.example".parse().unwrap());
+
+    assert_eq!(online(Some(direct)).explain(), "Online, direct, 12 ms.");
+    assert_eq!(
+        online(Some(relay)).explain(),
+        "Online, through a relay, 12 ms."
+    );
+    assert_eq!(online(None).explain(), "Online, 12 ms.");
+    let instant = ProbeStatus::Online {
+        route: None,
+        rtt: Duration::from_micros(400),
+    };
+    assert_eq!(instant.explain(), "Online, under 1 ms.");
+    assert_eq!(ProbeStatus::Offline(NO_ANSWER).explain(), "Did not answer.");
+    let reasons = [
+        NO_ANSWER,
+        REJECTED,
+        HELLO_FAILED,
+        NOT_CHECKED,
+        KEY_LOG_CONFLICT,
+        NOT_REISSUED,
+        "something new",
+    ];
+    let texts: Vec<String> = reasons
+        .iter()
+        .map(|reason| ProbeStatus::Offline(reason).explain())
+        .collect();
+    for text in &texts {
+        assert!(
+            text.ends_with('.') && text.starts_with(char::is_uppercase),
+            "{text}"
+        );
+        assert!(!text.contains('`') && !text.contains("net "), "{text}");
+        assert_eq!(
+            texts.iter().filter(|other| *other == text).count(),
+            1,
+            "{text}"
+        );
+    }
+    assert_eq!(texts[6], "Offline: something new.");
+}
+
+#[test]
+fn the_reason_of_a_refusal_says_if_the_hello_failed_or_the_peer_was_rejected() {
+    assert_eq!(reason(&Refusal::Failed("anything")), HELLO_FAILED);
+    assert_eq!(reason(&Refusal::RejectedByPeer), REJECTED);
+    assert_eq!(
+        reason(&Refusal::Rejected {
+            person: None,
+            reason: "anything"
+        }),
+        REJECTED
+    );
+    assert_eq!(reason(&Refusal::Conflict), KEY_LOG_CONFLICT);
+    assert_eq!(reason(&Refusal::NotReissued), NOT_REISSUED);
+    assert_eq!(reason(&Refusal::CaughtUp { root_seq: 1 }), HELLO_FAILED);
+    assert_eq!(reason(&Refusal::PeerCaughtUp { root_seq: 1 }), HELLO_FAILED);
+    assert_eq!(
+        [
+            NO_ANSWER,
+            REJECTED,
+            HELLO_FAILED,
+            NOT_CHECKED,
+            KEY_LOG_CONFLICT,
+            NOT_REISSUED
+        ],
+        [
+            "no answer",
+            "rejected",
+            "hello failed",
+            "not checked in time",
+            "key log conflict",
+            "not re-issued"
+        ]
+    );
+}
+
+async fn rotated(
+    directory: &LocalDirectory,
+    identity: Identity,
+    branch: &[u8],
+    bundle: Option<RotationBundle>,
+) -> Node {
+    let proof = proof_with(ALICE, branch, identity.id());
+    Node::bind(NodeConfig {
+        identity,
+        discovery: Discovery::Local(directory.clone()),
+        port: None,
+        proof: Some(proof),
+        revocation: None,
+        revocation_file: None,
+        proof_file: None,
+        bundle,
+        bundle_file: None,
+        share_file: None,
+        pending_shares: None,
+        registry_dir: None,
+        relays: Default::default(),
+        relays_files: None,
+        places: Default::default(),
+        running_file: None,
+        own_relay: None,
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_probe_lets_a_device_catch_up_and_then_finds_it_online() {
+    let directory = LocalDirectory::new();
+    let (first, second) = (Identity::generate(), Identity::generate());
+    let (behind, lost) = (first.id(), second.id());
+    let bundle = bundle_with(ALICE, &[ROTATED], &[behind]);
+    let root = rotated(&directory, Identity::generate(), &[ROTATED], Some(bundle)).await;
+    let laptop = rotated(&directory, first, &[], None).await;
+    let phone = rotated(&directory, second, &[], None).await;
+    let forked = rotated(&directory, Identity::generate(), &[101], None).await;
+
+    let probes = root
+        .probe(&[behind, lost, forked.id()], Duration::from_secs(10))
+        .await;
+    let back = phone.probe(&[root.id()], Duration::from_secs(10)).await;
+
+    assert!(
+        matches!(probes[0].status(), ProbeStatus::Online { .. }),
+        "{probes:?}"
+    );
+    assert_eq!(probes[1].status(), &ProbeStatus::Offline(REJECTED));
+    assert_eq!(probes[2].status(), &ProbeStatus::Offline(KEY_LOG_CONFLICT));
+    assert_eq!(back[0].status(), &ProbeStatus::Offline(NOT_REISSUED));
+    assert_eq!(laptop.proof().unwrap().log().root_seq(), 1);
+    assert_eq!(phone.proof().unwrap().log().root_seq(), 0);
+}
+
+#[tokio::test]
+async fn a_probe_of_a_device_that_knows_a_newer_rotation_brings_this_node_up_to_date() {
+    let directory = LocalDirectory::new();
+    let identity = Identity::generate();
+    let own = identity.id();
+    let bundle = bundle_with(ALICE, &[ROTATED], &[own]);
+    let root = rotated(&directory, Identity::generate(), &[ROTATED], Some(bundle)).await;
+    let laptop = rotated(&directory, identity, &[], None).await;
+
+    let probes = laptop.probe(&[root.id()], Duration::from_secs(10)).await;
+
+    assert!(
+        matches!(probes[0].status(), ProbeStatus::Online { .. }),
+        "{probes:?}"
+    );
+    assert_eq!(laptop.proof().unwrap().log().root_seq(), 1);
+}
+
+#[tokio::test]
+async fn the_wait_ends_when_the_condition_holds_or_at_the_limit() {
+    let calls = AtomicUsize::new(0);
+    let (limit, poll) = (Duration::from_secs(5), Duration::from_millis(5));
+
+    let started = Instant::now();
+    assert!(wait_until(|| true, limit, poll).await);
+    assert!(wait_until(|| calls.fetch_add(1, Ordering::SeqCst) >= 3, limit, poll).await);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    let started = Instant::now();
+    assert!(!wait_until(|| false, Duration::from_millis(100), poll).await);
+    assert!(started.elapsed() >= Duration::from_millis(100));
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
