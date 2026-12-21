@@ -229,3 +229,73 @@ async fn a_paired_device_is_revoked_and_a_third_device_learns_it_from_a_second_o
     phone.close().await;
     laptop.close().await;
 }
+
+#[tokio::test]
+async fn after_a_rotation_a_second_device_catches_up_from_the_first_and_never_meets_the_root() {
+    let person = Person::new("rotation");
+    let desk = person.issue("desk");
+    let (old_laptop, old_phone) = (person.issue("laptop"), person.issue("phone"));
+    let own = desk.cert().node();
+
+    let report = person
+        .store
+        .rotate(own, TIME + 1, &person.passphrase)
+        .unwrap();
+    let bundle = person.store.rotation_bundle().unwrap().unwrap();
+    assert_eq!((report.root_seq(), report.reissued()), (1, 3));
+    assert_eq!(old_laptop.log().root_seq(), 0);
+
+    let mut config = person.config("desk", bundle.proof_for(own));
+    config.bundle = Some(bundle.clone());
+    let root = Node::bind(config).await.unwrap();
+    let laptop = person.device("laptop", old_laptop).await;
+    let mut of_laptop = laptop.events();
+
+    let mut conn = laptop.dial(root.id()).await.unwrap();
+    conn.ping().await.unwrap();
+    assert_eq!(laptop.proof(), bundle.proof_for(laptop.id()));
+    let from = root.id();
+    event(
+        &mut of_laptop,
+        "the first device took the bundle of the root machine",
+        |event| {
+            *event
+                == NetEvent::RotationBundleUpdated {
+                    from: Some(from),
+                    root_seq: 1,
+                }
+        },
+    )
+    .await;
+    assert_eq!(laptop.rotation_bundle(), Some(bundle.clone()));
+    conn.close();
+    root.close().await;
+
+    let phone = person.device("phone", old_phone).await;
+    assert_eq!(phone.proof().unwrap().log().root_seq(), 0);
+    let mut conn = phone.dial(laptop.id()).await.unwrap();
+    conn.ping().await.unwrap();
+
+    let peer = phone.id();
+    event(
+        &mut of_laptop,
+        "the first device brought the second one up to date",
+        |event| {
+            *event
+                == NetEvent::PeerCaughtUp {
+                    peer,
+                    root_seq: 1,
+                    direction: Direction::Incoming,
+                }
+        },
+    )
+    .await;
+    assert_eq!(phone.proof(), bundle.proof_for(phone.id()));
+    assert_eq!(phone.proof().unwrap().log().root_seq(), 1);
+    assert_eq!(conn.peer().proof(), laptop.proof().as_ref());
+    let stored = DeviceProof::load(&person.file("phone.proof")).unwrap();
+    assert_eq!(stored.log().root_seq(), 1);
+
+    phone.close().await;
+    laptop.close().await;
+}
