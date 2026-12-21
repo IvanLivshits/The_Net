@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use net_core::{DeviceProof, Discovery, LocalDirectory, Passphrase, RevocationList};
 
-use super::{PASSPHRASE, names, of_a_running_node, pairing::Machine, secret};
+use super::{PASSPHRASE, names, of_a_running_node, only_the_key_is_left, pairing::Machine, secret};
 use crate::{
     bridge::IdentityState,
     session::{AppEvent, NodeState, Session},
@@ -179,7 +179,7 @@ async fn a_removed_device_is_refused_learns_it_and_can_reset() {
     );
 
     assert_eq!(tablet.session.device_reset().await, Ok(IdentityState::None));
-    assert_eq!(names(&tablet.dir.0), ["node.key"]);
+    only_the_key_is_left(&tablet.dir.0).await;
     assert_ne!(tablet.node(), old);
     assert_eq!(tablet.session.identity().await, IdentityState::None);
 }
@@ -236,7 +236,7 @@ async fn a_healthy_device_resets_to_a_first_run_and_the_root_machine_does_not() 
 
     assert_eq!(tablet.session.device_reset().await, Ok(IdentityState::None));
 
-    assert_eq!(names(&tablet.dir.0), ["node.key"]);
+    only_the_key_is_left(&tablet.dir.0).await;
     assert_ne!(tablet.node(), old);
     assert!(DeviceProof::load(&tablet.locations().proof_file()).is_err());
 

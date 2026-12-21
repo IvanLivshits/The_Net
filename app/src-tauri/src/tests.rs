@@ -65,6 +65,20 @@ pub(super) fn names(dir: &Path) -> Vec<String> {
     names
 }
 
+pub(super) async fn only_the_key_is_left(dir: &Path) {
+    let waiting = async {
+        while names(dir) != ["node.key"] {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await;
+    assert!(
+        waited.is_ok(),
+        "not in time: the reset left only the node key, found {:?}",
+        names(dir)
+    );
+}
+
 pub(super) fn of_a_running_node(dir: &Path) -> Vec<String> {
     let mut names = names(dir);
     let markers = names
