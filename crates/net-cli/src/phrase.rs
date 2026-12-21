@@ -1,11 +1,26 @@
-use std::{io, path::Path};
+use std::{
+    io::{self, IsTerminal, stdin},
+    path::Path,
+    sync::Arc,
+    time::SystemTime,
+};
 
+use anyhow::{Result, anyhow, bail};
 use net_core::{Error, RecoveryPhrase, RootMode, RootStore};
 use zeroize::Zeroizing;
 
 use crate::{
-    quorum::{ask_phrase, repeated},
-    reset::typed,
+    ask_failed,
+    clock::seconds_since_epoch,
+    context::{NodeArgs, load_identity},
+    pair_output::CLOCK,
+    passphrase::{choose, unlock},
+    phrase,
+    quorum::{self, ask_phrase, collect, phrase_env, repeated, typed_phrase},
+    refuse, refuse_check,
+    reset::{read_line, typed},
+    rotate::{self, PLAIN_KEYS, no_next},
+    status,
 };
 
 pub const INIT_NEEDS_TERMINAL: &str = "a new identity gets a recovery phrase that you type again, and standard input is not a terminal. \
@@ -107,6 +122,91 @@ pub fn phrase_refusal(error: &Error) -> Option<&'static str> {
         Error::NotPhraseMode { .. } => Some(NOT_PHRASE_MODE),
         _ => None,
     }
+}
+
+pub(crate) async fn phrase_check(args: NodeArgs) -> Result<bool> {
+    let dir = std::path::absolute(&args.root_dir)?;
+    let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
+    let root = dir.clone();
+    let asked = tokio::task::spawn_blocking(move || {
+        let store = root_store(&root);
+        match store.mode().map_err(refuse)? {
+            RootMode::Stored => bail!(status::NO_PHRASE),
+            RootMode::Phrase => {
+                let phrase = typed_phrase()?;
+                let matches = store.check_phrase(&phrase, now).map_err(refuse_check)?;
+                Ok(Err(matches))
+            }
+            RootMode::Quorum => {
+                let passphrase = unlock().map_err(ask_failed)?;
+                store.load_current(Some(&passphrase)).map_err(refuse)?;
+                Ok(Ok((Arc::new(passphrase), typed_phrase()?)))
+            }
+        }
+    });
+    let (passphrase, phrase) = match asked.await?? {
+        Err(matches) => return Ok(matches),
+        Ok(asked) => asked,
+    };
+    let (_, collected) = collect(args, &dir, passphrase).await?;
+    tokio::task::spawn_blocking(move || {
+        root_store(&dir)
+            .quorum_check_phrase(&phrase, collected, now)
+            .map_err(refuse_check)
+    })
+    .await?
+}
+
+pub(crate) fn made_phrase(
+    notice: fn(&RecoveryPhrase) -> Zeroizing<String>,
+) -> Result<RecoveryPhrase> {
+    new_phrase(
+        phrase_env(std::env::var(quorum::ENV)),
+        stdin().is_terminal(),
+        RecoveryPhrase::generate,
+        notice,
+        |text| println!("{text}"),
+        rpassword::prompt_password,
+    )
+    .map_err(|refusal| anyhow!(refusal))
+}
+
+pub(crate) fn refuse_phrase(error: Error) -> anyhow::Error {
+    match phrase_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => refuse(error),
+    }
+}
+
+pub(crate) fn phrase_start(dir: &Path, key_file: &Path, issued_at: u64, yes: bool) -> Result<()> {
+    let store = root_store(dir);
+    let status = store.status().map_err(refuse)?;
+    match store.mode().map_err(refuse)? {
+        RootMode::Phrase => bail!(phrase::ALREADY),
+        RootMode::Quorum => bail!(quorum::ALREADY),
+        RootMode::Stored if !status.next_on_device() => bail!(no_next(dir)),
+        RootMode::Stored => {}
+    }
+    phrase::start_permitted(yes, stdin().is_terminal(), || {
+        eprint!("{}", phrase::start_question());
+        read_line(stdin().lock())
+    })
+    .map_err(|refusal| anyhow!(refusal))?;
+
+    let passphrase = if status.encrypted() {
+        unlock().map_err(ask_failed)?
+    } else {
+        eprintln!("{PLAIN_KEYS}");
+        choose().map_err(ask_failed)?
+    };
+    let phrase = made_phrase(phrase::notice)?;
+    let own = load_identity(key_file)?.id();
+    let report = store
+        .phrase_start(own, issued_at, &passphrase, &phrase)
+        .map_err(refuse_phrase)?;
+    rotate::after_rotation(&store, key_file, own, &report)?;
+    println!("{}", phrase::STARTED);
+    Ok(())
 }
 
 #[cfg(test)]

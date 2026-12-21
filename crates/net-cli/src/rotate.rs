@@ -14,13 +14,13 @@ use crate::{
     devices::seeded_notice,
     output::proof_text,
     passphrase::{choose, unlock},
-    phrase::root_store,
+    phrase::{refuse_phrase, root_store},
     proof::{
         beside, drop_outdated_list, installed, proof_path, refresh_own, refuse_proof, seed_bundle,
         seed_list,
     },
     quorum::typed_phrase,
-    refuse, refuse_phrase,
+    refuse,
     reset::{read_line, typed},
     rotate,
 };
