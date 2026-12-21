@@ -1,5 +1,6 @@
 mod cli;
 mod clock;
+mod context;
 mod devices;
 mod input;
 mod output;
@@ -32,9 +33,9 @@ use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
     AddressRecord, CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity,
-    Invite, NetEvent, Node, NodeId, OpenDirectory, OwnRelays, PairFailure, Passphrase, PersonId,
-    PublicServices, RecoveryKit, RecoveryPhrase, RelayAddr, RelayKey, RelayList, RelayPack,
-    RelaySecret, RootMode, RootSlot, RootStore, RotationReport, ShareRequests,
+    Invite, NetEvent, Node, NodeId, OwnRelays, PairFailure, Passphrase, PersonId, PublicServices,
+    RecoveryKit, RecoveryPhrase, RelayKey, RelayList, RelayPack, RelaySecret, RootMode, RootSlot,
+    RootStore, RotationReport, ShareRequests,
 };
 #[cfg(feature = "relay")]
 use net_core::{Locations, PortMapping, RelayReach, RelayServer, RelayServerConfig, RelayStatus};
@@ -44,9 +45,10 @@ use zeroize::Zeroizing;
 use crate::{
     cli::{
         Cli, Cmd, DeviceCmd, PairCmd, PhraseCmd, QuorumCmd, RelayCmd, RootCmd, ServicesCmd,
-        default_key_file, default_root_dir, device_role, export_slot,
+        default_root_dir, device_role, export_slot,
     },
     clock::seconds_since_epoch,
+    context::{NodeArgs, key_file, load_identity, node_args, open_directories, secret_dirs},
     devices::{
         NO_PROOF_LOCAL, checking_notice, devices_refusal, list_not_stored,
         list_not_stored_without_proof, list_stored, no_target, online_table, resolve,
@@ -348,61 +350,6 @@ async fn run() -> Result<()> {
             pair_join(node, Zeroizing::new(invite), name, reset).await
         }
     }
-}
-
-#[derive(Clone)]
-struct NodeArgs {
-    root_dir: PathBuf,
-    key_file: PathBuf,
-    relay: Option<RelayAddr>,
-    port: Option<u16>,
-}
-
-fn node_args(
-    root_dir: Option<PathBuf>,
-    key: Option<PathBuf>,
-    relay: Option<RelayAddr>,
-    port: Option<u16>,
-) -> NodeArgs {
-    NodeArgs {
-        root_dir: root_dir.unwrap_or_else(default_root_dir),
-        key_file: key_file(key),
-        relay,
-        port,
-    }
-}
-
-fn secret_dirs(key: Option<PathBuf>, root_dir: Option<PathBuf>) -> Vec<PathBuf> {
-    let key = key_file(key);
-    let key_dir = match key.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let root = root_dir.unwrap_or_else(default_root_dir);
-    if root == key_dir {
-        vec![key_dir]
-    } else {
-        vec![key_dir, root]
-    }
-}
-
-fn open_directories(dirs: &[PathBuf]) -> Vec<OpenDirectory> {
-    dirs.iter()
-        .filter_map(|dir| OpenDirectory::check(dir))
-        .collect()
-}
-
-fn key_file(key_file: Option<PathBuf>) -> PathBuf {
-    key_file.unwrap_or_else(default_key_file)
-}
-
-fn load_identity(key_file: &Path) -> Result<Identity> {
-    let is_new = !key_file.exists();
-    let identity = Identity::load_or_create(key_file)?;
-    if is_new {
-        eprintln!("New node key created at {}", key_file.display());
-    }
-    Ok(identity)
 }
 
 async fn root_init(root_dir: Option<PathBuf>) -> Result<()> {
