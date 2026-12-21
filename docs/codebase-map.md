@@ -25,10 +25,11 @@ crates/net-core   the whole brain: keys, devices, pairing, access, revocation,
                   rotation, recovery, the relay, sync, storage, the running node.
                   No command line, no UI. ~27k lines of code, ~42k of tests.
 crates/net-cli    the `net` binary: a thin shell over net-core. Parses arguments,
-                  prints what the core reports. For the relay it holds only the
-                  `net relay` commands (`src/relay.rs`); its `relay` Cargo feature, on
-                  by default, only forwards to `net-core/relay`. The relay server
-                  itself is in net-core.
+                  prints what the core reports. `main.rs` only dispatches; each
+                  command domain has its own module (see "net-cli, by file"). For the
+                  relay it holds only the `net relay` commands (`src/relay.rs`); its
+                  `relay` Cargo feature, on by default, only forwards to
+                  `net-core/relay`. The relay server itself is in net-core.
 app/src-tauri     the desktop app's Rust side (Tauri): a thin bridge of commands and an
                   event stream over net-core, one node per app. No logic of its own.
 app/ui            the desktop app's React + TypeScript screens.
@@ -74,6 +75,31 @@ bridge commands and an event stream.
   `event.rs` (`NetEvent`, ~45 variants), `error.rs` (`Error`, the busiest file — every
   feature adds a variant), `domain.rs` (the signing tags and the `hash` helper),
   `services.rs` (consent for the public services of n0).
+
+## net-cli, by file
+
+All in `crates/net-cli/src`.
+
+- **Dispatch.** `main.rs` holds only `main`, `run` (the match over the commands) and two
+  constants (`MAIN_STACK`, `LOG_FILTER`). It has no command logic and exports nothing.
+  `cli.rs` holds the clap definitions of the arguments.
+- **One module per command domain.** Each holds the command functions of its domain,
+  `pub(crate)`, next to the texts of that domain: `devices.rs`, `pair.rs`, `quorum.rs`,
+  `rotate.rs`, `recover.rs`, `phrase.rs`, `reset.rs`, `root.rs`, `relay.rs` (the
+  `net relay` commands; `relay serve` and its helpers are behind the `relay` feature),
+  `services.rs`, `net.rs` (`listen`, `dial`). A domain may call another domain. No module
+  names its own items through its own name.
+- **Shared plumbing.** `context.rs`: the paths, the identity and the node of a command
+  (`NodeArgs`, `key_file`, `load_identity`, `bind`, `online`), the general refusals
+  (`refuse`, `ask_failed`, `not_saved`) and the few helpers that span several domains
+  (`own_files`, `made_phrase`, `after_rotation`). It calls no command. From a domain
+  module it takes only text and data functions, and only for those helpers. A helper that
+  needs exactly one domain lives in that domain, not here.
+- **Support.** `output.rs` (the general texts shown to the person), `pair_output.rs` (the
+  texts of pairing), `status.rs` (the texts of the status), `proof.rs` (the files beside
+  the key and the configuration of a node), `passphrase.rs` and `input.rs` (what the
+  person types or pipes in), `qr.rs`, `clock.rs`, `testing.rs` (helpers of the unit
+  tests).
 
 ## The wire
 
@@ -191,8 +217,11 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   core, not in `net-cli` or the UI.
 - **A new `Error`.** A variant in `error.rs` with a plain message and no secret. This file
   changes with almost every feature; keep variants grouped by area.
-- **A new CLI command.** Argument in `cli.rs`, dispatch in `main.rs`, text in
-  `output.rs`, a test in `tests/cli.rs` with real processes. A command that needs the
+- **A new CLI command.** Argument in `cli.rs`. The command itself is a `pub(crate)`
+  function in the module of its domain, never in `main.rs`; `run()` only dispatches to it
+  as `<module>::<name>`. Its text goes to `output.rs` or next to the texts of its domain,
+  shared helpers come from `context.rs`, and a test in `tests/cli.rs` runs it with real
+  processes. A command that needs the
   network refuses with one clear line when the public services are off and no own relay is
   set.
 - **A new bridge command.** Add it in `app/src-tauri`, list it in
