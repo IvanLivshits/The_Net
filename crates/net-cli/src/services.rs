@@ -1,6 +1,16 @@
-use std::path::Path;
+use std::{
+    io::{IsTerminal, stdin},
+    path::{Path, PathBuf},
+};
 
+use anyhow::{Result, anyhow};
 use net_core::{Error, PublicServices, PublicServicesNotice};
+
+use crate::{
+    cli::ServicesCmd,
+    proof::{choose_services, chosen_services},
+    reset::read_line,
+};
 
 pub const REFUSAL: &str = "the public relays are off for this device, so this command cannot reach another device. \
      Turn them on with `net services on`.";
@@ -69,6 +79,40 @@ fn damaged(path: &Path) -> String {
          Remove the file, then run `net services on` or `net services off`.",
         path.display()
     )
+}
+
+pub(crate) async fn services(key_file: PathBuf, cmd: Option<ServicesCmd>) -> Result<()> {
+    let reading = key_file.clone();
+    let before = tokio::task::spawn_blocking(move || chosen_services(&reading)).await??;
+    let choice = match cmd {
+        None => {
+            println!("{}", status_text(before));
+            println!();
+            println!("{}", notice_text(&PublicServices::notice()));
+            return Ok(());
+        }
+        Some(ServicesCmd::Off) => PublicServices::Off,
+        Some(ServicesCmd::On { yes }) => {
+            eprintln!("{}", notice_text(&PublicServices::notice()));
+            eprintln!();
+            let agreed = permitted(yes, stdin().is_terminal(), || {
+                eprint!("{}", QUESTION);
+                read_line(stdin().lock())
+            })
+            .map_err(|refusal| anyhow!(refusal))?;
+            if !agreed {
+                eprintln!("{}", NOT_CHANGED);
+                return Ok(());
+            }
+            PublicServices::On
+        }
+    };
+    tokio::task::spawn_blocking(move || choose_services(&key_file, choice)).await??;
+    println!("{}", status_text(Some(choice)));
+    if before != Some(choice) {
+        eprintln!("{}", RESTART);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
