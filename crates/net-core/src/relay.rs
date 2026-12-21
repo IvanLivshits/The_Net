@@ -793,6 +793,7 @@ fn broken(path: &Path, source: Error) -> Error {
 pub(crate) mod admitted;
 #[cfg(test)]
 mod admitted_tests;
+pub(crate) mod control;
 pub(crate) mod lists;
 pub(crate) mod net;
 #[cfg(test)]

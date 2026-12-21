@@ -158,8 +158,8 @@ impl RelayStatus {
 
     /// What the person must know about a relay on a machine without the root keys. It
     /// names no command and no button.
-    pub const LISTS_BY_FILE: &str = "This relay learns of a new device and of a revoked device only from a new file. \
-         It serves a device that you revoked until you bring that file.";
+    pub const LISTS_LAG: &str = "This relay learns of a new device and of a revoked device from the machine with your root keys, \
+         while that machine is online, or from a file. Until then it serves a device that you revoked.";
 
     /// One sentence for the person about the reach of the relay. It is
     /// [`RelayReach::explain`], except for a relay on a machine without the root keys
@@ -760,8 +760,11 @@ mod tests {
         let mut inside = status(RelayReach::NotReachable);
         inside.lists = Some(lists);
         assert_eq!(inside.reach_text(), RelayReach::NotReachable.explain());
-        let text = RelayStatus::LISTS_BY_FILE;
-        assert!(text.contains("revoked") && text.contains("only from a new file"));
+        let text = RelayStatus::LISTS_LAG;
+        assert!(
+            text.contains("revoked")
+                && text.contains("while that machine is online, or from a file")
+        );
         assert!(text.ends_with('.') && !text.contains("net ") && !text.contains('`'));
 
         let dir = TempDir::new("reach-status-lists");

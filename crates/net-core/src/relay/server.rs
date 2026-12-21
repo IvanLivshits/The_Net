@@ -29,6 +29,7 @@ use zeroize::Zeroizing;
 
 use super::{
     RelayKey, RelaySecret,
+    control::desk::Desk,
     guests::{self, Guest},
     publish::{PortMapping, Publisher},
     reach::{RelayReach, RelayStatus, running_file},
@@ -192,12 +193,16 @@ pub enum Admission {
     /// revocation list of the root directory.
     Registry(RootStore),
     /// The relay is on a machine without the root keys. It reads the admitted list and
-    /// the revocation list that the person brought as a file, next to the node key.
+    /// the revocation list next to the node key. They come from a pack: the person brings
+    /// it as a file, or a device of the admitted list sends it. Such a relay opens one
+    /// endpoint on the relay key for that, and for the guest of an invite. The endpoint is
+    /// reachable only through the relay itself.
     Lists(Locations),
 }
 
 #[derive(Debug)]
-struct Door {
+pub(crate) struct Door {
+    own: EndpointId,
     admission: Admission,
     members: RwLock<HashSet<EndpointId>>,
     state: Mutex<State>,
@@ -226,13 +231,15 @@ fn members_of(admission: &Admission) -> Result<HashSet<EndpointId>> {
 }
 
 impl Door {
-    fn is_member(&self, id: &EndpointId) -> bool {
-        self.members
-            .read()
-            .is_ok_and(|members| members.contains(id))
+    pub(crate) fn is_member(&self, id: &EndpointId) -> bool {
+        *id == self.own
+            || self
+                .members
+                .read()
+                .is_ok_and(|members| members.contains(id))
     }
 
-    async fn reload(&self) {
+    pub(crate) async fn reload(&self) {
         let admission = self.admission.clone();
         let read = tokio::task::spawn_blocking(move || members_of(&admission)).await;
         if let (Ok(Ok(read)), Ok(mut members)) = (read, self.members.write()) {
@@ -240,7 +247,7 @@ impl Door {
         }
     }
 
-    fn may_reload(&self) -> bool {
+    pub(crate) fn may_reload(&self) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
@@ -251,7 +258,7 @@ impl Door {
         due
     }
 
-    fn admit(&self, guest: Guest) -> bool {
+    pub(crate) fn admit(&self, guest: Guest) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
@@ -404,6 +411,7 @@ pub struct RelayServer {
     tls: SocketAddr,
     quic: SocketAddr,
     door: Arc<Door>,
+    desk: Option<Desk>,
     keeping: JoinHandle<()>,
     publishing: JoinHandle<()>,
     stop: oneshot::Sender<()>,
@@ -424,7 +432,13 @@ impl RelayServer {
         let members = tokio::task::spawn_blocking(move || members_of(&admission))
             .await
             .map_err(|error| Error::RelayStart(error.to_string()))??;
+        let desk_locations = match &config.admission {
+            Admission::Lists(locations) => Some(locations.clone()),
+            Admission::Registry(_) => None,
+        };
+        let own = iroh::SecretKey::from_bytes(config.secret.0.as_bytes()).public();
         let door = Arc::new(Door {
+            own,
             admission: config.admission,
             members: RwLock::new(members),
             state: Mutex::new(State::default()),
@@ -467,6 +481,17 @@ impl RelayServer {
             }
             None => None,
         };
+        let desk = match desk_locations {
+            Some(locations) => {
+                let at = match config.bind {
+                    bind if bind.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    bind => bind,
+                };
+                let at = SocketAddr::new(at, tls.port());
+                Some(Desk::open(&config.secret, at, door.clone(), locations).await?)
+            }
+            None => None,
+        };
         let (mut publisher, status) = Publisher::new(
             config.secret,
             config.locations,
@@ -486,6 +511,7 @@ impl RelayServer {
             tls,
             quic,
             door,
+            desk,
             keeping,
             publishing,
             stop,
@@ -576,6 +602,9 @@ impl RelayServer {
     /// ports that it opened for the relay, and waits at most 3 seconds for that.
     pub async fn shutdown(self) {
         self.keeping.abort();
+        if let Some(desk) = self.desk {
+            desk.close().await;
+        }
         let _ = self.stop.send(());
         let _ = self.publishing.await;
         let _ = self.server.shutdown().await;
@@ -591,6 +620,12 @@ impl RelayServer {
     pub(crate) fn refused(&self, node: NodeId) -> bool {
         let state = self.door.state.lock().unwrap();
         state.refused.contains(&node.endpoint_id())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn guest_ends(&self) -> Vec<u64> {
+        let state = self.door.state.lock().unwrap();
+        state.held.iter().map(|held| held.guest.until).collect()
     }
 
     #[cfg(test)]

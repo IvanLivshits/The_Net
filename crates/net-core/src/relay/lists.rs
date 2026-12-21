@@ -29,9 +29,10 @@ pub(crate) struct ListFiles {
 /// What a relay on a machine without the root keys holds: the key log of its person, the
 /// admitted list and the revocation list.
 ///
-/// The lists come only from a pack that the person brings as a file. The relay serves a
-/// node key if the admitted list holds it and the revocation list does not. So a device
-/// that the person revoked is served until a newer pack is imported.
+/// The lists come from a pack: the person brings it as a file, or a device of the admitted
+/// list sends it. The relay serves a node key if the admitted list holds it and the
+/// revocation list does not. So a device that the person revoked is served until a newer
+/// pack comes. No pack moves a list backward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayLists {
     log: KeyLog,
@@ -100,6 +101,11 @@ impl RelayLists {
             .collect()
     }
 
+    #[cfg(any(feature = "relay", test))]
+    pub(crate) fn holds(&self, pack: &RelayPack) -> bool {
+        self.log == pack.log && self.admitted == pack.admitted && self.revoked == pack.revoked
+    }
+
     pub(crate) fn load(files: &ListFiles) -> Result<Option<Self>> {
         let Some(bytes) = read_file(&files.trust, MAX_TRUST_BYTES)? else {
             return Ok(None);
@@ -165,7 +171,11 @@ impl RelayLists {
                 version(stored.revoked.as_ref()),
                 version(pack.revoked.as_ref()),
             );
-            if new < old {
+            let kept = |held: &RevocationList| {
+                let brought = pack.revoked.as_ref();
+                brought.is_some_and(|new| held.nodes().iter().all(|node| new.contains(node)))
+            };
+            if new < old || !stored.revoked.as_ref().is_none_or(kept) {
                 return Err(Error::RevocationListNotNewer {
                     held: old,
                     found: new,

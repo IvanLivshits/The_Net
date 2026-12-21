@@ -38,7 +38,7 @@ use crate::{
     recover::{self, RecoveryKit},
     registry::{Entry, Registry},
     relay::{
-        OwnRelayState, OwnRelays, RelayKey,
+        OwnRelayState, OwnRelays, RelayKey, control,
         guests::{self, Guest},
         net::{Guard, Relays},
     },
@@ -221,7 +221,11 @@ impl Node {
             watching: tokio::spawn({
                 let syncer = syncer.clone();
                 async move {
-                    tokio::join!(syncer.clone().watch_files(), syncer.watch_relays());
+                    tokio::join!(
+                        syncer.clone().watch_files(),
+                        syncer.clone().watch_relays(),
+                        syncer.bring_packs()
+                    );
                 }
             }),
             syncer,
@@ -431,30 +435,54 @@ impl Node {
         probes
     }
 
-    /// Tells the relay of this machine about `invite`, and returns when the relay took it.
+    /// Tells the relay that `invite` names about the invite, and returns when the relay took
+    /// it.
     ///
     /// Call it after [`Node::host_invite`] or [`Node::host_recovery`] and before the invite
     /// is shown. A new device has no certificate, so the relay admits it only as the guest
     /// of an invite that the relay knows. If the device came before the relay knew the
     /// invite, the relay would refuse it.
     ///
-    /// The call does something only if the invite names the relay whose key is in the
-    /// configuration of this node. It then writes a file with a hash of the guest token
-    /// and the end time of the invite, and waits at most 5 seconds for the relay process
-    /// to take it. With no answer in that time it removes the file and returns
-    /// [`Error::RelayNotRunning`]: do not show the invite then.
+    /// If the invite names the relay whose key is in the configuration of this node, the
+    /// call writes a file with a hash of the guest token and the end time of the invite,
+    /// and waits at most 5 seconds for the relay process to take it. With no answer in
+    /// that time it removes the file and returns [`Error::RelayNotRunning`].
+    ///
+    /// If the invite names another own relay that this node is online through, the call
+    /// sends the same bytes to that relay and waits at most 5 seconds. A relay that holds
+    /// too many live invites gives [`Error::RelayRefusedInvite`], and no answer gives
+    /// [`Error::OwnRelayUnreachable`]. Only a relay on a machine without the root keys
+    /// answers.
+    ///
+    /// Do not show the invite after an error. An invite that names no relay, or a relay
+    /// that this node does not use, changes nothing.
     pub async fn announce_invite(&self, invite: &Invite) -> Result<()> {
-        let Some((key, base)) = &self.own_relay else {
+        let Some((named, _)) = invite.relay() else {
             return Ok(());
         };
-        if invite.relay().is_none_or(|(pin, _)| pin != pin_of(key)) {
-            return Ok(());
-        }
         let until = guests::now() + Invite::LIFETIME.as_secs();
-        let (guest, base) = (Guest::of(&invite.guest_token(), until), base.clone());
-        tokio::task::spawn_blocking(move || guests::announce(&base, guest, guests::ANSWER))
-            .await
-            .unwrap_or(Err(Error::RelayNotRunning))
+        let guest = Guest::of(&invite.guest_token(), until);
+        if let Some((_, base)) = self
+            .own_relay
+            .as_ref()
+            .filter(|own| named == pin_of(&own.0))
+        {
+            let base = base.clone();
+            let announcing =
+                tokio::task::spawn_blocking(move || guests::announce(&base, guest, guests::ANSWER));
+            return announcing.await.unwrap_or(Err(Error::RelayNotRunning));
+        }
+        let desks = self.relays.desks(|key| named == pin_of(key));
+        let Some((_, desk)) = desks.into_iter().next() else {
+            return Ok(());
+        };
+        let bytes = guest.to_bytes();
+        let told = control::tell(&self.endpoint, desk, control::GUEST, &bytes, guests::ANSWER);
+        match told.await {
+            Some(control::TAKEN) => Ok(()),
+            Some(_) => Err(Error::RelayRefusedInvite),
+            None => Err(Error::OwnRelayUnreachable),
+        }
     }
 
     /// One sentence for the person while the node is paused. It names no command and no

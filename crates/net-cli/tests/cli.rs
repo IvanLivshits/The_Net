@@ -5282,10 +5282,8 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
         "mode     : relay only: no root keys and no device proof on this machine\n".into(),
         "serves 2 devices\n".into(),
         "revoked  : none\n".into(),
-        "[!] This relay learns of a new device and of a revoked device only from a new file."
-            .into(),
-        "run `net relay export` on the machine with the root keys and `net relay import` here"
-            .into(),
+        "[!] This relay learns of a new device and of a revoked device from the machine with your root keys, while that machine is online, or from a file.".into(),
+        "for example `net listen`. Without it: `net relay export` there and `net relay import` here.".into(),
         "`net relay record FILE` here".into(),
     ] {
         assert!(out.contains(&line), "{line}\n{out}");
@@ -5323,6 +5321,43 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     );
     assert!(!dir.file("node.services").exists() && !dir.file("phone.services").exists());
 
+    let mut invite = home();
+    invite.args(["pair", "invite"]);
+    let mut invite = Running::start(invite);
+    invite.until("the invite through the far relay is shown", |out, _| {
+        out.contains("tni_")
+    });
+    let text = invite.out().trim().to_string();
+    let tablet = dir.file("tablet.key");
+    let mut join = net_env(&tablet, &dir.file("tablet-root"));
+    join.env_remove("NET_ROOT_PASSPHRASE")
+        .args(["pair", "join", "-", "--name", "tablet"]);
+    let mut join = Running::start(join);
+    join.say(&format!("{text}\n"));
+    join.end_input();
+    invite.until("the root machine asks about the tablet", |_, err| {
+        err.contains("Do the 6 digits match the new device? Name: tablet")
+    });
+    invite.say("yes\n");
+    assert_eq!(join.ended(), Some(0), "{}", join.err());
+    assert_eq!(invite.ended(), Some(0), "{}", invite.err());
+    assert!(dir.file("tablet.proof").exists());
+    for output in [serve.out(), serve.err()] {
+        assert!(!output.contains(&text), "{output}");
+    }
+    let mut export = home();
+    export
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .stdin(Stdio::null());
+    let after_the_pairing = ok(
+        export,
+        &["relay", "export", dir.file("third.pack").to_str().unwrap()],
+    );
+    assert!(
+        after_the_pairing.starts_with("admitted : version 3, 3 devices\nrevoked  : none\n"),
+        "{after_the_pairing}"
+    );
+
     let mut listen = home();
     listen.arg("listen");
     let listen = Running::start(listen);
@@ -5330,6 +5365,11 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
         "the root machine is online through the far relay",
         |out, _| out.contains("own relay: ") && out.contains("waiting for connections"),
     );
+    listen.until("the far relay took the lists of the root machine", |out, _| {
+        out.contains(&format!(
+            "relay {relay_key} took the lists of this machine: admitted version 3, no revoked device"
+        ))
+    });
     let root_node = node_id(&key);
     let dial = || {
         let mut dial = net_env(&phone, &dir.file("phone-root"));
@@ -5340,7 +5380,6 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     assert_eq!(first.ended(), Some(0), "{}\n{}", first.out(), first.err());
     assert!(first.out().contains("connected in"), "{}", first.out());
 
-    ok(home(), &["device", "revoke", "phone"]);
     let status = |what: &str| {
         let wanted = what.to_string();
         let mut last = String::new();
@@ -5353,22 +5392,37 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
         }
         panic!("not in time: the status of the relay shows {what:?}\n{last}");
     };
-    let stale = status("serves 2 devices");
-    assert!(stale.contains("revoked  : none"), "{stale}");
+    let grown = ok(relay(), &["relay", "status"]);
+    assert!(
+        grown.contains("version 3,") && grown.contains("serves 3 devices"),
+        "{grown}"
+    );
+    ok(home(), &["device", "revoke", "phone"]);
+    let fresh = status("revoked  : version 1, 1 device");
+    assert!(
+        fresh.contains("version 4,") && fresh.contains("serves 2 devices"),
+        "{fresh}"
+    );
 
+    let old = refused(relay(), &["relay", "import", pack_text]);
+    assert!(
+        old.contains("the pack has the version 2: the pack is older.")
+            && old.ends_with("Nothing was changed.\n"),
+        "{old}"
+    );
+    let kept = ok(relay(), &["relay", "status"]);
+    assert!(kept.contains("serves 2 devices"), "{kept}");
     let mut export = home();
     export
         .env_remove("NET_ROOT_PASSPHRASE")
         .stdin(Stdio::null());
     let exported = ok(export, &["relay", "export", pack_text]);
     assert!(
-        exported.starts_with("admitted : version 3, 1 device\nrevoked  : version 1, 1 device\n"),
+        exported.starts_with("admitted : version 4, 2 devices\nrevoked  : version 1, 1 device\n"),
         "{exported}"
     );
     let taken = ok(relay(), &["relay", "import", pack_text]);
-    assert!(taken.contains("serves   : 1 device"), "{taken}");
-    let fresh = status("serves 1 device");
-    assert!(fresh.contains("revoked  : version 1, 1 device"), "{fresh}");
+    assert!(taken.contains("serves   : 2 devices"), "{taken}");
     let mut cut_off = dial();
     assert_eq!(cut_off.ended(), Some(1), "{}", cut_off.out());
     assert!(!cut_off.out().contains("connected in"), "{}", cut_off.out());

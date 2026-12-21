@@ -164,6 +164,30 @@ impl RootStore {
         })
     }
 
+    pub(crate) fn held_relay_pack(&self) -> Result<Option<RelayPack>> {
+        let log = self.load_log()?;
+        let relays = self
+            .read_relays(&log)?
+            .filter(|list| !list.keys().is_empty());
+        let (Some(relays), Some(nodes)) = (relays, self.served(&log)?) else {
+            return Ok(None);
+        };
+        let Some(admitted) = self
+            .held_admitted(&log, ADMITTED)
+            .filter(|held| held.nodes() == nodes)
+        else {
+            return Ok(None);
+        };
+        let revoked = self.read_list(&log)?;
+        Ok(Some(RelayPack {
+            made_at: now(),
+            log,
+            relays,
+            admitted,
+            revoked,
+        }))
+    }
+
     /// Whether [`RootStore::relay_pack`] must read the root key now, and so needs the
     /// passphrase: the stored admitted list does not hold exactly the devices that the
     /// relays serve.

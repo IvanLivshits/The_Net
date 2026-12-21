@@ -554,6 +554,7 @@ async fn version(recv: &mut RecvStream) -> Outcome<u64> {
 }
 
 pub(crate) mod lend;
+pub(crate) mod packs;
 pub(crate) mod reach;
 pub(crate) mod relays;
 mod shares;
