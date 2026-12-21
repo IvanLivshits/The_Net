@@ -17,8 +17,8 @@ use zeroize::Zeroizing;
 use crate::{
     clock::seconds_since_epoch,
     context::{
-        NodeArgs, after_rotation, ask_failed, bind, collect, load_identity, made_phrase, online,
-        print_events, refuse, refuse_quorum, typed_phrase,
+        NodeArgs, after_rotation, ask_failed, bind, load_identity, made_phrase, online,
+        print_events, refuse,
     },
     pair::{confirmed, stdin_lines},
     pair_output::CLOCK,
@@ -27,6 +27,7 @@ use crate::{
     proof::require_services,
     reset::{read_line, typed},
     rotate::{self, PLAIN_KEYS, no_next},
+    status,
 };
 
 pub const ENV: &str = "NET_RECOVERY_PHRASE";
@@ -567,6 +568,35 @@ pub(crate) async fn approve_shares(mut requests: ShareRequests) {
         }
     }
     std::future::pending::<()>().await;
+}
+
+pub(crate) fn typed_phrase() -> Result<RecoveryPhrase> {
+    let env = phrase_env(std::env::var(ENV));
+    ask_phrase(env, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))
+}
+
+pub(crate) fn refuse_quorum(error: Error) -> anyhow::Error {
+    match quorum_refusal(&error) {
+        Some(text) => anyhow!(text),
+        None => refuse(error),
+    }
+}
+
+pub(crate) async fn collect(
+    args: NodeArgs,
+    dir: &Path,
+    passphrase: Arc<Passphrase>,
+) -> Result<(NodeId, CollectedShares)> {
+    collect_for(args, dir, passphrase, true).await
+}
+
+pub(crate) fn refuse_check(error: Error) -> anyhow::Error {
+    match error {
+        Error::InvalidCheckFile { path } => {
+            anyhow!("{}: {}", path.display(), status::BAD_CHECK_FILE)
+        }
+        other => refuse_quorum(other),
+    }
 }
 
 #[cfg(test)]

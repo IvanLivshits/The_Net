@@ -15,8 +15,7 @@ use zeroize::Zeroizing;
 use crate::{
     clock::seconds_since_epoch,
     context::{
-        NodeArgs, announce, ask_failed, bind_for, load_identity, own_files, refuse, refuse_pair,
-        typed_phrase, vacant,
+        NodeArgs, ask_failed, bind_for, load_identity, own_files, refuse, refuse_pair, vacant,
     },
     devices::grid,
     output::relay_addresses_not_kept,
@@ -25,6 +24,8 @@ use crate::{
     passphrase::choose,
     phrase::root_store,
     proof::{beside, installed, proof_path, refuse_proof, require_reach},
+    quorum::typed_phrase,
+    relay::announce,
     reset::read_line,
     rotate::NO_BUNDLE,
 };

@@ -9,11 +9,11 @@ use std::{
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
-    AddressRecord, DeviceProof, Error, OwnRelays, RelayKey, RelayList, RelayLists, RelayPack,
-    RelayReach, RelaySecret, RelayStatus,
+    AddressRecord, DeviceProof, Error, Invite, Node, OwnRelays, RelayKey, RelayList, RelayLists,
+    RelayPack, RelayReach, RelaySecret, RelayStatus,
 };
 #[cfg(feature = "relay")]
-use net_core::{Locations, Node, PortMapping, RelayServer, RelayServerConfig};
+use net_core::{Locations, PortMapping, RelayServer, RelayServerConfig};
 
 use crate::{
     cli::default_root_dir,
@@ -692,6 +692,17 @@ pub(crate) fn change_relays(dir: &Path, key_file: &Path, key: RelayKey, add: boo
         Err(error) => bail!(refusal(&error)),
     }
     Ok(())
+}
+
+pub(crate) async fn announce(node: &Node, invite: &Invite) -> Result<()> {
+    node.announce_invite(invite)
+        .await
+        .map_err(|error| match error {
+            Error::RelayNotRunning => anyhow!(NOT_RUNNING),
+            Error::RelayRefusedInvite => anyhow!(INVITE_REFUSED),
+            Error::OwnRelayUnreachable => anyhow!(INVITE_NOT_TOLD),
+            other => other.into(),
+        })
 }
 
 #[cfg(test)]

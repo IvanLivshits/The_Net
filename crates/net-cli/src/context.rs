@@ -1,13 +1,12 @@
 use std::{
     io::{IsTerminal, stdin},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use anyhow::{Result, anyhow, bail};
 use net_core::{
-    CollectedShares, DeviceProof, Error, Events, Identity, Invite, NetEvent, Node, NodeId,
-    OpenDirectory, Passphrase, RecoveryPhrase, RelayAddr, RootStore, RotationReport,
+    DeviceProof, Error, Events, Identity, Invite, NetEvent, Node, NodeId, OpenDirectory,
+    RecoveryPhrase, RelayAddr, RootStore, RotationReport,
 };
 use zeroize::Zeroizing;
 
@@ -17,17 +16,15 @@ use crate::{
     output::{ends_the_node, identity_exists, passphrase_refusal, root_refusal, save_refusal},
     pair_output::pair_refusal,
     passphrase::PassphraseError,
-    phrase::{new_phrase, phrase_refusal, root_store},
+    phrase::{new_phrase, root_store},
     proof::{
         beside, catch_up, drop_outdated_list, installed, join_config, node_config, proof_path,
         refresh_own, refuse_proof, require_reach, require_services, seed_bundle, seed_list,
     },
-    quorum::{self, ask_phrase, collect_for, phrase_env, quorum_refusal},
-    relay,
+    quorum::{self, phrase_env},
     rotate::{
         OwnProof, caught_up, next_steps, not_caught_up, own_text, report_text, rotation_refusal,
     },
-    status,
 };
 
 #[derive(Clone)]
@@ -107,17 +104,6 @@ pub(crate) fn refuse(error: Error) -> anyhow::Error {
     }
 }
 
-pub(crate) async fn announce(node: &Node, invite: &Invite) -> Result<()> {
-    node.announce_invite(invite)
-        .await
-        .map_err(|error| match error {
-            Error::RelayNotRunning => anyhow!(relay::NOT_RUNNING),
-            Error::RelayRefusedInvite => anyhow!(relay::INVITE_REFUSED),
-            Error::OwnRelayUnreachable => anyhow!(relay::INVITE_NOT_TOLD),
-            other => other.into(),
-        })
-}
-
 pub(crate) async fn online(args: &NodeArgs) -> Result<()> {
     let key_file = args.key_file.clone();
     tokio::task::spawn_blocking(move || require_services(&key_file)).await?
@@ -195,11 +181,6 @@ pub(crate) fn vacant(store: &RootStore, dir: &Path) -> Result<()> {
     }
 }
 
-pub(crate) fn typed_phrase() -> Result<RecoveryPhrase> {
-    let env = phrase_env(std::env::var(quorum::ENV));
-    ask_phrase(env, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))
-}
-
 pub(crate) fn made_phrase(
     notice: fn(&RecoveryPhrase) -> Zeroizing<String>,
 ) -> Result<RecoveryPhrase> {
@@ -243,37 +224,6 @@ pub(crate) fn after_rotation(
         eprintln!("{}", next_steps(&bundle, own, mode));
     }
     Ok(())
-}
-
-pub(crate) fn refuse_quorum(error: Error) -> anyhow::Error {
-    match quorum_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse(error),
-    }
-}
-
-pub(crate) async fn collect(
-    args: NodeArgs,
-    dir: &Path,
-    passphrase: Arc<Passphrase>,
-) -> Result<(NodeId, CollectedShares)> {
-    collect_for(args, dir, passphrase, true).await
-}
-
-pub(crate) fn refuse_phrase(error: Error) -> anyhow::Error {
-    match phrase_refusal(&error) {
-        Some(text) => anyhow!(text),
-        None => refuse(error),
-    }
-}
-
-pub(crate) fn refuse_check(error: Error) -> anyhow::Error {
-    match error {
-        Error::InvalidCheckFile { path } => {
-            anyhow!("{}: {}", path.display(), status::BAD_CHECK_FILE)
-        }
-        other => refuse_quorum(other),
-    }
 }
 
 pub(crate) fn refuse_pair(error: Error) -> anyhow::Error {

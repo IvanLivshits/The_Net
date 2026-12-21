@@ -7,10 +7,11 @@ use anyhow::{Result, anyhow, bail};
 use net_core::{DeviceCert, DeviceProof, Error, NodeId, RootMode, RotationBundle, RotationReport};
 
 use crate::{
-    context::{after_rotation, ask_failed, load_identity, refuse, refuse_phrase, typed_phrase},
+    context::{after_rotation, ask_failed, load_identity, refuse},
     output::proof_text,
     passphrase::{choose, unlock},
-    phrase::root_store,
+    phrase::{refuse_phrase, root_store},
+    quorum::typed_phrase,
     reset::{read_line, typed},
 };
 
