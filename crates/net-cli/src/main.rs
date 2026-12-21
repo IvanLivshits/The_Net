@@ -32,8 +32,8 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use clap::Parser;
 use net_core::{
-    AddressRecord, CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Identity,
-    Invite, NetEvent, Node, NodeId, OwnRelays, PairFailure, Passphrase, PersonId, PublicServices,
+    AddressRecord, CollectedShares, DeviceName, DeviceProof, DeviceRole, Error, Events, Invite,
+    NetEvent, Node, NodeId, OwnRelays, PairFailure, Passphrase, PersonId, PublicServices,
     RecoveryKit, RecoveryPhrase, RelayKey, RelayList, RelayPack, RelaySecret, RootMode, RootSlot,
     RootStore, RotationReport, ShareRequests,
 };
@@ -49,19 +49,14 @@ use crate::{
     },
     clock::seconds_since_epoch,
     context::{NodeArgs, key_file, load_identity, node_args, open_directories, secret_dirs},
-    devices::{
-        NO_PROOF_LOCAL, checking_notice, devices_refusal, list_not_stored,
-        list_not_stored_without_proof, list_stored, no_target, online_table, resolve,
-        revoke_refusal, revoked_notice, rows, seeded_notice, table, to_probe,
-    },
+    devices::{devices_refusal, revoke_refusal, seeded_notice},
     input::read_backups,
     output::{
-        IMPORT_NEEDS_TERMINAL, NO_PROOF, NOT_NEWER, OTHER_OWNER, THIS_DEVICE_IS_REVOKED,
-        access_line, backup_notice, backup_passphrase_refusal, current_route_text, dial_event_line,
-        dial_refusal, ends_the_node, event_line, export_warning, file_exists, identity_exists,
-        import_notice, import_prompt, input_refusal, install_notice, issue_notice, not_replaced,
-        open_directory_warning, passphrase_refusal, peer_line, person_line, ping_line,
-        relay_addresses_not_kept, revoked_line, root_refusal, save_refusal, show_text,
+        IMPORT_NEEDS_TERMINAL, THIS_DEVICE_IS_REVOKED, access_line, backup_notice,
+        backup_passphrase_refusal, current_route_text, dial_event_line, dial_refusal,
+        ends_the_node, event_line, export_warning, file_exists, identity_exists, import_notice,
+        import_prompt, input_refusal, install_notice, open_directory_warning, passphrase_refusal,
+        peer_line, person_line, ping_line, relay_addresses_not_kept, root_refusal, save_refusal,
         stale_question, status_text,
     },
     pair::{
@@ -76,15 +71,15 @@ use crate::{
     phrase::{init_notice, new_phrase, no_next_file, phrase_refusal, root_store},
     proof::{
         beside, catch_up, choose_services, chosen_services, drop_outdated_list, installed,
-        join_config, node_config, own_copy, proof_path, read_text, refresh_own, refuse_proof,
-        require_reach, require_services, revocation, revoked_path, seed_bundle, seed_list,
+        join_config, node_config, proof_path, read_text, refresh_own, refuse_proof, require_reach,
+        require_services, seed_bundle, seed_list,
     },
     qr::Matrix,
     quorum::{
-        NOT_A_TERMINAL, REJECTED, REVOKED_NEEDS_ROTATION, approval_question, approval_text,
-        ask_phrase, collect_event_line, collect_notice, delivery, lost_phrase_notice, others,
-        phrase_env, phrase_notice, quorum_refusal, renewed_notice, start_permitted, start_question,
-        started_notice, too_few, too_few_holders,
+        NOT_A_TERMINAL, REJECTED, approval_question, approval_text, ask_phrase, collect_event_line,
+        collect_notice, delivery, lost_phrase_notice, others, phrase_env, phrase_notice,
+        quorum_refusal, renewed_notice, start_permitted, start_question, started_notice, too_few,
+        too_few_holders,
     },
     recover::{
         DROP_QUESTION, HELPED, KEEP_NEEDS_TERMINAL, NOT_CONFIRMED, candidates, candidates_table,
@@ -98,7 +93,7 @@ use crate::{
     },
     rotate::{
         NO_BUNDLE, OwnProof, PLAIN_KEYS, bundle_notice, caught_up, next_steps, no_device, no_next,
-        not_caught_up, own_text, pick, replaced_notice, report_text, rotation_refusal,
+        not_caught_up, own_text, pick, report_text, rotation_refusal,
     },
 };
 
@@ -281,16 +276,16 @@ async fn run() -> Result<()> {
                     limited,
                     out,
                 },
-        } => device_issue(cli.root_dir, node, device_role(limited), name, out).await,
+        } => devices::device_issue(cli.root_dir, node, device_role(limited), name, out).await,
         Cmd::Device {
             cmd: DeviceCmd::Install { proof, from_file },
-        } => device_install(key_file(cli.key_file), proof, from_file).await,
+        } => devices::device_install(key_file(cli.key_file), proof, from_file).await,
         Cmd::Device {
             cmd: DeviceCmd::Show,
-        } => device_show(key_file(cli.key_file)).await,
+        } => devices::device_show(key_file(cli.key_file)).await,
         Cmd::Device {
             cmd: DeviceCmd::Revoke { device },
-        } => device_revoke(cli.root_dir, key_file(cli.key_file), device).await,
+        } => devices::device_revoke(cli.root_dir, key_file(cli.key_file), device).await,
         Cmd::Device {
             cmd: DeviceCmd::HelpRecover,
         } => {
@@ -321,7 +316,7 @@ async fn run() -> Result<()> {
         } => device_reset(cli.root_dir, key_file(cli.key_file), yes).await,
         Cmd::Devices { offline } => {
             let node = node_args(cli.root_dir.clone(), cli.key_file, cli.relay, cli.port);
-            devices(cli.root_dir, node, offline).await
+            devices::devices(cli.root_dir, node, offline).await
         }
         Cmd::Pair {
             cmd:
@@ -1007,235 +1002,6 @@ fn bundled(dir: &Path, wanted: &str, out: Option<&Path>) -> Result<DeviceProof> 
     Ok(proof)
 }
 
-async fn device_issue(
-    root_dir: Option<PathBuf>,
-    node: NodeId,
-    role: DeviceRole,
-    name: DeviceName,
-    out: Option<PathBuf>,
-) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let store = root_store(&dir);
-    let issued_at = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
-    let target = out.clone();
-
-    let proof = tokio::task::spawn_blocking(move || {
-        issue(&store, node, role, name, issued_at, target.as_deref())
-    })
-    .await??;
-    eprintln!("{}", issue_notice(&proof, out.as_deref()));
-    if out.is_none() {
-        println!("{proof}");
-    }
-    Ok(())
-}
-
-fn issue(
-    store: &RootStore,
-    node: NodeId,
-    role: DeviceRole,
-    name: DeviceName,
-    issued_at: u64,
-    out: Option<&Path>,
-) -> Result<DeviceProof> {
-    if let Some(path) = out
-        && path.try_exists()?
-    {
-        bail!(file_exists(path));
-    }
-
-    let proof = match store.issue_device(node, role.clone(), name.clone(), issued_at, None) {
-        Err(Error::PassphraseRequired) => {
-            let passphrase = unlock().map_err(ask_failed)?;
-            store.issue_device(node, role, name, issued_at, Some(&passphrase))
-        }
-        other => other,
-    }
-    .map_err(refuse)?;
-
-    if let Some(path) = out {
-        proof.save(path).map_err(not_saved)?;
-    }
-    Ok(proof)
-}
-
-async fn device_install(
-    key_file: PathBuf,
-    text: Option<String>,
-    from_file: Option<PathBuf>,
-) -> Result<()> {
-    let path = std::path::absolute(proof_path(&key_file))?;
-    let target = path.clone();
-
-    let (proof, replaced) =
-        tokio::task::spawn_blocking(move || install(&key_file, &target, text, from_file)).await??;
-    match replaced {
-        Some(list_removed) => eprintln!("{}", replaced_notice(&proof, &path, list_removed)),
-        None => eprintln!("{}", install_notice(&proof, &path)),
-    }
-    Ok(())
-}
-
-fn install(
-    key_file: &Path,
-    path: &Path,
-    text: Option<String>,
-    from_file: Option<PathBuf>,
-) -> Result<(DeviceProof, Option<bool>)> {
-    let stored = path.try_exists()?;
-    if stored && !key_file.try_exists()? {
-        bail!(file_exists(path));
-    }
-    let proof = match (from_file, text.as_deref()) {
-        (Some(file), _) => DeviceProof::load(&file),
-        (None, Some("-")) => read_text(stdin().lock())?.parse(),
-        (None, Some(text)) => text.parse(),
-        (None, None) => bail!("no proof was given."),
-    };
-    let proof = match proof {
-        Ok(proof) => proof,
-        Err(_) if stored => bail!(file_exists(path)),
-        Err(error) => return Err(refuse_proof(error)),
-    };
-
-    let own = load_identity(key_file)?.id();
-    if !stored {
-        proof.install(path, &own).map_err(refuse_proof)?;
-        return Ok((proof, None));
-    }
-    match proof.update(path, &own) {
-        Ok(()) => {
-            let list_removed = drop_outdated_list(key_file, &proof)?;
-            Ok((proof, Some(list_removed)))
-        }
-        Err(error @ Error::WriteFile { .. }) => Err(error.into()),
-        Err(_) => {
-            let same_owner = installed(path, Some(own))
-                .ok()
-                .flatten()
-                .is_some_and(|held| {
-                    proof.cert().node() == own
-                        && proof.cert().person_id() == held.cert().person_id()
-                });
-            let reason = if same_owner { NOT_NEWER } else { OTHER_OWNER };
-            bail!(not_replaced(path, reason))
-        }
-    }
-}
-
-async fn device_show(key_file: PathBuf) -> Result<()> {
-    let path = std::path::absolute(proof_path(&key_file))?;
-    let target = path.clone();
-
-    let (proof, list) = tokio::task::spawn_blocking(move || {
-        let own = if key_file.try_exists()? {
-            Some(Identity::load_or_create(&key_file)?.id())
-        } else {
-            None
-        };
-        let proof = installed(&target, own)?;
-        let list = revocation(&revoked_path(&key_file), proof.as_ref())?;
-        anyhow::Ok((proof, list))
-    })
-    .await??;
-    match proof {
-        Some(proof) => {
-            println!("{}", show_text(&proof, &path));
-            if let Some(list) = list {
-                println!("{}", revoked_line(&list));
-            }
-            Ok(())
-        }
-        None => bail!(NO_PROOF),
-    }
-}
-
-const PROBE_LIMIT: Duration = Duration::from_secs(15);
-
-async fn devices(root_dir: Option<PathBuf>, args: NodeArgs, offline: bool) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    let key_file = args.key_file.clone();
-    let (devices, list, own, proved) = tokio::task::spawn_blocking(move || {
-        let store = root_store(&dir);
-        let devices = store.devices().map_err(refuse)?;
-        let list = store.revocation_list().map_err(refuse)?;
-        let own = if key_file.try_exists()? {
-            Some(load_identity(&key_file)?.id())
-        } else {
-            None
-        };
-        let proved = !offline
-            && own.is_some()
-            && installed(&std::path::absolute(proof_path(&key_file))?, own)?.is_some();
-        anyhow::Ok((devices, list, own, proved))
-    })
-    .await??;
-
-    if offline || !proved {
-        if !offline {
-            eprintln!("{NO_PROOF_LOCAL}");
-        }
-        println!("{}", table(&rows(&devices, list.as_ref(), own)));
-        return Ok(());
-    }
-
-    let nodes = to_probe(&devices, list.as_ref(), own);
-    let mut probes = Vec::new();
-    if !nodes.is_empty() {
-        if online(&args).await.is_err() {
-            let key_file = args.key_file.clone();
-            tokio::task::spawn_blocking(move || chosen_services(&key_file)).await??;
-            eprintln!("{}", services::DEVICES_NOTE);
-            println!("{}", table(&rows(&devices, list.as_ref(), own)));
-            return Ok(());
-        }
-        eprintln!("{}", checking_notice(nodes.len()));
-        let node = bind(args).await?;
-        let found = node.probe(&nodes, PROBE_LIMIT).await;
-        node.close().await;
-        probes.extend(
-            found
-                .iter()
-                .map(|probe| (probe.node(), probe.status().clone())),
-        );
-    }
-    println!("{}", online_table(&devices, list.as_ref(), own, &probes));
-    Ok(())
-}
-
-async fn device_revoke(root_dir: Option<PathBuf>, key_file: PathBuf, wanted: String) -> Result<()> {
-    let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
-    tokio::task::spawn_blocking(move || revoke(&dir, &key_file, &wanted)).await?
-}
-
-fn revoke(dir: &Path, key_file: &Path, wanted: &str) -> Result<()> {
-    let store = root_store(dir);
-    let devices = store.devices().map_err(refuse)?;
-    let list = store.revocation_list().map_err(refuse)?;
-    let own = load_identity(key_file)?.id();
-    own_files(dir, key_file, own);
-    let target = resolve(wanted, &devices, list.as_ref(), own)
-        .map_err(|reason| anyhow!(no_target(&reason)))?;
-
-    let passphrase = unlocked(&store, || unlock().map_err(ask_failed))?;
-    let list = store
-        .revoke(target.node, own, passphrase.as_ref())
-        .map_err(refuse)?;
-    println!("{}", revoked_notice(&target.name, &list));
-    if store.after_revocation().map_err(refuse)?.is_some() {
-        eprintln!("{REVOKED_NEEDS_ROTATION}");
-    }
-
-    let source = dir.join("revoked.list");
-    let path = std::path::absolute(revoked_path(key_file))?;
-    match own_copy(&list, key_file, &path, own) {
-        Ok(true) => eprintln!("{}", list_stored(&path)),
-        Ok(false) => eprintln!("{}", list_not_stored_without_proof(&source)),
-        Err(error) => bail!(list_not_stored(&source, &path, &error)),
-    }
-    Ok(())
-}
-
 async fn device_reset(root_dir: Option<PathBuf>, key_file: PathBuf, yes: bool) -> Result<()> {
     let dir = std::path::absolute(root_dir.unwrap_or_else(default_root_dir))?;
     tokio::task::spawn_blocking(move || reset_device(&dir, &key_file, yes)).await?
@@ -1683,7 +1449,7 @@ fn refuse_pair(error: Error) -> anyhow::Error {
     }
 }
 
-fn not_saved(error: Error) -> anyhow::Error {
+pub(crate) fn not_saved(error: Error) -> anyhow::Error {
     match save_refusal(&error) {
         Some(text) => anyhow!(text),
         None => error.into(),
@@ -1698,11 +1464,11 @@ fn vacant(store: &RootStore, dir: &Path) -> Result<()> {
     }
 }
 
-fn ask_failed(error: PassphraseError) -> anyhow::Error {
+pub(crate) fn ask_failed(error: PassphraseError) -> anyhow::Error {
     anyhow!(passphrase_refusal(&error))
 }
 
-fn refuse(error: Error) -> anyhow::Error {
+pub(crate) fn refuse(error: Error) -> anyhow::Error {
     let text = root_refusal(&error)
         .or_else(|| rotation_refusal(&error))
         .or_else(|| devices_refusal(&error))
@@ -2125,12 +1891,12 @@ async fn services(key_file: PathBuf, cmd: Option<ServicesCmd>) -> Result<()> {
     Ok(())
 }
 
-async fn online(args: &NodeArgs) -> Result<()> {
+pub(crate) async fn online(args: &NodeArgs) -> Result<()> {
     let key_file = args.key_file.clone();
     tokio::task::spawn_blocking(move || require_services(&key_file)).await?
 }
 
-async fn bind(args: NodeArgs) -> Result<Node> {
+pub(crate) async fn bind(args: NodeArgs) -> Result<Node> {
     online(&args).await?;
     let identity = load_identity(&args.key_file)?;
     let config = tokio::task::spawn_blocking(move || {
@@ -2169,7 +1935,7 @@ async fn bind_for(args: NodeArgs, invites: &[Invite]) -> Result<Node> {
     Ok(Node::bind(config).await?)
 }
 
-fn own_files(root_dir: &Path, key_file: &Path, own: NodeId) {
+pub(crate) fn own_files(root_dir: &Path, key_file: &Path, own: NodeId) {
     match catch_up(&root_store(root_dir), key_file, own) {
         Ok((replaced, list)) => {
             if replaced {
