@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 
 use super::{
     AddressRecord, OwnRelays, RelayKey, RelayList,
+    names::{Names, url_of},
     tls::{self, Trusted},
 };
 use crate::{
@@ -175,10 +176,7 @@ pub(crate) struct Relays {
     resting: AtomicBool,
     changed: Notify,
     settled: watch::Sender<bool>,
-}
-
-fn url_of(address: SocketAddr) -> Option<RelayUrl> {
-    format!("https://{address}").parse().ok()
+    names: Names,
 }
 
 fn keys_of(relays: &OwnRelays) -> Vec<RelayKey> {
@@ -242,6 +240,7 @@ impl Relays {
             resting: AtomicBool::new(false),
             changed: Notify::new(),
             settled: watch::Sender::new(false),
+            names: Names::default(),
         })
     }
 
@@ -269,6 +268,10 @@ impl Relays {
     #[cfg(test)]
     pub(crate) fn trusted(&self) -> Vec<RelayKey> {
         self.listed.read().unwrap().clone()
+    }
+
+    pub(crate) fn names(&self) -> &Names {
+        &self.names
     }
 
     pub(crate) fn trust(&self) -> iroh::tls::CaTlsConfig {

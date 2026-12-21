@@ -5,6 +5,7 @@ use iroh::{Endpoint, EndpointAddr};
 pub(crate) const ALPN: &[u8] = b"thenet/relay-control/0";
 pub(crate) const GUEST: u8 = 0x0A;
 pub(crate) const PACK: u8 = 0x09;
+pub(crate) const REACH: u8 = 0x08;
 pub(crate) const TAKEN: u8 = 0x01;
 #[cfg(any(feature = "relay", test))]
 pub(crate) const FULL: u8 = 0x02;
@@ -46,18 +47,22 @@ pub(crate) mod desk {
     };
     use tokio::task::JoinHandle;
 
-    use super::{ALPN, FULL, GUEST, PACK, REFUSED, TAKEN};
+    use super::{ALPN, FULL, GUEST, PACK, REACH, REFUSED, TAKEN};
     use crate::{
         error::{Error, Result},
+        id::NodeId,
         invite::Invite,
         locations::Locations,
         relay::{
-            RelayPack, RelaySecret,
+            RelayKey, RelayPack, RelaySecret,
             admitted::MAX_PACK_BYTES,
             guests::{self, Guest},
+            names,
+            reach::{Seen, is_outside},
             server::Door,
             tls,
         },
+        sync::reach::Report,
     };
 
     const NOT_ADMITTED: u32 = 1;
@@ -92,6 +97,7 @@ pub(crate) mod desk {
                 .clear_address_lookup()
                 .portmapper_config(PortmapperConfig::Disabled)
                 .ca_tls_config(tls::trust(listed, Arc::from(Vec::new())))
+                .dns_resolver(names::Names::default().resolver())
                 .secret_key(SecretKey::from_bytes(secret.0.as_bytes()))
                 .alpns(vec![ALPN.to_vec()])
                 .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -99,15 +105,14 @@ pub(crate) mod desk {
                 .bind()
                 .await
                 .map_err(|error| failed(&error))?;
-            let url: iroh::RelayUrl = format!("https://{relay}")
-                .parse()
-                .map_err(|error| failed(&error))?;
+            let url = names::url_of(relay)
+                .ok_or_else(|| Error::RelayStart("the relay has no address".to_string()))?;
             let mut config = RelayConfig::new(url.clone(), Some(Default::default()));
             if let Some(quic) = config.quic.as_mut() {
                 quic.port = relay.port();
             }
             endpoint.insert_relay(url, Arc::new(config)).await;
-            let serving = tokio::spawn(serve(endpoint.clone(), door, locations));
+            let serving = tokio::spawn(serve(endpoint.clone(), door, locations, secret.public()));
             Ok(Self { endpoint, serving })
         }
 
@@ -117,7 +122,7 @@ pub(crate) mod desk {
         }
     }
 
-    async fn serve(endpoint: Endpoint, door: Arc<Door>, locations: Locations) {
+    async fn serve(endpoint: Endpoint, door: Arc<Door>, locations: Locations, key: RelayKey) {
         while let Some(incoming) = endpoint.accept().await {
             let (door, locations) = (door.clone(), locations.clone());
             tokio::spawn(async move {
@@ -132,12 +137,13 @@ pub(crate) mod desk {
                     conn.close(NOT_ADMITTED.into(), b"not admitted");
                     return;
                 }
-                hear(conn, &door, &locations).await;
+                hear(conn, &door, &locations, key).await;
             });
         }
     }
 
-    async fn hear(conn: Connection, door: &Arc<Door>, locations: &Locations) {
+    async fn hear(conn: Connection, door: &Arc<Door>, locations: &Locations, key: RelayKey) {
+        let peer = NodeId::new(conn.remote_id());
         while let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(IDLE, conn.accept_bi()).await
         {
             let limit = 1 + MAX_PACK_BYTES as usize;
@@ -147,6 +153,7 @@ pub(crate) mod desk {
             let reply = match bytes.split_first() {
                 Some((&GUEST, rest)) => guest(door, rest),
                 Some((&PACK, rest)) => pack(door, locations, rest).await,
+                Some((&REACH, rest)) => reach(locations, key, peer, rest).await,
                 _ => REFUSED,
             };
             let _ = send.write_all(&[reply]).await;
@@ -162,6 +169,33 @@ pub(crate) mod desk {
         match door.admit(guest) {
             true => TAKEN,
             false => FULL,
+        }
+    }
+
+    async fn reach(locations: &Locations, key: RelayKey, by: NodeId, bytes: &[u8]) -> u8 {
+        let Some(report) = Report::from_bytes(bytes) else {
+            return REFUSED;
+        };
+        let locations = locations.clone();
+        let stored = tokio::task::spawn_blocking(move || {
+            let record = locations.relay_record_of(key).ok().flatten()?;
+            let fits = report.relay == key
+                && report.record == record.seq()
+                && record.addresses().contains(&report.address)
+                && is_outside(report.address.ip());
+            let seen = Seen {
+                relay: key,
+                address: report.address,
+                record: report.record,
+                by,
+                at: guests::now(),
+            };
+            (fits && seen.store(&locations.guests_file()).is_ok()).then_some(())
+        })
+        .await;
+        match stored {
+            Ok(Some(())) => TAKEN,
+            _ => REFUSED,
         }
     }
 

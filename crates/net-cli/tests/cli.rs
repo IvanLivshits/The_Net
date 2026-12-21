@@ -5277,8 +5277,8 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     for line in [
         format!("relay    : {relay_key}\n"),
         format!("address  : {address}\n"),
-        "reach    : The relay uses the addresses that you gave. This relay cannot test them: "
-            .into(),
+        "reach    : The relay uses the addresses that you gave. They are not tested yet: a device of yours confirms them when it connects from another network.\n".into(),
+        "relays   : version 2, received 20".into(),
         "mode     : relay only: no root keys and no device proof on this machine\n".into(),
         "serves 2 devices\n".into(),
         "revoked  : none\n".into(),
@@ -5434,4 +5434,112 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
         stopped.ends_with("[!] The relay of this machine does not run now.\n"),
         "{stopped}"
     );
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn a_relay_with_an_ipv6_address_serves_a_pairing_and_a_dial_over_ipv6() {
+    use std::net::{Ipv6Addr, TcpListener, UdpSocket};
+
+    let loopback = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok()
+        && UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).is_ok();
+    if !loopback {
+        use std::io::Write;
+
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED a_relay_with_an_ipv6_address_serves_a_pairing_and_a_dial_over_ipv6: \
+             this machine has no IPv6 loopback address (::1)"
+        );
+        return;
+    }
+    let dir = TempDir::new("relay-ipv6");
+    let (key, root_dir) = (dir.file("node.key"), dir.file("root"));
+    person(&dir);
+    let home = || net_env(&key, &root_dir);
+    let port = loop {
+        let port = free_port();
+        let free = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).is_ok()
+            && UdpSocket::bind((Ipv6Addr::LOCALHOST, port)).is_ok();
+        if free {
+            break port;
+        }
+    };
+    let address = format!("[::1]:{port}");
+
+    let mut serve = home();
+    serve.args([
+        "relay",
+        "serve",
+        "--port",
+        &port.to_string(),
+        "--address",
+        &address,
+    ]);
+    let serve = Running::start(serve);
+    serve.until(
+        "the relay with the IPv6 address and its node run",
+        |out, _| out.contains("own relay: ") && out.contains("waiting for connections"),
+    );
+    let out = serve.out();
+    assert!(out.contains(&format!("address  : {address}\n")), "{out}");
+    assert!(
+        out.contains("reach    : The relay uses the addresses that you gave."),
+        "{out}"
+    );
+    for absent in ["router", ".invalid"] {
+        assert!(!out.contains(absent), "{absent}\n{out}");
+    }
+    let one_family = "[!] This system does not serve IPv4 and IPv6 on one port.";
+    assert_eq!(out.contains(one_family), cfg!(windows), "{out}");
+    assert_eq!(out.contains("IPv4"), cfg!(windows), "{out}");
+    let status = home().args(["relay", "status"]).output().unwrap();
+    assert!(status.status.success(), "{}", stderr(&status));
+    let status = stdout(&status);
+    assert!(
+        status.contains(&format!(
+            "relay on : port {port}, TCP and UDP\naddress  : {address}\nreach    : The relay uses"
+        )),
+        "{status}"
+    );
+
+    let mut invite = home();
+    invite.args(["pair", "invite"]);
+    let mut invite = Running::start(invite);
+    invite.until("the invite is shown", |out, _| out.contains("tni_"));
+    let text = invite.out().trim().to_string();
+    let phone = dir.file("phone.key");
+    let mut join = net_env(&phone, &dir.file("phone-root"));
+    join.env_remove("NET_ROOT_PASSPHRASE")
+        .args(["pair", "join", "-", "--name", "phone"]);
+    let mut join = Running::start(join);
+    join.say(&format!("{text}\n"));
+    join.end_input();
+    invite.until("the root machine asks about the new device", |_, err| {
+        err.contains("Do the 6 digits match the new device? Name: phone")
+    });
+    invite.say("yes\n");
+    assert_eq!(join.ended(), Some(0), "{}", join.err());
+    assert_eq!(invite.ended(), Some(0), "{}", invite.err());
+    assert!(dir.file("phone.relays").exists());
+    for output in [join.out(), join.err(), invite.err()] {
+        assert!(!output.contains(".invalid"), "{output}");
+    }
+
+    let root_node = node_id(&key);
+    let mut last = String::new();
+    let dialed = (0..20).any(|_| {
+        let mut dial = net_env(&phone, &dir.file("phone-root"));
+        dial.args(["dial", &root_node]);
+        let mut dial = Running::start(dial);
+        let ended = dial.ended();
+        last = format!("{}\n{}", dial.out(), dial.err());
+        ended == Some(0) && dial.out().contains("connected in")
+    });
+    assert!(
+        dialed,
+        "not in time: the phone dials the root machine through the IPv6 address of the relay\n{last}"
+    );
+    assert!(!last.contains(".invalid"), "{last}");
+    drop(serve);
 }

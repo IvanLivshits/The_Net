@@ -148,7 +148,7 @@ impl RelayAddr {
 
 impl fmt::Display for RelayAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        f.write_str(&crate::relay::names::shown(&self.0))
     }
 }
 

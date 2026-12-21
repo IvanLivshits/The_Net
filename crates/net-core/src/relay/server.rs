@@ -3,7 +3,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroU32,
     path::PathBuf,
     sync::{Arc, Mutex, RwLock},
@@ -31,8 +31,9 @@ use super::{
     RelayKey, RelaySecret,
     control::desk::Desk,
     guests::{self, Guest},
-    publish::{PortMapping, Publisher},
-    reach::{RelayReach, RelayStatus, running_file},
+    publish::{PortMapping, Publisher, machine_v6},
+    reach::{RelayReach, RelayStatus, Served, running_file},
+    tls::{self, Trusted},
 };
 use crate::{
     error::{Error, Result},
@@ -70,6 +71,18 @@ pub const CLIENT_BURST_BYTES: u32 = 8 * 1024 * 1024;
 /// How many invites a relay holds a guest token for at one time.
 pub const MAX_GUESTS: usize = 16;
 const ASK_AT_ONCE: usize = 8;
+const PROBE: Duration = Duration::from_secs(3);
+
+pub(crate) fn settle(answers: Served, given_v6: bool) -> Option<Served> {
+    match (answers.v4, answers.v6, given_v6) {
+        (true, true, _) => Some(Served::BOTH),
+        (_, true, true) => Some(Served {
+            v4: false,
+            v6: true,
+        }),
+        _ => None,
+    }
+}
 
 /// What a relay needs to start.
 #[derive(Debug)]
@@ -77,7 +90,11 @@ pub struct RelayServerConfig {
     /// The key of the relay. The TLS certificate of the relay is made on it.
     pub secret: RelaySecret,
     /// The address that the relay listens on. The default is each IPv4 address of the
-    /// machine.
+    /// machine. With the default, the relay listens on each IPv6 address too when an IPv6
+    /// address is in use: [`RelayServerConfig::addresses`] holds one, or it is empty and
+    /// the machine has a public IPv6 address. A system that does not serve both families
+    /// on one port then serves the family of the addresses that the person gave, and the
+    /// status says so with a [`RelayNote`](crate::RelayNote).
     pub bind: IpAddr,
     /// The port for TCP and for UDP. TLS runs on the TCP port, and QUIC address discovery
     /// on the UDP port with the same number. With 0, the system picks a free TCP port and
@@ -99,6 +116,7 @@ pub struct RelayServerConfig {
     /// How the relay gets a port on the router. [`RelayServerConfig::new`] sets
     /// [`PortMapping::Off`]: the relay asks a router only when the caller says so.
     pub mapping: PortMapping,
+    pub(crate) confirmed_for: Duration,
 }
 
 impl RelayServerConfig {
@@ -115,6 +133,7 @@ impl RelayServerConfig {
             locations: None,
             addresses: Vec::new(),
             mapping: PortMapping::Off,
+            confirmed_for: RelayReach::CONFIRMED_FOR,
         }
     }
 
@@ -131,6 +150,7 @@ impl RelayServerConfig {
             locations: Some(locations),
             addresses: Vec::new(),
             mapping: PortMapping::Off,
+            confirmed_for: RelayReach::CONFIRMED_FOR,
         }
     }
 }
@@ -144,7 +164,7 @@ impl ResolvesServerCert for Fixed {
     }
 }
 
-fn tls(secret: &RelaySecret) -> Result<rustls::ServerConfig> {
+fn certified(secret: &RelaySecret) -> Result<rustls::ServerConfig> {
     let failed = |error: &dyn std::fmt::Display| Error::RelayStart(error.to_string());
     let mut pkcs8 = Zeroizing::new(PKCS8_HEAD.to_vec());
     pkcs8.extend_from_slice(secret.0.as_bytes());
@@ -426,7 +446,7 @@ impl RelayServer {
     /// [`Error::RelayStart`].
     pub async fn spawn(config: RelayServerConfig) -> Result<Self> {
         let key = config.secret.public();
-        let tls_config = tls(&config.secret)?;
+        let tls_config = certified(&config.secret)?;
         let admission = config.admission.clone();
         let by_lists = matches!(admission, Admission::Lists(_));
         let members = tokio::task::spawn_blocking(move || members_of(&admission))
@@ -444,30 +464,71 @@ impl RelayServer {
             state: Mutex::new(State::default()),
         });
 
-        let mut relay = RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
-        relay.tls = Some(TlsConfig::new(
-            (config.bind, config.port),
-            CertConfig::Manual {
-                server_config: tls_config,
-            },
-        ));
-        relay.access = Arc::new(Entrance(door.clone()));
-        let mut limits = Limits::default();
-        if let Some(rate) = NonZeroU32::new(CLIENT_BYTES_PER_SECOND) {
-            let mut limit = ClientRateLimit::new(rate);
-            limit.max_burst_bytes = NonZeroU32::new(CLIENT_BURST_BYTES);
-            limits.client_rx = Some(limit);
-        }
-        relay.limits = limits;
-        let mut server = ServerConfig::default();
-        server.relay = Some(relay);
-        server.quic = Some(QuicConfig::new((config.bind, config.port)));
-        server.metrics_addr = None;
-
-        let server = Server::spawn(server)
-            .await
-            .map_err(|error| Error::RelayStart(error.to_string()))?;
+        let limits = || {
+            let mut limits = Limits::default();
+            if let Some(rate) = NonZeroU32::new(CLIENT_BYTES_PER_SECOND) {
+                let mut limit = ClientRateLimit::new(rate);
+                limit.max_burst_bytes = NonZeroU32::new(CLIENT_BURST_BYTES);
+                limits.client_rx = Some(limit);
+            }
+            limits
+        };
+        let port = config.port;
+        let start = |bind: IpAddr| {
+            let mut relay = RelayConfig::new((Ipv4Addr::LOCALHOST, 0));
+            relay.tls = Some(TlsConfig::new(
+                (bind, port),
+                CertConfig::Manual {
+                    server_config: tls_config.clone(),
+                },
+            ));
+            relay.access = Arc::new(Entrance(door.clone()));
+            relay.limits = limits();
+            let mut server = ServerConfig::default();
+            server.relay = Some(relay);
+            server.quic = Some(QuicConfig::new((bind, port)));
+            server.metrics_addr = None;
+            async move {
+                Server::spawn(server)
+                    .await
+                    .map_err(|error| Error::RelayStart(error.to_string()))
+            }
+        };
         let missing = || Error::RelayStart("the relay has no address".to_string());
+        let given_v6 = config.addresses.iter().any(SocketAddr::is_ipv6);
+        let found_v6 = || async {
+            let looked = tokio::task::spawn_blocking(machine_v6).await;
+            looked.ok().flatten().is_some()
+        };
+        let both = config.bind == IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+            && (given_v6 || (config.addresses.is_empty() && found_v6().await));
+        let (server, served) = match both {
+            false => (start(config.bind).await?, Served::BOTH),
+            true => match start(IpAddr::V6(Ipv6Addr::UNSPECIFIED)).await {
+                Err(_) => (start(config.bind).await?, Served::V4),
+                Ok(server) => {
+                    let at = server.https_addr().ok_or_else(missing)?.port();
+                    let answers = tokio::task::spawn_blocking(move || {
+                        let answers = |ip: IpAddr| {
+                            tls::answers_to(SocketAddr::new(ip, at), Trusted::One(key), PROBE)
+                        };
+                        Served {
+                            v4: answers(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                            v6: answers(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+                        }
+                    })
+                    .await
+                    .map_err(|error| Error::RelayStart(error.to_string()))?;
+                    match settle(answers, given_v6) {
+                        Some(served) => (server, served),
+                        None => {
+                            let _ = server.shutdown().await;
+                            (start(config.bind).await?, Served::V4)
+                        }
+                    }
+                }
+            },
+        };
         let tls = server.https_addr().ok_or_else(missing)?;
         let quic = server.quic_addr().ok_or_else(missing)?;
         let service = server.relay_service().ok_or_else(missing)?.clone();
@@ -483,8 +544,13 @@ impl RelayServer {
         };
         let desk = match desk_locations {
             Some(locations) => {
+                let served = match both {
+                    true => served,
+                    false => Served::V4,
+                };
                 let at = match config.bind {
-                    bind if bind.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    bind if bind.is_unspecified() && served.v4 => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    bind if bind.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
                     bind => bind,
                 };
                 let at = SocketAddr::new(at, tls.port());
@@ -498,7 +564,7 @@ impl RelayServer {
             config.addresses,
             config.mapping,
             (tls.port(), quic.port()),
-            by_lists,
+            (by_lists, served, config.confirmed_for),
         );
         publisher.first().await;
         #[cfg(test)]

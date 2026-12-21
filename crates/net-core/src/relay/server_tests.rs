@@ -47,6 +47,7 @@ async fn serve(world: &World, locations: Option<Locations>) -> RelayServer {
         locations,
         addresses: Vec::new(),
         mapping: PortMapping::Off,
+        confirmed_for: RelayReach::CONFIRMED_FOR,
     })
     .await
     .unwrap()
@@ -102,6 +103,7 @@ async fn the_relay_serves_tls_on_its_key_with_one_port_number_and_plain_http_on_
         locations: None,
         addresses: Vec::new(),
         mapping: PortMapping::Off,
+        confirmed_for: RelayReach::CONFIRMED_FOR,
     })
     .await;
     assert!(matches!(busy, Err(Error::RelayStart(_))), "{busy:?}");
@@ -415,6 +417,7 @@ fn fake_router(tcp: Outside, udp: Outside, routed: Option<&str>) -> (Router, Por
         udp: udp_seen,
         asked: asked.clone(),
         routed: routed.map(|ip| ip.parse().unwrap()),
+        v6: None,
     };
     (Router { tcp, udp, asked }, PortMapping::Fake(fake))
 }
@@ -461,6 +464,7 @@ async fn publishing(
         locations: Some(locations.clone()),
         addresses: addresses.to_vec(),
         mapping,
+        confirmed_for: RelayReach::CONFIRMED_FOR,
     })
     .await
     .unwrap()
@@ -736,7 +740,7 @@ async fn a_confirmation_ends_when_the_outside_address_changes() {
         address: at(address),
         record,
         by: phone,
-        at: 1,
+        at: now(),
     };
     let base = locations.guests_file();
     let seq = record_of(&locations).seq();
@@ -832,7 +836,13 @@ async fn a_relay_without_the_root_keys_serves_the_admitted_devices_and_learns_ch
             source: AddressSource::Person
         }
     );
-    assert!(status.reach_text().contains("This relay cannot test them"));
+    assert!(
+        status
+            .reach
+            .explain()
+            .contains("a device of yours confirms them")
+    );
+    assert_eq!(lists.relays_version, 1);
     assert_eq!(
         status.addresses,
         [SocketAddr::from((Ipv4Addr::LOCALHOST, port))]
@@ -917,6 +927,14 @@ struct FarRelay {
 }
 
 async fn far_relay(world: &World) -> FarRelay {
+    far_relay_with(world, &[], RelayReach::CONFIRMED_FOR).await
+}
+
+async fn far_relay_with(
+    world: &World,
+    outside: &[SocketAddr],
+    confirmed_for: Duration,
+) -> FarRelay {
     let list = world.list(&[7]);
     let machine = relay_machine(world);
     let port = free_port();
@@ -925,6 +943,8 @@ async fn far_relay(world: &World) -> FarRelay {
     config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
     config.port = port;
     config.addresses = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
+    config.addresses.extend_from_slice(outside);
+    config.confirmed_for = confirmed_for;
     let server = RelayServer::spawn(config).await.unwrap();
     let record = machine.own_relay_record().unwrap().unwrap();
     let known = world.known(&list, &[record]);
@@ -1126,4 +1146,297 @@ async fn the_root_machine_brings_newer_lists_to_a_far_relay_and_an_old_pack_chan
     .await;
     assert!(far.server.serves(tablet.id()) && far.server.serves(host.id()));
     far.server.shutdown().await;
+}
+
+const SHORT: Duration = Duration::from_millis(1500);
+
+#[tokio::test]
+async fn a_confirmation_ends_after_its_time_and_a_restart_takes_no_old_report() {
+    let world = World::new("server-confirm-time");
+    let (locations, _) = machine(&world, "laptop");
+    let phone = world.device("phone").proof.cert().node();
+    let port = free_port();
+    let given = [
+        at("203.0.113.7:40001"),
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+    ];
+    let start = || {
+        RelayServer::spawn(RelayServerConfig {
+            secret: secret(7),
+            bind: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            port,
+            admission: Admission::Registry(world.store.clone()),
+            locations: Some(locations.clone()),
+            addresses: given.to_vec(),
+            mapping: PortMapping::Off,
+            confirmed_for: SHORT,
+        })
+    };
+    let base = locations.guests_file();
+    let seen = |at: u64| super::reach::Seen {
+        relay: secret(7).public(),
+        address: given[0],
+        record: record_of(&locations).seq(),
+        by: phone,
+        at,
+    };
+    let confirmed = |status: &RelayStatus| matches!(status.reach, RelayReach::Confirmed { by, .. } if by == phone);
+    let not_tested = RelayReach::NotTested {
+        source: AddressSource::Person,
+    };
+
+    let server = start().await.unwrap();
+    seen(now()).store(&base).unwrap();
+    status_with(&server, "the relay is confirmed", confirmed).await;
+    let confirmed_at = Instant::now();
+    let ended = status_with(&server, "the confirmation ended after its time", |status| {
+        !confirmed(status)
+    })
+    .await;
+    assert!(confirmed_at.elapsed() >= SHORT - Duration::from_millis(200));
+    assert_eq!(ended.reach, not_tested);
+    assert_eq!(locations.relay_status().unwrap().unwrap().reach, not_tested);
+
+    seen(now()).store(&base).unwrap();
+    status_with(&server, "a new report confirms the relay again", confirmed).await;
+    server.shutdown().await;
+    assert!(confirmed(&locations.relay_status().unwrap().unwrap()));
+
+    seen(now() - 10).store(&base).unwrap();
+    let server = start().await.unwrap();
+    assert_eq!(server.status().reach, not_tested);
+    until("the relay removed the report from before its start", || {
+        !super::reach::seen_file(&base).exists()
+    })
+    .await;
+    looked(&server).await;
+    assert_eq!(server.status().reach, not_tested);
+    assert_eq!(locations.relay_status().unwrap().unwrap().reach, not_tested);
+
+    seen(now()).store(&base).unwrap();
+    status_with(
+        &server,
+        "a report after the start confirms the relay",
+        confirmed,
+    )
+    .await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_relay_without_the_root_keys_is_confirmed_by_a_report_on_its_control_endpoint() {
+    let world = World::new("server-far-reach");
+    let laptop = world.device("laptop");
+    let outside = at("203.0.113.7:40001");
+    let far = far_relay_with(&world, &[outside], SHORT).await;
+    let host = laptop.relay_only(far.known.clone()).await;
+    online(&host).await;
+    let not_tested = RelayReach::NotTested {
+        source: AddressSource::Person,
+    };
+    assert_eq!(far.server.status().reach, not_tested);
+    assert!(
+        far.server
+            .status()
+            .reach
+            .explain()
+            .contains("a device of yours confirms them when it connects")
+    );
+
+    let id = iroh::PublicKey::from_bytes(far.server.key().as_bytes()).unwrap();
+    let url = format!("https://{}", address(&far.server)).parse().unwrap();
+    let desk = iroh::EndpointAddr::new(id).with_relay_url(url);
+    let seq = far.machine.own_relay_record().unwrap().unwrap().seq();
+    let report = |relay, record, address| {
+        let report = crate::sync::reach::Report {
+            relay,
+            record,
+            address,
+        };
+        let desk = desk.clone();
+        let endpoint = host.endpoint().clone();
+        async move { control::tell(&endpoint, desk, control::REACH, &report.to_bytes(), LIMIT).await }
+    };
+    let own = far.server.key();
+
+    for (relay, record, address) in [
+        (secret(8).public(), seq, outside),
+        (own, seq + 1, outside),
+        (own, seq, at("203.0.113.8:40001")),
+        (own, seq, address(&far.server)),
+    ] {
+        assert_eq!(report(relay, record, address).await, Some(control::REFUSED));
+    }
+    let damaged = control::tell(
+        host.endpoint(),
+        desk.clone(),
+        control::REACH,
+        &[1, 2],
+        LIMIT,
+    );
+    assert_eq!(damaged.await, Some(control::REFUSED));
+    looked(&far.server).await;
+    assert_eq!(far.server.status().reach, not_tested);
+
+    assert_eq!(report(own, seq, outside).await, Some(control::TAKEN));
+    let confirmed = status_with(
+        &far.server,
+        "the far relay is confirmed",
+        |status| matches!(status.reach, RelayReach::Confirmed { by, .. } if by == host.id()),
+    )
+    .await;
+    assert!(confirmed.lists.is_some());
+    assert_eq!(
+        far.machine.relay_status().unwrap().unwrap().reach,
+        confirmed.reach
+    );
+    assert!(!far.machine.proof_file().exists() && !far.machine.key_file.exists());
+
+    let ended = status_with(
+        &far.server,
+        "the confirmation of the far relay ended",
+        |status| !matches!(status.reach, RelayReach::Confirmed { .. }),
+    )
+    .await;
+    assert_eq!(ended.reach, not_tested);
+    far.server.shutdown().await;
+}
+
+fn has_ipv6_loopback(test: &str) -> bool {
+    use std::io::Write;
+
+    let tcp = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_ok();
+    let udp = UdpSocket::bind((std::net::Ipv6Addr::LOCALHOST, 0)).is_ok();
+    if !(tcp && udp) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED {test}: this machine has no IPv6 loopback address (::1)"
+        );
+    }
+    tcp && udp
+}
+
+fn has_ipv6_beyond_loopback(test: &str) -> bool {
+    use std::io::Write;
+
+    let routed = UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, 0))
+        .and_then(|socket| socket.connect("[2001:db8::1]:9"))
+        .is_ok();
+    if !routed {
+        let _ = writeln!(
+            std::io::stderr(),
+            "SKIPPED {test}, only the address discovery over UDP on IPv6: \
+             this machine has no IPv6 address except ::1, and iroh then sends no IPv6 probe"
+        );
+    }
+    routed
+}
+
+fn free_port_of_both_families() -> u16 {
+    loop {
+        let port = free_port();
+        let v6 = std::net::Ipv6Addr::LOCALHOST;
+        if TcpListener::bind((v6, port)).is_ok() && UdpSocket::bind((v6, port)).is_ok() {
+            return port;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_relay_with_an_ipv6_address_serves_both_families_and_a_device_dials_ipv6() {
+    let test = "a_relay_with_an_ipv6_address_serves_both_families_and_a_device_dials_ipv6";
+    if !has_ipv6_loopback(test) {
+        return;
+    }
+    let world = World::new("server-ipv6");
+    let (locations, laptop) = machine(&world, "laptop");
+    let phone = world.device("phone");
+    let port = free_port_of_both_families();
+    let v6 = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+    let v4 = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let dead = super::net_tests::dead_address();
+    let mut config = RelayServerConfig::new(secret(7), world.store.clone());
+    config.port = port;
+    config.locations = Some(locations.clone());
+    config.addresses = vec![dead, v6];
+    let server = RelayServer::spawn(config).await.unwrap();
+
+    let key = server.key();
+    let answers = tokio::task::spawn_blocking(move || {
+        let answers = |address| super::tls::answers(address, key, Duration::from_secs(3));
+        (answers(v6), answers(v4))
+    });
+    let (on_v6, on_v4) = answers.await.unwrap();
+    assert!(on_v6);
+    assert_eq!(on_v4, cfg!(not(windows)));
+    assert_eq!((server.port(), server.quic_port()), (port, port));
+    let status = server.status();
+    let (published, notes) = match on_v4 {
+        true => (vec![dead, v6], Vec::new()),
+        false => (vec![v6], vec![super::reach::RelayNote::Ipv4NotServed]),
+    };
+    assert_eq!(status.addresses, published);
+    assert_eq!(status.notes, notes);
+    assert_eq!(
+        status.reach,
+        RelayReach::NotTested {
+            source: AddressSource::Person
+        }
+    );
+    assert!(!status.reach.explain().contains("router"));
+    assert_eq!(record_of(&locations).addresses(), published);
+
+    let known = locations.own_relays().unwrap();
+    let probes_v6 = has_ipv6_beyond_loopback(test);
+    let laptop = laptop.on_own_relays(known.clone()).await;
+    let phone = phone.on_own_relays(known).await;
+    online(&laptop).await;
+    online(&phone).await;
+    for node in [&laptop, &phone] {
+        assert_eq!(node.relays().in_use(), [(key, v6)]);
+        if !probes_v6 {
+            continue;
+        }
+        let mut report = node.endpoint().net_report();
+        until(
+            "the relay answered the address discovery over UDP on IPv6",
+            || report.get().is_some_and(|report| report.udp_v6),
+        )
+        .await;
+    }
+    ping(&phone, &laptop).await.unwrap();
+    for node in [&laptop, &phone] {
+        let names = node.relays().names();
+        assert!(
+            names.answered() > 0,
+            "the node did not use the name of the address"
+        );
+        assert_eq!(
+            names.refused(),
+            0,
+            "the node asked for a name that is not its own"
+        );
+    }
+    server.shutdown().await;
+}
+
+#[test]
+fn the_relay_keeps_the_family_that_the_person_gave_when_the_system_serves_only_one() {
+    use super::{reach::Served, server::settle};
+
+    let only_v6 = Served {
+        v4: false,
+        v6: true,
+    };
+    let none = Served {
+        v4: false,
+        v6: false,
+    };
+    for given_v6 in [true, false] {
+        assert_eq!(settle(Served::BOTH, given_v6), Some(Served::BOTH));
+        assert_eq!(settle(Served::V4, given_v6), None);
+        assert_eq!(settle(none, given_v6), None);
+    }
+    assert_eq!(settle(only_v6, true), Some(only_v6));
+    assert_eq!(settle(only_v6, false), None);
 }
