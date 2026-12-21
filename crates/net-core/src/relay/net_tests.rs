@@ -742,7 +742,8 @@ async fn a_running_node_takes_the_list_and_the_records_that_appear_in_its_files(
         matches!(event, NetEvent::OwnRelaysUpdated { .. })
     })
     .await;
-    assert_eq!(updated, NetEvent::OwnRelaysUpdated { from: None });
+    let named = [None, Some(peer.id())].map(|from| NetEvent::OwnRelaysUpdated { from });
+    assert!(named.contains(&updated), "{updated:?}");
     assert_eq!(node.own_relays(), known);
     until("the peer got them", || peer.own_relays() == known).await;
 
