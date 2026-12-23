@@ -90,6 +90,10 @@ fn a_device_confirms_a_relay_only_from_another_network() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of cases over the same addresses: each case is a whole expected result of several lines"
+)]
 fn an_ipv6_address_of_the_machine_is_added_and_the_notes_say_its_limits() {
     let home = Some(ip("192.168.1.139"));
     let mapped = Some(v4("203.0.113.7:40001"));

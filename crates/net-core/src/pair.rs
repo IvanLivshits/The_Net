@@ -276,7 +276,13 @@ impl fmt::Display for PairCode {
 #[derive(Clone, Copy)]
 pub(crate) enum Role {
     Device = 0x01,
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the byte is part of the wire format, and only tests build a proof for this role"
+        )
+    )]
     Issuer = 0x02,
     Recoverer = 0x03,
 }
@@ -1126,7 +1132,10 @@ fn no_protocol(error: &ConnectError) -> bool {
     ConnectionFailure::of(source) == ConnectionFailure::NoProtocol
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one request of a join: the connection, the invite, the two node keys, the name, the file and the callback for the code are each an input of it"
+)]
 async fn ask(
     conn: &Connection,
     relays: &Arc<Relays>,

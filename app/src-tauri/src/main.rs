@@ -1,4 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![expect(
+    clippy::unreachable,
+    reason = "for each async command that takes a reference, `tauri::command` makes an item next to the command with `unreachable!()` in it, to check the type of the result. Only an attribute on the crate covers that item"
+)]
 
 mod bridge;
 mod plant;

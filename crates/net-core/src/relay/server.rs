@@ -444,6 +444,10 @@ pub struct RelayServer {
 impl RelayServer {
     /// Starts the relay. A port that is in use, and each other failure to start, is an
     /// [`Error::RelayStart`].
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one start of a relay: the door, the listener of each address family and the publisher are built in order from one configuration"
+    )]
     pub async fn spawn(config: RelayServerConfig) -> Result<Self> {
         let key = config.secret.public();
         let tls_config = certified(&config.secret)?;

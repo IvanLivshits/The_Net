@@ -233,8 +233,10 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 
 ## Tests
 
-- Unit tests are `#[cfg(test)]` inside the module; the largest modules keep them in a
-  sibling `_tests.rs` (as `relay/*` and `recover` do).
+- Unit tests are `#[cfg(test)]` inside the module. A large module keeps them in a file of
+  their own, in one of two forms: `_tests.rs` beside the file (as `relay/net_tests.rs` and
+  `recover_tests.rs`) or `tests.rs` in the directory of the module (as `pair/tests.rs`,
+  `hello/tests.rs` and `root_store/tests.rs`).
 - `crates/net-core/tests/two_nodes.rs`: two real nodes over a local directory.
 - `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests.
 - `app/ui/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app.

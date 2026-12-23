@@ -202,6 +202,10 @@ impl RootStore {
         Ok(lock)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one rotation under one lock: it reads every file of the store, builds each new file and stages them together, so that a crash leaves the old state or the new one"
+    )]
     pub(super) fn rotate_with(
         &self,
         own: NodeId,

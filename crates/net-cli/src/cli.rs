@@ -567,14 +567,14 @@ mod tests {
     const KEY: &str = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
 
     #[test]
-    fn parses_id() {
+    fn net_id_parses_to_the_id_command() {
         let cli = Cli::try_parse_from(["net", "id"]).unwrap();
 
         assert!(matches!(cli.cmd, Cmd::Id));
     }
 
     #[test]
-    fn parses_listen() {
+    fn net_listen_parses_to_the_listen_command_with_no_port() {
         let cli = Cli::try_parse_from(["net", "listen"]).unwrap();
 
         assert!(matches!(cli.cmd, Cmd::Listen));

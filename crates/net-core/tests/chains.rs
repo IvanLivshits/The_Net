@@ -1,3 +1,9 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a file of tests and their helpers: a failed step must stop the test at once, and the setting that allows this in tests does not cover a helper outside a test function"
+)]
+
 use std::{path::PathBuf, time::Duration};
 
 use net_core::{
@@ -337,6 +343,10 @@ fn approving(mut requests: ShareRequests) -> tokio::task::JoinHandle<()> {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one chain: a quorum, a rotation with the phrase and a rotation without it, where each rotation needs the shares of the step before"
+)]
 async fn a_quorum_rotates_with_its_devices_and_again_without_the_phrase_after_a_revocation() {
     let person = Person::new("quorum");
     let own = person.issue("desk").cert().node();

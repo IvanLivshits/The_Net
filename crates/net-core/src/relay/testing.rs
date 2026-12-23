@@ -33,6 +33,10 @@ pub(crate) fn ed25519_key(seed: u8) -> PrivateKeyDer<'static> {
 }
 
 pub(crate) fn ed25519_cert(seed: u8) -> CertificateDer<'static> {
+    #[expect(
+        clippy::unreachable,
+        reason = "the helper of the line above builds a PKCS#8 key and no other kind"
+    )]
     let PrivateKeyDer::Pkcs8(der) = ed25519_key(seed) else {
         unreachable!()
     };
