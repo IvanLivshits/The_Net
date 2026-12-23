@@ -330,6 +330,10 @@ impl RootStore {
     /// are written to a directory next to the directory of the store, and one rename
     /// commits them. A crash before it leaves no identity, and the next use of the store
     /// removes what is left.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one recovery: every file of the new store is built first and then written in one step, so that a failure leaves no half of a store"
+    )]
     pub fn recover(
         &self,
         plan: RecoveryPlan,

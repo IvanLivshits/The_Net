@@ -67,6 +67,18 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Clippy without the relay
+        run: cargo clippy -p net-cli --no-default-features --locked -- -D warnings
+
+      - name: No dependency of the command line on iroh
+        run: scripts/no_iroh.sh
+
+      - name: No comments in the code
+        run: python3 scripts/comments.py
+
+      - name: Size of the files
+        run: python3 scripts/file_size.py
+
   audit:
     name: dependency audit
     runs-on: ubuntu-latest

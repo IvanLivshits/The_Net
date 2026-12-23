@@ -1,3 +1,9 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a file of tests and their helpers: a failed step must stop the test at once, and the setting that allows this in tests does not cover a helper outside a test function"
+)]
+
 use std::{
     fs::{create_dir_all, remove_dir_all},
     path::{Path, PathBuf},
@@ -350,6 +356,10 @@ fn id_creates_the_directory_of_the_key_for_the_owner_only() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one assertion for each command and each flag of the help text"
+)]
 fn help_describes_every_command_and_flag() {
     let dir = TempDir::new("help");
     let key_file = dir.file("node.key");
@@ -4928,6 +4938,10 @@ const RESUMED: &str = "The other command of The Net ended. This one works again.
 
 #[cfg(feature = "relay")]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one run of real processes: the relay, a pairing through it and a dial, each on the state of the step before"
+)]
 fn relay_serve_runs_the_relay_and_a_new_device_pairs_through_it_and_talks() {
     let dir = TempDir::new("serve-pair");
     let (key, root_dir) = (dir.file("node.key"), dir.file("root"));
@@ -5151,6 +5165,10 @@ fn relay_serve_refuses_without_an_identity_on_a_busy_port_and_with_too_many_addr
 
 #[cfg(feature = "relay")]
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one run of real processes over two machines: the pairing at home, the pack, the relay without root keys, a revocation and a newer pack, each on the state of the step before"
+)]
 fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     let dir = TempDir::new("relay-only");
     let (key, root_dir) = (dir.file("node.key"), dir.file("root"));

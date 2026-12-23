@@ -786,6 +786,10 @@ fn a_recovery_signs_the_newest_relay_list_of_the_helpers_with_the_new_root_key()
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one chain: a relay, a helper, a recovery and a dial from the recovered machine, where each step needs what the step before made"
+)]
 async fn a_recovered_machine_runs_on_the_relay_that_the_helper_gave() {
     use crate::{
         Locations, OwnRelayState,

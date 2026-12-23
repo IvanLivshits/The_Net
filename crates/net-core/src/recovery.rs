@@ -111,7 +111,10 @@ impl Recipe {
         Ok(self.share(&seed, set))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one split of a new seed: the phrase, the key and its number, the threshold, the holders and the set are data of the format, and the tests give the random source"
+    )]
     pub(crate) fn create(
         &self,
         phrase: &RecoveryPhrase,
@@ -207,7 +210,10 @@ impl Recipe {
         Ok(self.combined(phrase.as_ref(), shares, log)?.1)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one new split of the same seed: the old shares, the key log, the threshold, the holders and the set are data of the format, and the tests give the random source"
+    )]
     pub(crate) fn renew(
         &self,
         phrase: &RecoveryPhrase,
@@ -259,7 +265,13 @@ pub(crate) fn create(
     V1.create(phrase, current, seq, threshold, xs, set, shamir::os_random)
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "only tests call this short form: the store calls the method of the format version"
+    )
+)]
 pub(crate) fn recover(
     phrase: Option<&RecoveryPhrase>,
     shares: &[Share],

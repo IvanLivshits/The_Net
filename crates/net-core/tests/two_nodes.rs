@@ -1,3 +1,10 @@
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a file of tests and their helpers: a failed step must stop the test at once, and the setting that allows this in tests does not cover a helper outside a test function"
+)]
+
 use std::time::Duration;
 
 use net_core::{
@@ -207,6 +214,10 @@ async fn nodes_of_different_directories_do_not_find_each_other() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one life of a device: a pairing, a reset and a second pairing with the new key against the same root machine"
+)]
 async fn a_device_that_was_reset_joins_again_with_its_new_key() {
     let dir = std::env::temp_dir().join(format!("the-net-reset-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -340,6 +351,10 @@ async fn a_device_that_was_reset_joins_again_with_its_new_key() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one device and two persons: the test needs both identities and the reset between them in one sequence"
+)]
 async fn a_device_of_one_person_moves_to_another_person_after_a_reset() {
     let dir = std::env::temp_dir().join(format!("the-net-move-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -586,6 +601,10 @@ async fn a_new_device_joins_a_person_through_an_invite_of_the_root_store() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one chain: a pairing, a rotation and the catch-up of the device with the old proof, each on the state of the step before"
+)]
 async fn after_a_rotation_a_device_with_its_old_proof_catches_up_from_the_root_machine() {
     let dir = std::env::temp_dir().join(format!("the-net-rotate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

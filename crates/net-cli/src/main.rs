@@ -67,6 +67,10 @@ fn main() -> Result<()> {
 
 const LOG_FILTER: &str = "warn,iroh_relay::server::http_server=off";
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm for each command: the function only dispatches"
+)]
 async fn run() -> Result<()> {
     fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| LOG_FILTER.into()))

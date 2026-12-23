@@ -340,6 +340,10 @@ pub fn relay_addresses_not_kept(error: &Error) -> String {
     )
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm for each event of the core: the function only gives each its line"
+)]
 pub fn event_line(event: &NetEvent) -> Option<String> {
     let line = match event {
         NetEvent::LocalMode => {

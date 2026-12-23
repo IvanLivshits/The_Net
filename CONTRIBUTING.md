@@ -23,6 +23,10 @@ These must pass:
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p net-cli --no-default-features -- -D warnings
+scripts/no_iroh.sh
+python3 scripts/comments.py
+python3 scripts/file_size.py
 cargo test --workspace
 ```
 
@@ -80,11 +84,39 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 - No traits "for any transport". Newtype wrappers are enough. An abstraction appears together with a second transport.
 - Everything that a person needs to know lives in `net-core` as typed data: a status, a warning with its severity, the data to act on it. The CLI only prints it, and the desktop app shows the same thing. Neither decides a fact or a severity. A text that both need is in the core, and it names no command and no button.
 
-## Code style
+## Coding standard
 
-- No comments in Rust code. There are two exceptions. The first is documentation of `net-core`: `///` on its public API and `//!` on the crate itself. The compiler warns about a public item without it. The second is a workaround for a defect of a dependency: one comment at the workaround describes the defect and links its issue, so that the workaround is removed when the defect is fixed.
-- No `unsafe`. The compiler enforces this.
-- Do not add `.clone()` just to satisfy the borrow checker. Try borrowing first.
+Each rule has a reason. A tool enforces the rule where a tool can. "By review" means that no tool can decide it.
+
+The lints of clippy are set one time for each workspace, in `[workspace.lints.clippy]` of `Cargo.toml` and of `app/Cargo.toml`. Their settings are in `clippy.toml` and in `app/clippy.toml`. Each crate takes them with `[lints] workspace = true`, and a new crate must do the same.
+
+| Rule | Reason | Enforced by |
+| --- | --- | --- |
+| No `unsafe`. | The code handles keys and bytes of other machines. | The compiler: `unsafe_code = "forbid"`. |
+| The code is formatted with the default settings of rustfmt. | Nobody discusses the layout. | `cargo fmt --all --check`, in the hook and in CI. |
+| No warning of the default lints of clippy. | They find real defects, for example a lock that is held across an `.await`. | Clippy with `-D warnings`, in the hook and in CI. |
+| No panic outside tests, in each crate: no `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!`, `unimplemented!` and no `dbg!`. A failure is returned as a `Result`. | A panic of a node or of a relay is a failure that another machine can cause. | Clippy: `unwrap_used`, `expect_used`, `panic`, `unreachable`, `todo`, `unimplemented`, `dbg_macro`. |
+| The core prints nothing. | The command line and the app decide what a person sees. | Clippy in `net-core`: `print_stdout`, `print_stderr`. |
+| An exception from a lint is `#[expect(..., reason = "...")]`, never `#[allow]`. The reason says why this place is different. | An `expect` fails when it is no longer necessary, and its reason stays next to the code. | Clippy: `allow_attributes`, `allow_attributes_without_reason`. |
+| A function has at most 100 lines. | A longer function grows with no one noticing. A function that is longer for a good reason says the reason. | Clippy: `too_many_lines`, with the limit in `clippy.toml`. |
+| A file has at most 800 lines of code, tests not counted. The two files that are longer today are listed in the script. | The same, for a file. | `scripts/file_size.py`, in CI. It also fails when a listed file is no longer over the limit. |
+| A module with files of its own is `name.rs` and `name/`, never `name/mod.rs`. | One layout, so a file is found by its name. | Clippy: `mod_module_files`. |
+| No comments in Rust code. Documentation is not a comment: `///` on the public API of `net-core` and `//!` on the crate. One comment is allowed: at a workaround for a defect of a dependency, it describes the defect and links its issue, so that the workaround is removed when the defect is fixed. | A comment goes out of date, and a name or a test does not. | `scripts/comments.py`, in CI. The compiler warns about a public item of `net-core` without documentation. |
+| `net` builds without the feature `relay`. | The relay server is optional. | `cargo clippy -p net-cli --no-default-features -- -D warnings`, in CI. |
+| `net-cli` has no dependency on iroh. | iroh does not leak out of `net-core`. | `scripts/no_iroh.sh`, in CI. |
+| The name of a test is a sentence that says the behaviour, for example `a_closed_node_has_left_no_marker_when_its_close_returns`. | A failed test says what broke, with no need to read it. | By review. |
+| Names follow the conventions of Rust. No other rule for names. | The default lints are enough. | The compiler and clippy. |
+| No logic and no wording for a person in `net-cli` or in the bridge of the app. A decision, a severity and a sentence that both need are in `net-core`. | The command line and the app must say the same thing. | By review. |
+| A secret is in `Zeroizing`. It is in no `Debug` form, no log, no error and no URL. | A secret that is printed or stays in memory is lost. | By review, and a test for each secret type. |
+| A new signed or stored format has a golden test that pins its bytes. | A change of the bytes breaks each signature and each file that exists. | By review. The golden test then guards the format. |
+| Every wait for a reply from a peer has a timeout. | A peer that is silent must not hold a node. | By review. |
+| Do not add `.clone()` just to satisfy the borrow checker. Try borrowing first. | A clone hides who owns the data. | By review. |
+
+Three notes on the exceptions:
+
+- The settings of clippy allow `unwrap()`, `expect()`, `panic!` and `dbg!` in tests. They do not cover a helper outside a test function in a file under `tests/`, so each such file has one `#![expect]` at its top.
+- `tauri::command` makes an item with `unreachable!()` next to each async command that takes a reference. Only an attribute on the crate covers that item, so the bridge has one `#![expect(clippy::unreachable)]` in `main.rs`. In the bridge this one lint finds nothing, and the rule is by review there.
+- When a function passes 100 lines, split it. Add an `#[expect]` only when a split makes the code worse, for example one `match` with an arm for each command.
 
 ## Testing
 
@@ -96,14 +128,13 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 - No test asks a real router for a port. A test of the core uses the fake router or `PortMapping::Off`, never `PortMapping::Router`. Each process that a test of the command line starts gets `NET_TEST_NO_PORT_MAPPING=1`, which only a debug build reads.
 - No test variable turns the public services on. A test of the command line that must pass the check of the choice writes the file of the choice in its temporary directory, and it must stop before a node starts. A test that needs a running node uses a local directory, which does not read the choice.
 - When a test fails, find and state the cause before changing the test.
-- A test does not depend on an order of events that the network does not guarantee. It waits for the event or the state that it needs, never for a fixed time. It never assumes that a connection that was opened earlier is still open.
+- A test does not depend on an order of events that the network does not guarantee. It waits for the event or the state that it needs, never for a fixed time. One fixed wait is allowed: to show that nothing happened, because no event can say that. Such a wait is short, it has a fixed limit, and the name or the structure of the test says that the test waits for nothing to happen. It never assumes that a connection that was opened earlier is still open.
 - A test that waits says in one line what it waits for.
 - The tests of the command line derive keys with small Argon2id parameters: they set `NET_TEST_SMALL_RECOVERY=1`, which only a debug build reads. `RootStore::with_small_recovery` exists only in a debug build and is not part of the public API. The tests of the bridge of the app build their store with it, and the app itself reads no test variable. The integration tests of `net-core`, in `crates/net-core/tests`, build their store with it too. They run several nodes in one process, and each step of such a test uses what the step before it made. Nothing else may use it.
 - Tests are meaningful. A test that mocks a result and then asserts that same result is not a test.
 
 ## Reliability and security
 
-- No `unwrap()` or `expect()` in `net-core` outside tests. A failure is returned as a `Result`. Clippy enforces this.
 - A secret key is never printed and never reaches logs, including debug logs and error messages. The one exception is `net root export`: it prints a backup string to stdout, on request, and nowhere else (not in logs, errors or `Debug`). An invite is a secret for one use and 10 minutes. The guest token that a new device shows to a relay is a hash of the secret of the invite, and it is a secret for the same time: it is in no log, no error and no `Debug` form. The relay and the file that brings an invite to it hold only a tagged hash of the token. `net pair invite` and `net device help-recover` print it to stdout, on request, and nowhere else. The key of a relay is stored without a passphrase, in a file for its owner only, and it is never printed. A recovery phrase is as strong as a root key. `net root init`, `net root phrase start`, `net root quorum start` and `net root rotate --lost-phrase` print a new phrase to stdout one time, and nowhere else.
 - Every wait for a reply from a peer has a timeout. Waiting for new connections or events may be unbounded.
 - Do not block the async runtime: no synchronous I/O or long computation inside `async` code without `spawn_blocking`.

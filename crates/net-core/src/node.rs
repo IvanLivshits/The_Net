@@ -103,6 +103,10 @@ impl Node {
         &self.relays
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one start of a node: each part is built from the parts before it, and a split would pass most of them on as arguments"
+    )]
     async fn start(config: NodeConfig, adjust: Option<Adjust>) -> Result<Self> {
         let own = config.identity.id();
         if let Some(proof) = &config.proof {

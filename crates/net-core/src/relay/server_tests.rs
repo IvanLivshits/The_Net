@@ -718,6 +718,10 @@ async fn a_device_uses_the_local_address_and_its_report_from_outside_confirms_th
             matches!(status.reach, RelayReach::Confirmed { .. })
         })
         .await;
+        #[expect(
+            clippy::unreachable,
+            reason = "the wait of the line above ends only when the reach is confirmed"
+        )]
         let RelayReach::Confirmed { by, at } = confirmed.reach else {
             unreachable!()
         };
@@ -808,6 +812,10 @@ fn bring_the_pack(world: &World, relay: &Locations) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one life of a relay without root keys: a pack, two devices, a revocation and a newer pack, each on the state of the step before"
+)]
 async fn a_relay_without_the_root_keys_serves_the_admitted_devices_and_learns_changes_by_file() {
     let world = World::new("server-lists");
     let (laptop, phone) = (world.device("laptop"), world.device("phone"));
@@ -1043,6 +1051,10 @@ async fn a_new_device_pairs_through_a_relay_without_the_root_keys() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sequence of lists on one far relay: the old pack is tried after the newer lists, so the steps cannot be separate tests"
+)]
 async fn the_root_machine_brings_newer_lists_to_a_far_relay_and_an_old_pack_changes_nothing() {
     let world = World::new("server-far-lists");
     let (laptop, phone) = (world.device("laptop"), world.device("phone"));
@@ -1175,6 +1187,10 @@ async fn tell_pack(from: &Node, desk: &iroh::EndpointAddr, pack: &RelayPack) -> 
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "each kind of older list is tried by a file and by the network against the same device and the same relay"
+)]
 async fn no_older_list_moves_a_device_or_a_far_relay_backward_by_a_file_or_by_the_network() {
     let world = World::new("server-rollback");
     let (laptop, phone) = (world.device("laptop"), world.device("phone"));

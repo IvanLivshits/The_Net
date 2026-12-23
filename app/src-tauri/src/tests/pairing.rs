@@ -88,6 +88,10 @@ impl Machine {
         }
     }
 
+    #[expect(
+        clippy::unreachable,
+        reason = "the wait gives only the event that its filter names"
+    )]
     pub(super) async fn request(&mut self) -> (String, String) {
         match self
             .event(|event| matches!(event, AppEvent::PairRequest { .. }))
@@ -98,6 +102,10 @@ impl Machine {
         }
     }
 
+    #[expect(
+        clippy::unreachable,
+        reason = "the wait gives only the event that its filter names"
+    )]
     pub(super) async fn ended(&mut self) -> String {
         match self
             .event(|event| matches!(event, AppEvent::PairEnded { .. }))

@@ -345,6 +345,10 @@ impl RootStore {
     ///
     /// The status knows what the files of this machine show. It cannot know where the
     /// phrase and the devices are, or if a device lost its share after it confirmed it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over one loaded state that collects every warning of the protection status"
+    )]
     pub fn recovery_status(
         &self,
         own: impl Into<Option<NodeId>>,

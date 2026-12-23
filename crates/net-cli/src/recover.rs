@@ -415,7 +415,10 @@ pub(crate) async fn root_recover(
     .await?
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the whole input of one recovery on a new machine: three paths, the node key, the kits, the name, the choice to keep all devices and the time"
+)]
 pub(crate) fn recover_here(
     dir: &Path,
     key_file: &Path,
