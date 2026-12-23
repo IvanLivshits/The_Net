@@ -47,18 +47,24 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 
 The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while it builds. This happens on the runner of the CI, and on a machine of a developer who builds a package. It does not happen on the machine of a person who installs a package.
 
-| Tool | For | From | Checked by a hash in the bundler |
-|---|---|---|---|
-| NSIS 3.13 | Windows installer | `github.com/tauri-apps/binary-releases` | Yes, SHA-1 |
-| `nsis_tauri_utils` 0.6.1 | Windows installer | `github.com/tauri-apps/nsis-tauri-utils` | Yes, SHA-256 |
-| `linuxdeploy` | AppImage | `github.com/tauri-apps/binary-releases` | No |
-| `AppRun` | AppImage | `github.com/tauri-apps/binary-releases` | No |
-| `linuxdeploy-plugin-appimage` | AppImage | `github.com/linuxdeploy/linuxdeploy-plugin-appimage`, release `continuous` | No |
-| `libgsttauriasset.so` 0.0.2 | `.deb` | `github.com/tauri-apps/tauri-gstreamer-plugin` | Yes, SHA-256 |
+| Tool | For | From | Checked by a hash in the bundler | Pinned in the repository |
+|---|---|---|---|---|
+| NSIS 3.13 | Windows installer | `github.com/tauri-apps/binary-releases`, release `nsis-3.13` | Yes, SHA-1 | No |
+| `nsis_tauri_utils` 0.6.1 | Windows installer | `github.com/tauri-apps/nsis-tauri-utils`, release of the version | Yes, SHA-256 of the archive and of each library | No |
+| `linuxdeploy` | AppImage | `github.com/tauri-apps/binary-releases`, release `linuxdeploy-07333c6` | No | Yes |
+| `AppRun` | AppImage | `github.com/tauri-apps/binary-releases`, release `apprun-old` | No | Yes |
+| `linuxdeploy-plugin-appimage` | AppImage | `github.com/linuxdeploy/linuxdeploy-plugin-appimage`, release `continuous` | No | Yes |
+| Runtime of the AppImage | AppImage | `github.com/AppImage/type2-runtime`, release `continuous` | No | Yes |
+| `libgsttauriasset.so` 0.0.2 | `.deb` | `github.com/tauri-apps/tauri-gstreamer-plugin`, release of the version | Yes, SHA-256 | Yes |
 
 - Most of these tools only build a package. Three parts go into a package and so reach the person: `AppRun` and the runtime of the AppImage are in the AppImage, the plugin `nsis_tauri_utils` is in the Windows installer, and `libgsttauriasset.so` is in the `.deb`.
-- `libgsttauriasset.so` is a GStreamer plugin that plays media from the app. The app plays no media. The bundler adds the file to each `.deb` and has no switch for it.
-- The AppImage tools have no hash check, and the release `continuous` changes. The workflow prints the SHA-256 of each downloaded tool in its log, so a build can be compared with another.
+- The bundler does not download the runtime of the AppImage. `appimagetool` does, from inside `linuxdeploy-plugin-appimage`, while it makes the AppImage. The runtime is not in the cache directory of the bundler. It is the start of each AppImage.
+- `libgsttauriasset.so` is a GStreamer plugin that plays media from the app. The app plays no media. Task 6.1.6 read the source of `tauri-bundler` 2.11.0 for a way to leave the file out, and found none. The `.deb` code adds it with no condition. The setting `bundleMediaFramework` is only for the AppImage. So the file stays.
+- The AppImage tools have no hash check in the bundler. The release `continuous` changes, and a file of a release with a fixed name can be replaced. So the repository pins them: `app/scripts/tools.sha256` holds the SHA-256 of each one.
+- After the build, and before a package is collected or uploaded, the Linux job of `packages.yml` runs `app/scripts/tools.py`. It fails if a file in the cache directory of the bundler differs from its pin or has no pin, and if a pinned tool was not downloaded. It reads the runtime from the built AppImage. `appimagetool` writes into four sections of the runtime: the MD5 digest of the AppImage, the update information, the signature and its key. The script sets these sections to zero, as they are in the downloaded file, and compares the SHA-256 of the result with the pin. The message of a failure names the tool, both hashes and the file to edit.
+- The tools of the Windows installer have no pin in the repository: the bundler checks each of them itself. The workflow prints the SHA-256 of each downloaded tool on Windows and macOS.
+- To update a pin: a build fails and prints the new SHA-256. A person finds why the tool changed, at the release that the table names. For a tool that changed on purpose, the person puts the new SHA-256 into `app/scripts/tools.sha256` in a pull request.
+- An old tag cannot be built again after a pin changed: the old tag holds the old pin, and the download gives the new tool. The packages of a release are kept in the release.
 - The `.dmg` needs no download.
 
 ### What is in a package
@@ -82,7 +88,7 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 - Name hint: `HOSTNAME`, then the file `/proc/sys/kernel/hostname` on Linux, then `COMPUTERNAME`. The bridge starts no process. On macOS none of them exists, and the field starts empty.
 - Paths in messages come from the path type of Rust, so they have the separator of the system.
 - Errors of files: on Windows the system answers "not found" when a directory lies in the place of a file, or when a file lies in the place of a directory. So the core says there that the proof, the list or the identity does not exist, and it takes a directory in the place of a rotation bundle as no bundle. On Linux and macOS the core says that it cannot read the file. Four tests of the core accept both answers on Windows.
-- The command line asks for a secret on the terminal of the process, also when standard input is not a terminal. On Windows a process has a console more often. The tests of the command line start `net` without a console there.
+- The command line asks for a secret only when standard input is a terminal. If it is not, and no variable gives the secret, the command refuses at once on each system. The library that reads a secret opens the terminal of the process itself: `/dev/tty`, or the console on Windows. So the command line checks standard input first. The tests of the command line start `net` without a console on Windows. The three tests of this refusal start it with a console.
 - The dark theme follows the system through `prefers-color-scheme`. The window has sizes in logical pixels, and the fonts are in the bundle.
 - The copy of an invite uses the clipboard of the web view.
 
@@ -91,5 +97,6 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 - The maintainer tests the app by hand on macOS and Windows. The CI builds and tests there, but it opens no window.
 - A person who installs the app trusts the download, and can only compare the SHA-256 with the release page. A signature would tell more.
 - The packages for Linux are for x86-64 only. The universal `.dmg` is about two times as large as a `.dmg` for one processor.
-- A new version of the Tauri CLI can download other tools. A person who updates it reads the table above again.
+- A new version of the Tauri CLI can download other tools. A person who updates it reads the table above again and updates `app/scripts/tools.sha256`.
+- A change of a pinned tool at its source stops the build of the packages until a person updates the pin.
 - The repository has no licence file. The packages carry only the licences of the fonts.
