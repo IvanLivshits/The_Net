@@ -4,6 +4,7 @@ use iroh::{EndpointAddr, dns::DnsResolver};
 
 use super::{
     AddressRecord, OwnRelayState, OwnRelays, RelayList,
+    net::{InvitePlaces, Relays},
     testing::{Forwarder, TestRelay, relay_key, relay_tls, secret},
 };
 use crate::{
@@ -742,14 +743,148 @@ async fn a_running_node_takes_the_list_and_the_records_that_appear_in_its_files(
         matches!(event, NetEvent::OwnRelaysUpdated { .. })
     })
     .await;
-    let named = [None, Some(peer.id())].map(|from| NetEvent::OwnRelaysUpdated { from });
-    assert!(named.contains(&updated), "{updated:?}");
+    assert_eq!(updated, NetEvent::OwnRelaysUpdated { from: None });
     assert_eq!(node.own_relays(), known);
     until("the peer got them", || peer.own_relays() == known).await;
 
     std::fs::write(&files.0, b"junk").unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(node.own_relays(), known);
+}
+
+fn stamp(path: &std::path::Path) -> (std::time::SystemTime, u64) {
+    let file = std::fs::metadata(path).unwrap();
+    (file.modified().unwrap(), file.len())
+}
+
+#[tokio::test]
+async fn a_record_that_lies_in_the_files_when_a_peer_brings_a_list_goes_to_that_peer_too() {
+    let world = World::new("net-files-exchange");
+    let directory = LocalDirectory::new();
+    let (laptop, phone) = (world.device("laptop"), world.device("phone"));
+    let (first_list, second_list) = (world.list(&[7]), world.list(&[7, 9]));
+    let record = |version, address: &str| {
+        AddressRecord::sign(&secret(7), version, &[address.parse().unwrap()]).unwrap()
+    };
+    let (old, new) = (record(1, "203.0.113.7:443"), record(2, "198.51.100.7:443"));
+    let known = world.known(&first_list, std::slice::from_ref(&old));
+    let log = world.store.key_log().unwrap();
+    let holds = |files: &(PathBuf, PathBuf), wanted: &OwnRelays| {
+        OwnRelays::load(&files.0, &files.1, &log).is_ok_and(|stored| stored == *wanted)
+    };
+
+    let files = world.files("laptop");
+    known.store(&files.0, &files.1).unwrap();
+    let mut config = local(&laptop, &directory, OwnRelays::default());
+    config.relays_files = Some(files.clone());
+    let node = Node::bind(config).await.unwrap();
+    let mut events = node.events();
+    let updated = |event: &NetEvent| matches!(event, NetEvent::OwnRelaysUpdated { .. });
+    assert_eq!(
+        event(&mut events, updated).await,
+        NetEvent::OwnRelaysUpdated { from: None }
+    );
+    assert_eq!(node.own_relays(), known);
+    let peer_files = world.files("phone");
+    let mut config = local(&phone, &directory, OwnRelays::default());
+    config.relays_files = Some(peer_files.clone());
+    let peer = Node::bind(config).await.unwrap();
+    let _conn = node.dial(peer.id()).await.unwrap();
+    until("the peer holds and stored what the node holds", || {
+        peer.own_relays() == known && holds(&peer_files, &known)
+    })
+    .await;
+
+    let before = stamp(&files.1);
+    let unseen = world.files("unseen");
+    world
+        .known(&first_list, std::slice::from_ref(&new))
+        .store(&unseen.0, &unseen.1)
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&unseen.1)
+        .unwrap()
+        .set_modified(before.0)
+        .unwrap();
+    std::fs::rename(&unseen.1, &files.1).unwrap();
+    assert_eq!(stamp(&files.1), before);
+
+    world
+        .known(&second_list, std::slice::from_ref(&old))
+        .store(&peer_files.0, &peer_files.1)
+        .unwrap();
+
+    let all = world.known(&second_list, std::slice::from_ref(&new));
+    until("the peer got the record of the files of the node", || {
+        peer.own_relays() == all
+    })
+    .await;
+    until("the node got the list of the peer", || {
+        node.own_relays() == all
+    })
+    .await;
+    assert_eq!(
+        event(&mut events, updated).await,
+        NetEvent::OwnRelaysUpdated { from: None }
+    );
+    assert_eq!(
+        event(&mut events, updated).await,
+        NetEvent::OwnRelaysUpdated {
+            from: Some(peer.id())
+        }
+    );
+}
+
+#[test]
+fn a_take_says_where_the_change_came_from_and_a_take_of_the_same_offers_nothing() {
+    let world = World::new("net-take-sources");
+    let log = world.store.key_log().unwrap();
+    let (first_list, second_list) = (world.list(&[7]), world.list(&[7, 9]));
+    let record = |version| {
+        AddressRecord::sign(&secret(7), version, &["203.0.113.7:443".parse().unwrap()]).unwrap()
+    };
+    let files = world.files("laptop");
+    let relays = Relays::new(
+        OwnRelays::default(),
+        Some(files.clone()),
+        false,
+        InvitePlaces::default(),
+    );
+    let (sender, other) = (Identity::generate().id(), Identity::generate().id());
+
+    world
+        .known(&first_list, &[])
+        .store(&files.0, &files.1)
+        .unwrap();
+    let from_files = relays.take(None, Vec::new(), &log);
+    assert!(from_files.from_files && !from_files.from_sent);
+    assert_eq!(from_files.sources(Some(sender)), [None]);
+    assert!(from_files.offered_to(sender, Some(sender)));
+    assert!(from_files.offered_to(other, Some(sender)));
+
+    let same = relays.take(Some(first_list.clone()), Vec::new(), &log);
+    assert!(!same.changed());
+    assert_eq!(same.sources(Some(sender)), []);
+    assert!(!same.offered_to(sender, Some(sender)));
+    assert!(!same.offered_to(other, Some(sender)));
+
+    let from_sent = relays.take(None, vec![record(1)], &log);
+    assert!(!from_sent.from_files && from_sent.from_sent);
+    assert_eq!(from_sent.sources(Some(sender)), [Some(sender)]);
+    assert!(!from_sent.offered_to(sender, Some(sender)));
+    assert!(from_sent.offered_to(other, Some(sender)));
+
+    world
+        .known(&second_list, &[record(1)])
+        .store(&files.0, &files.1)
+        .unwrap();
+    let from_both = relays.take(None, vec![record(2)], &log);
+    assert!(from_both.from_files && from_both.from_sent);
+    assert_eq!(from_both.sources(Some(sender)), [None, Some(sender)]);
+    assert!(from_both.offered_to(sender, Some(sender)));
+    assert_eq!(from_both.sources(None), [None]);
+    assert_eq!(relays.known(), world.known(&second_list, &[record(2)]));
 }
 
 fn route(conn: &crate::connection::Connection) -> Option<crate::event::Route> {

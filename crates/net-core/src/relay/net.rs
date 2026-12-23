@@ -159,9 +159,31 @@ impl fmt::Debug for InvitePlaces {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Taken {
-    pub(crate) changed: bool,
+    pub(crate) from_files: bool,
+    pub(crate) from_sent: bool,
     pub(crate) refused: Option<&'static str>,
     pub(crate) unread: bool,
+}
+
+impl Taken {
+    pub(crate) fn changed(&self) -> bool {
+        self.from_files || self.from_sent
+    }
+
+    pub(crate) fn sources(&self, sender: Option<NodeId>) -> Vec<Option<NodeId>> {
+        let mut sources = Vec::new();
+        if self.from_files {
+            sources.push(None);
+        }
+        if self.from_sent && !sources.contains(&sender) {
+            sources.push(sender);
+        }
+        sources
+    }
+
+    pub(crate) fn offered_to(&self, peer: NodeId, sender: Option<NodeId>) -> bool {
+        self.changed() && (self.from_files || Some(peer) != sender)
+    }
 }
 
 #[derive(Debug)]
@@ -402,7 +424,8 @@ impl Relays {
         log: &KeyLog,
     ) -> Taken {
         let not_checked = Taken {
-            changed: false,
+            from_files: false,
+            from_sent: false,
             refused: Some(NOT_CHECKED),
             unread: true,
         };
@@ -425,7 +448,8 @@ impl Relays {
         let mut refused = merge(&mut next, list, records, log);
         if next == held {
             return Taken {
-                changed: false,
+                from_files: false,
+                from_sent: false,
                 refused,
                 unread,
             };
@@ -439,13 +463,15 @@ impl Relays {
         if let Ok(mut listed) = self.listed.write() {
             *listed = keys_of(&next);
         }
+        let (from_files, from_sent) = (in_files != held, next != in_files);
         match self.known.lock() {
             Ok(mut known) => *known = next,
             Err(_) => return not_checked,
         }
         self.changed.notify_one();
         Taken {
-            changed: true,
+            from_files,
+            from_sent,
             refused,
             unread,
         }

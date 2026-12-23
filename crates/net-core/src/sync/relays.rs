@@ -165,10 +165,12 @@ impl Syncer {
         let taken = tokio::task::spawn_blocking(move || relays.take(list, records, proof.log()))
             .await
             .map_err(|_| NOT_CHECKED)?;
-        if taken.changed {
+        for from in taken.sources(from) {
             let _ = self.events.send(NetEvent::OwnRelaysUpdated { from });
+        }
+        if taken.changed() {
             for (peer, conn) in self.registry.connections() {
-                if Some(peer) != from {
+                if taken.offered_to(peer, from) {
                     tokio::spawn(self.clone().offer_relays(conn, peer));
                 }
             }
