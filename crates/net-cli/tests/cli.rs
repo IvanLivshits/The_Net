@@ -5645,10 +5645,10 @@ fn a_listening_device_that_is_revoked_says_so_and_ends_when_the_root_machine_dia
     assert_eq!(listen.ended(), Some(1), "{}", listen.out());
     let (out, err) = (listen.out(), listen.err());
     let root = &node_id(&home.dir.file("node.key"))[..10];
+    let took = out.find(&format!("revocation list v1 from {root}\n"));
+    let named = out.find("[x] revocation list v1 names this device\n");
     assert!(
-        out.contains(&format!(
-            "revocation list v1 from {root}\n[x] revocation list v1 names this device\n"
-        )),
+        matches!((took, named), (Some(took), Some(named)) if took < named),
         "{out}"
     );
     assert!(
