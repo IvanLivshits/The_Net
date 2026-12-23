@@ -2,6 +2,7 @@ use std::{
     fs::{File, OpenOptions, TryLockError, read_dir, remove_file},
     io,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -18,7 +19,7 @@ pub(crate) struct Marker {
     path: PathBuf,
     base: PathBuf,
     stamp: Stamp,
-    held: Option<File>,
+    held: Mutex<Option<File>>,
 }
 
 impl Marker {
@@ -48,19 +49,26 @@ impl Marker {
             path,
             base: base.to_path_buf(),
             stamp,
-            held: Some(file),
+            held: Mutex::new(Some(file)),
         })
     }
 
     pub(crate) fn is_behind_another(&self) -> bool {
         live(&self.base).into_iter().any(|other| other > self.stamp)
     }
+
+    pub(crate) fn release(&self) {
+        let held = self.held.lock().ok().and_then(|mut held| held.take());
+        if held.is_some() {
+            drop(held);
+            let _ = remove_file(&self.path);
+        }
+    }
 }
 
 impl Drop for Marker {
     fn drop(&mut self) {
-        drop(self.held.take());
-        let _ = remove_file(&self.path);
+        self.release();
     }
 }
 
@@ -178,6 +186,26 @@ mod tests {
 
         let same_time = Marker::place_as(&base, 12, 1_000).unwrap();
         assert!(first.is_behind_another() && !same_time.is_behind_another());
+    }
+
+    #[test]
+    fn a_released_marker_is_gone_while_another_holder_of_it_still_lives() {
+        let dir = TempDir::new("marker-released");
+        let base = dir.file("node.running");
+        let marker = std::sync::Arc::new(Marker::place_as(&base, 10, 1_000).unwrap());
+        let watcher = marker.clone();
+        let later = Marker::place_as(&base, 11, 2_000).unwrap();
+        assert!(marker.path.exists());
+
+        marker.release();
+
+        assert!(!watcher.path.exists());
+        assert_eq!(live(&base), [later.stamp]);
+        assert!(watcher.is_behind_another());
+        drop(marker);
+        watcher.release();
+        drop(watcher);
+        assert_eq!(live(&base), [later.stamp]);
     }
 
     #[test]

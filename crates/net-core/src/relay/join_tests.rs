@@ -614,6 +614,27 @@ async fn a_node_is_paused_while_a_later_process_with_its_key_runs_and_says_so() 
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_node_has_left_no_marker_when_its_close_returns() {
+    let world = World::new("pause-closed");
+    let directory = crate::config::LocalDirectory::new();
+    let laptop = world.device("laptop");
+    let config = super::net_tests::local(&laptop, &directory, OwnRelays::default());
+    let node = Node::bind(with_marker(config, &world)).await.unwrap();
+    let markers = || {
+        std::fs::read_dir(world.dir.file("laptop.running").parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".running."))
+            .count()
+    };
+    assert_eq!(markers(), 1);
+
+    node.close().await;
+
+    assert_eq!(markers(), 0);
+}
+
 #[tokio::test]
 async fn a_node_without_a_marker_file_is_never_paused() {
     let world = World::new("pause-none");

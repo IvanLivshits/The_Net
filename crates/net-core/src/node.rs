@@ -742,7 +742,9 @@ impl Node {
             pausing.abort();
         }
         let marker = self.marker.lock().ok().and_then(|mut marker| marker.take());
-        drop(marker);
+        if let Some(marker) = marker {
+            let _ = tokio::task::spawn_blocking(move || marker.release()).await;
+        }
         self.syncer.halt().await;
     }
 
