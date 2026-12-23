@@ -22,7 +22,7 @@ use crate::{
     },
     pair::{confirmed, stdin_lines},
     pair_output::CLOCK,
-    passphrase::{choose, unlock},
+    passphrase::{choose, prompt, unlock},
     phrase::{self, root_store},
     proof::require_services,
     reset::{read_line, typed},
@@ -572,7 +572,7 @@ pub(crate) async fn approve_shares(mut requests: ShareRequests) {
 
 pub(crate) fn typed_phrase() -> Result<RecoveryPhrase> {
     let env = phrase_env(std::env::var(ENV));
-    ask_phrase(env, rpassword::prompt_password).map_err(|refusal| anyhow!(refusal))
+    ask_phrase(env, prompt()).map_err(|refusal| anyhow!(refusal))
 }
 
 pub(crate) fn refuse_quorum(error: Error) -> anyhow::Error {
@@ -644,6 +644,28 @@ mod tests {
 
         let missing = phrase_env(Err(std::env::VarError::NotPresent));
         assert_eq!(ask_phrase(missing, no_terminal).unwrap_err(), NO_TERMINAL);
+    }
+
+    #[test]
+    fn without_a_terminal_the_phrase_is_not_asked_and_the_variable_still_gives_it() {
+        use crate::passphrase::asked;
+
+        let mut calls = 0;
+        let mut never = asked(false, |_| {
+            calls += 1;
+            Ok(PHRASE.to_string())
+        });
+        let missing = phrase_env(Err(std::env::VarError::NotPresent));
+        assert_eq!(ask_phrase(missing, &mut never).unwrap_err(), NO_TERMINAL);
+        let given = ask_phrase(phrase_env(Ok(PHRASE.to_string())), &mut never).unwrap();
+        assert_eq!(*given.canonical(), PHRASE);
+        let phrase = RecoveryPhrase::parse(PHRASE).unwrap();
+        assert_eq!(
+            repeated(&phrase, &mut never).unwrap_err(),
+            RETYPE_NEEDS_TERMINAL
+        );
+        drop(never);
+        assert_eq!(calls, 0);
     }
 
     #[test]

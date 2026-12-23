@@ -1,4 +1,7 @@
-use std::{env::VarError, io};
+use std::{
+    env::VarError,
+    io::{self, IsTerminal},
+};
 
 use net_core::Passphrase;
 use zeroize::Zeroizing;
@@ -21,27 +24,40 @@ pub enum PassphraseError {
 }
 
 pub fn unlock() -> Result<Passphrase, PassphraseError> {
-    unlock_with(from_env(std::env::var(ENV))?, rpassword::prompt_password)
+    unlock_with(from_env(std::env::var(ENV))?, prompt())
 }
 
 pub fn choose() -> Result<Passphrase, PassphraseError> {
-    choose_with(from_env(std::env::var(ENV))?, rpassword::prompt_password)
+    choose_with(from_env(std::env::var(ENV))?, prompt())
 }
 
 pub fn unlock_backup() -> Result<Passphrase, PassphraseError> {
     asked_once(
         from_env(std::env::var(BACKUP_ENV))?,
         UNLOCK_BACKUP,
-        rpassword::prompt_password,
+        prompt(),
     )
 }
 
 pub fn choose_backup() -> Result<Passphrase, PassphraseError> {
-    asked_twice(
-        from_env(std::env::var(BACKUP_ENV))?,
-        NEW_BACKUP,
-        rpassword::prompt_password,
-    )
+    asked_twice(from_env(std::env::var(BACKUP_ENV))?, NEW_BACKUP, prompt())
+}
+
+pub fn prompt() -> impl FnMut(&'static str) -> io::Result<String> {
+    asked(io::stdin().is_terminal(), rpassword::prompt_password)
+}
+
+pub fn asked(
+    terminal: bool,
+    mut ask: impl FnMut(&'static str) -> io::Result<String>,
+) -> impl FnMut(&'static str) -> io::Result<String> {
+    move |prompt| {
+        if terminal {
+            ask(prompt)
+        } else {
+            Err(io::Error::from(io::ErrorKind::Unsupported))
+        }
+    }
 }
 
 fn from_env(value: Result<String, VarError>) -> Result<Option<String>, PassphraseError> {
@@ -114,6 +130,49 @@ mod tests {
         let opened = store.load_current(Some(&Passphrase::new(text.to_string())));
         std::fs::remove_dir_all(&dir).unwrap();
         opened.is_ok()
+    }
+
+    #[test]
+    fn without_a_terminal_nothing_is_asked_and_a_value_of_the_variable_still_works() {
+        use super::{NEW_BACKUP, UNLOCK_BACKUP, asked, asked_once, asked_twice};
+
+        let mut calls = 0;
+        let mut never = asked(false, |_| {
+            calls += 1;
+            Ok("typed passphrase".to_string())
+        });
+        assert!(matches!(
+            unlock_with(None, &mut never),
+            Err(PassphraseError::NoTerminal)
+        ));
+        assert!(matches!(
+            choose_with(None, &mut never),
+            Err(PassphraseError::NoTerminal)
+        ));
+        assert!(matches!(
+            asked_once(None, UNLOCK_BACKUP, &mut never),
+            Err(PassphraseError::NoTerminal)
+        ));
+        assert!(matches!(
+            asked_twice(None, NEW_BACKUP, &mut never),
+            Err(PassphraseError::NoTerminal)
+        ));
+        let given = unlock_with(Some("given passphrase".to_string()), &mut never).unwrap();
+        assert!(same("no-terminal", &given, "given passphrase"));
+        assert!(choose_with(Some("given passphrase".to_string()), &mut never).is_ok());
+        drop(never);
+        assert_eq!(calls, 0);
+
+        let mut prompts = Vec::new();
+        let typed = unlock_with(
+            None,
+            asked(true, |prompt| {
+                prompts.push(prompt);
+                Ok("typed passphrase".to_string())
+            }),
+        );
+        assert!(typed.is_ok());
+        assert_eq!(prompts, [UNLOCK]);
     }
 
     #[test]

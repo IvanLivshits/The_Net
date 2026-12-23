@@ -15,7 +15,7 @@ use crate::{
     devices::{devices_refusal, revoke_refusal, seeded_notice},
     output::{ends_the_node, identity_exists, passphrase_refusal, root_refusal, save_refusal},
     pair_output::pair_refusal,
-    passphrase::PassphraseError,
+    passphrase::{PassphraseError, prompt},
     phrase::{new_phrase, root_store},
     proof::{
         beside, catch_up, drop_outdated_list, installed, join_config, node_config, proof_path,
@@ -190,7 +190,7 @@ pub(crate) fn made_phrase(
         RecoveryPhrase::generate,
         notice,
         |text| println!("{text}"),
-        rpassword::prompt_password,
+        prompt(),
     )
     .map_err(|refusal| anyhow!(refusal))
 }
