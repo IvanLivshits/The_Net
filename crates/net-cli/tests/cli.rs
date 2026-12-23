@@ -5739,3 +5739,79 @@ fn after_a_rotation_a_listening_device_takes_its_new_proof_from_the_root_machine
     assert!(stdout(&dial).contains("connected in"), "{}", stdout(&dial));
     assert!(!stdout(&dial).contains("caught up"), "{}", stdout(&dial));
 }
+
+#[cfg(windows)]
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+fn refused_with_an_open_pipe(mut command: Command) -> String {
+    command.stdin(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    let started = Instant::now();
+    let mut running = Running::start(command);
+    assert_eq!(running.ended(), Some(1), "{}", running.err());
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(running.out().is_empty(), "{}", running.out());
+    running.err()
+}
+
+#[test]
+fn a_command_that_needs_the_root_passphrase_refuses_at_once_when_standard_input_is_a_pipe() {
+    let dir = TempDir::new("pipe-root-passphrase");
+    person(&dir);
+    let mut rotate = net_env(&dir.file("node.key"), &dir.file("root"));
+    rotate
+        .env_remove("NET_ROOT_PASSPHRASE")
+        .args(["root", "rotate", "--yes"]);
+
+    assert_eq!(
+        refused_with_an_open_pipe(rotate),
+        "Error: no terminal to ask for the passphrase. \
+         Set `NET_ROOT_PASSPHRASE` or run in a terminal.\n"
+    );
+}
+
+#[test]
+fn a_command_that_needs_the_backup_passphrase_refuses_at_once_when_standard_input_is_a_pipe() {
+    let dir = TempDir::new("pipe-backup-passphrase");
+    person(&dir);
+    let file = dir.file("identity.backup");
+    let mut export = net_env(&dir.file("node.key"), &dir.file("root"));
+    export
+        .env_remove("NET_BACKUP_PASSPHRASE")
+        .args(["root", "export", "--out"])
+        .arg(&file);
+
+    assert_eq!(
+        refused_with_an_open_pipe(export),
+        "Error: no terminal to ask for the passphrase of the backup. \
+         Set `NET_BACKUP_PASSPHRASE` or run in a terminal.\n"
+    );
+    assert!(!file.exists());
+}
+
+#[test]
+fn a_command_that_needs_the_recovery_phrase_refuses_at_once_when_standard_input_is_a_pipe() {
+    let dir = TempDir::new("pipe-recovery-phrase");
+    person(&dir);
+    let mut rotate = net_env(&dir.file("node.key"), &dir.file("root"));
+    rotate
+        .env_remove("NET_RECOVERY_PHRASE")
+        .args(["root", "rotate", "--yes"]);
+
+    let err = refused_with_an_open_pipe(rotate);
+    assert!(
+        err.ends_with(
+            "Error: the recovery phrase is needed, and standard input is not a terminal. \
+             Nothing was changed. Set NET_RECOVERY_PHRASE to give the phrase without a terminal.\n"
+        ),
+        "{err}"
+    );
+}

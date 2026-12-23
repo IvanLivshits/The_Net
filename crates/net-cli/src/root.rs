@@ -18,7 +18,7 @@ use crate::{
         file_exists, import_notice, import_prompt, input_refusal, stale_question, status_text,
     },
     pair_output::CLOCK,
-    passphrase::{PassphraseError, choose, choose_backup, unlock, unlock_backup},
+    passphrase::{PassphraseError, choose, choose_backup, prompt, unlock, unlock_backup},
     phrase::{self, init_notice, no_next_file, root_store},
     quorum::{self, ask_phrase, lost_phrase_rotate, phrase_env, quorum_rotate},
     reset::{self, read_line},
@@ -43,7 +43,7 @@ pub(crate) fn init(store: &RootStore, dir: &Path) -> Result<PersonId> {
         bail!(phrase::INIT_NEEDS_TERMINAL);
     }
     let given = env
-        .map(|text| ask_phrase(Some(text), rpassword::prompt_password))
+        .map(|text| ask_phrase(Some(text), prompt()))
         .transpose()
         .map_err(|refusal| anyhow!(refusal))?;
     let passphrase = choose().map_err(ask_failed)?;
