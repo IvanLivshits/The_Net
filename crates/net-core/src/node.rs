@@ -834,6 +834,7 @@ pub(crate) async fn bind_local(
         .address_lookup(directory.lookup())
         .secret_key(secret)
         .alpns(vec![ALPN.to_vec()])
+        .clear_ip_transports()
         .bind_addr(SocketAddr::from((Ipv4Addr::LOCALHOST, port.unwrap_or(0))))
         .map_err(Error::bind)?
         .bind()
@@ -1045,6 +1046,22 @@ mod tests {
             running_file: None,
             own_relay: None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_local_node_binds_no_socket_outside_loopback() {
+        let node = Node::bind(config(Identity::generate(), None))
+            .await
+            .unwrap();
+
+        let sockets = node.endpoint().bound_sockets();
+
+        assert!(!sockets.is_empty());
+        assert!(
+            sockets.iter().all(|socket| socket.ip().is_loopback()),
+            "{sockets:?}"
+        );
+        node.close().await;
     }
 
     #[tokio::test]
