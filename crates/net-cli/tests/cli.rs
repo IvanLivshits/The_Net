@@ -5398,29 +5398,24 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     assert_eq!(first.ended(), Some(0), "{}\n{}", first.out(), first.err());
     assert!(first.out().contains("connected in"), "{}", first.out());
 
-    let status = |what: &str| {
-        let wanted = what.to_string();
+    let status = |wanted: &[&str]| {
         let mut last = String::new();
         for _ in 0..200 {
             last = ok(relay(), &["relay", "status"]);
-            if last.contains(&wanted) {
-                return last;
+            if wanted.iter().all(|text| last.contains(text)) {
+                return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        panic!("not in time: the status of the relay shows {what:?}\n{last}");
+        panic!("not in time: the status of the relay shows {wanted:?}\n{last}");
     };
-    let grown = ok(relay(), &["relay", "status"]);
-    assert!(
-        grown.contains("version 3,") && grown.contains("serves 3 devices"),
-        "{grown}"
-    );
+    status(&["version 3,", "serves 3 devices"]);
     ok(home(), &["device", "revoke", "phone"]);
-    let fresh = status("revoked  : version 1, 1 device");
-    assert!(
-        fresh.contains("version 4,") && fresh.contains("serves 2 devices"),
-        "{fresh}"
-    );
+    status(&[
+        "revoked  : version 1, 1 device",
+        "version 4,",
+        "serves 2 devices",
+    ]);
 
     let old = refused(relay(), &["relay", "import", pack_text]);
     assert!(
