@@ -235,16 +235,18 @@ export function Identity({
               </div>
             )}
           </dl>
-          {listed ? (
-            <button type="button" className="button outlined" onClick={onAdd}>
-              {TEXT.addDevice}
-            </button>
-          ) : null}
-          {identity.proved ? (
-            <button type="button" className="button outlined" onClick={onFriends}>
-              {TEXT.friends}
-            </button>
-          ) : null}
+          <div className="identity-actions">
+            {listed ? (
+              <button type="button" className="button outlined" onClick={onAdd}>
+                {TEXT.addDevice}
+              </button>
+            ) : null}
+            {identity.proved ? (
+              <button type="button" className="button outlined" onClick={onFriends}>
+                {TEXT.friends}
+              </button>
+            ) : null}
+          </div>
         </div>
         {listed ? (
           <Devices
