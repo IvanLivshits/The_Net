@@ -20,7 +20,9 @@ use zeroize::Zeroizing;
 use crate::{
     bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
-    session::{AppEvent, InviteShown, Probed, Session, now},
+    session::{
+        AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, Pinged, Probed, Session, now,
+    },
 };
 
 type Shared<'a> = State<'a, Arc<Session>>;
@@ -173,6 +175,46 @@ async fn device_reset(session: Shared<'_>) -> Result<IdentityState, String> {
     session.device_reset().await
 }
 
+#[tauri::command]
+fn friends(session: Shared<'_>) -> Result<Vec<FriendRow>, String> {
+    session.friends()
+}
+
+#[tauri::command]
+async fn friend_invite_start(session: Shared<'_>) -> Result<FriendInvite, String> {
+    session.friend_invite_start().await
+}
+
+#[tauri::command]
+async fn friend_invite_paste(session: Shared<'_>, invite: String) -> Result<FriendCode, String> {
+    session.friend_invite_paste(Zeroizing::new(invite)).await
+}
+
+#[tauri::command]
+async fn friend_answer(
+    session: Shared<'_>,
+    matches: bool,
+    name: String,
+) -> Result<Option<FriendRow>, String> {
+    session.friend_answer(matches, name).await
+}
+
+#[tauri::command]
+async fn friend_cancel(session: Shared<'_>) -> Result<(), ()> {
+    session.friend_cancel().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn friend_ping(session: Shared<'_>, person: String) -> Result<Pinged, String> {
+    session.friend_ping(person).await
+}
+
+#[tauri::command]
+async fn friend_remove(session: Shared<'_>, person: String) -> Result<(), String> {
+    session.friend_remove(person).await
+}
+
 fn main() -> tauri::Result<()> {
     let locations = Locations::from_env();
     let store = RootStore::new(&locations.root_dir);
@@ -205,7 +247,14 @@ fn main() -> tauri::Result<()> {
             join_cancel,
             devices_probe,
             device_remove,
-            device_reset
+            device_reset,
+            friends,
+            friend_invite_start,
+            friend_invite_paste,
+            friend_answer,
+            friend_cancel,
+            friend_ping,
+            friend_remove
         ])
         .run(tauri::generate_context!())
 }

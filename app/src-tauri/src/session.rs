@@ -22,6 +22,11 @@ use crate::{
     qr::{Qr, of_invite},
 };
 
+mod friends;
+
+use friends::Friends;
+pub use friends::{FriendCode, FriendInvite, FriendRow, Pinged};
+
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_OUTCOME: &str = "The result of the pairing is not known. Look at the new device.";
 const NO_NODE: &str = "The node of this device does not run.";
@@ -78,6 +83,13 @@ pub enum AppEvent {
         code: String,
     },
     Devices,
+    FriendRequest {
+        code: String,
+    },
+    FriendEnded {
+        text: String,
+    },
+    Friends,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -141,6 +153,7 @@ struct Inner {
     without_list: bool,
     behind_pause: Option<(NodeState, Option<String>)>,
     telling: Option<JoinHandle<()>>,
+    friends: Friends,
 }
 
 pub struct Session {
@@ -255,6 +268,7 @@ impl Session {
                 without_list: false,
                 behind_pause: None,
                 telling: None,
+                friends: Friends::default(),
             }),
         })
     }
@@ -424,6 +438,7 @@ impl Session {
     }
 
     pub async fn stop(&self) {
+        self.friend_cancel().await;
         let (node, watching, hosted, joining, telling) = {
             let mut inner = self.inner();
             (
@@ -764,6 +779,7 @@ async fn watch(mut events: Events, session: Weak<Session>) {
             NetEvent::NodePaused => session.pause(),
             NetEvent::NodeResumed => session.resume(),
             NetEvent::DeviceRecorded { .. } => session.emit(AppEvent::Devices),
+            NetEvent::FriendsChanged { .. } => session.emit(AppEvent::Friends),
             _ => {}
         }
     }

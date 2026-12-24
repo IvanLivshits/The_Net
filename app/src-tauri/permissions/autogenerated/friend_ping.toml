@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-friend-ping"
+description = "Enables the friend_ping command without any pre-configured scope."
+commands.allow = ["friend_ping"]
+
+[[permission]]
+identifier = "deny-friend-ping"
+description = "Denies the friend_ping command without any pre-configured scope."
+commands.deny = ["friend_ping"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-friend-answer"
+description = "Enables the friend_answer command without any pre-configured scope."
+commands.allow = ["friend_answer"]
+
+[[permission]]
+identifier = "deny-friend-answer"
+description = "Denies the friend_answer command without any pre-configured scope."
+commands.deny = ["friend_answer"]
