@@ -29,6 +29,7 @@ const PROOF: &str = "proof";
 const REVOKED: &str = "revoked";
 const BUNDLE: &str = "bundle";
 const SHARE: &str = "share";
+const FRIENDS: &str = "friends";
 const PENDING_SHARES: &str = "pending-shares";
 const SERVICES: &str = "services";
 const RELAYS: &str = "relays";
@@ -93,6 +94,12 @@ impl Locations {
     /// with the extension `revoked`.
     pub fn revocation_file(&self) -> PathBuf {
         self.proof_file().with_extension(REVOKED)
+    }
+
+    /// The directory of the friends of the person on this device: the name of
+    /// [`Locations::proof_file`] with the extension `friends`.
+    pub fn friends_dir(&self) -> PathBuf {
+        self.proof_file().with_extension(FRIENDS)
     }
 
     /// The file of the rotation bundle of this node: the name of [`Locations::proof_file`]
@@ -489,6 +496,7 @@ impl Locations {
             running_file: Some(self.running_file()),
             own_relay: RelaySecret::load(&self.relay_key_file())?
                 .map(|secret| (secret.public(), self.guests_file())),
+            friends_dir: Some(absolute(&self.friends_dir())?),
         })
     }
 

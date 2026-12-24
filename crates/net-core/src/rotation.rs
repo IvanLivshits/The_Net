@@ -145,7 +145,7 @@ impl RotationRecord {
         hash(ROTATION_PREV, &self.to_canonical_bytes())
     }
 
-    fn follows(&self, state: &State<'_>) -> Result<()> {
+    fn follows(&self, state: &Tip) -> Result<()> {
         if self.body.person_id != state.person_id {
             return Err(Error::RotationPersonMismatch {
                 expected: state.person_id,
@@ -189,34 +189,99 @@ fn field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     rest.split_at_checked(usize::from(u16::from_be_bytes(*length)))
 }
 
-struct State<'a> {
+/// The newest record of a key log: all that the check of the next record, of a
+/// certificate and of a revocation list needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tip {
     person_id: PersonId,
     seq: u32,
     link: [u8; 32],
-    inception: &'a InceptionRecord,
-    last: Option<&'a RotationRecord>,
+    next: [u8; 32],
+    key: RootPublicKey,
 }
 
-impl<'a> State<'a> {
-    fn of(inception: &'a InceptionRecord, rotations: &'a [RotationRecord]) -> Result<Self> {
-        let last = rotations.last();
-        Ok(Self {
+/// The record that a tip is made from: the inception record, or a rotation record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TipRecord {
+    Inception(InceptionRecord),
+    Rotation(RotationRecord),
+}
+
+impl Tip {
+    fn of_inception(inception: &InceptionRecord) -> Self {
+        Self {
             person_id: inception.person_id(),
-            seq: u32::try_from(rotations.len()).map_err(|_| Error::KeyLogFull)?,
-            link: match last {
-                Some(record) => record.link(),
-                None => hash(ROTATION_PREV, &inception.to_canonical_bytes()),
-            },
-            inception,
-            last,
-        })
+            seq: 0,
+            link: hash(ROTATION_PREV, &inception.to_canonical_bytes()),
+            next: inception.next(),
+            key: *inception.current(),
+        }
+    }
+
+    fn of_rotation(record: &RotationRecord) -> Self {
+        Self {
+            person_id: record.body.person_id,
+            seq: record.body.seq,
+            link: record.link(),
+            next: record.body.next_digest,
+            key: record.body.revealed,
+        }
+    }
+
+    fn at(inception: &InceptionRecord, rotations: &[RotationRecord]) -> Self {
+        match rotations.last() {
+            Some(record) => Self::of_rotation(record),
+            None => Self::of_inception(inception),
+        }
+    }
+
+    pub(crate) fn of(log: &KeyLog) -> Self {
+        Self::at(&log.inception, &log.rotations)
+    }
+
+    /// The tip that `record` makes, if `record` is the record number `seq` of `person_id`
+    /// and has the hash `link`. The hash stands for each check that the holder of the hash
+    /// made before, so the signature of the record is not checked again.
+    pub(crate) fn held(
+        record: &TipRecord,
+        person_id: PersonId,
+        seq: u32,
+        link: &[u8; 32],
+    ) -> Option<Self> {
+        let tip = match record {
+            TipRecord::Inception(record) => Self::of_inception(record),
+            TipRecord::Rotation(record) => Self::of_rotation(record),
+        };
+        (tip.person_id == person_id && tip.seq == seq && tip.link == *link).then_some(tip)
+    }
+
+    /// The tip after `record`, if `record` is the rotation that follows this tip.
+    pub(crate) fn extended(&self, record: &RotationRecord) -> Result<Self> {
+        if usize::try_from(record.body.seq).map_or(true, |seq| seq > MAX_ROTATIONS) {
+            return Err(Error::InvalidKeyLog(LOG_TOO_LONG));
+        }
+        record.follows(self)?;
+        Ok(Self::of_rotation(record))
+    }
+
+    pub(crate) fn person_id(&self) -> PersonId {
+        self.person_id
+    }
+
+    pub(crate) fn seq(&self) -> u32 {
+        self.seq
+    }
+
+    pub(crate) fn link(&self) -> [u8; 32] {
+        self.link
+    }
+
+    pub(crate) fn key(&self) -> &RootPublicKey {
+        &self.key
     }
 
     fn commits_to(&self, next: &RootPublicKey) -> bool {
-        match self.last {
-            Some(record) => record.commits_to(next),
-            None => self.inception.commits_to(next),
-        }
+        self.next == next_digest(next)
     }
 }
 
@@ -242,7 +307,7 @@ impl KeyLog {
                 clippy::indexing_slicing,
                 reason = "the index comes from the enumeration of the same records"
             )]
-            record.follows(&State::of(&inception, &rotations[..index])?)?;
+            record.follows(&Tip::at(&inception, &rotations[..index]))?;
         }
         Ok(Self {
             inception,
@@ -370,6 +435,14 @@ impl KeyLog {
         }
     }
 
+    pub(crate) fn tip_record(&self, root_seq: u32) -> Option<TipRecord> {
+        let Some(before) = root_seq.checked_sub(1) else {
+            return Some(TipRecord::Inception(self.inception.clone()));
+        };
+        let record = self.rotations.get(usize::try_from(before).ok()?)?;
+        Some(TipRecord::Rotation(record.clone()))
+    }
+
     pub(crate) fn prefix(&self, root_seq: u32) -> Option<Self> {
         let rotations = self.rotations.get(..usize::try_from(root_seq).ok()?)?;
         Some(Self {
@@ -404,7 +477,7 @@ impl KeyLog {
         if self.rotations.len() >= MAX_ROTATIONS {
             return Err(Error::InvalidKeyLog(LOG_TOO_LONG));
         }
-        let state = State::of(&self.inception, &self.rotations)?;
+        let state = Tip::of(self);
         let body = Body {
             person_id: state.person_id,
             seq: state.seq.checked_add(1).ok_or(Error::KeyLogFull)?,

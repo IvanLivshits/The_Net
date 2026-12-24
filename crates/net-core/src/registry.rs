@@ -36,6 +36,8 @@ pub(crate) struct Open {
     pub(crate) peer: NodeId,
     pub(crate) person: Option<PersonId>,
     pub(crate) direction: Direction,
+    friend: bool,
+    full: bool,
     conn: Connection,
 }
 
@@ -84,6 +86,8 @@ impl Registry {
         peer: NodeId,
         person: Option<PersonId>,
         direction: Direction,
+        friend: bool,
+        full: bool,
     ) -> Option<Entry> {
         let mut state = self.state();
         if state.list.as_ref().is_some_and(|list| list.contains(&peer)) {
@@ -97,6 +101,8 @@ impl Registry {
                 peer,
                 person,
                 direction,
+                friend,
+                full,
                 conn: conn.clone(),
             },
         );
@@ -132,6 +138,33 @@ impl Registry {
     }
 
     pub(crate) fn connections(&self) -> Vec<(NodeId, Connection)> {
+        let state = self.state();
+        state
+            .open
+            .values()
+            .filter(|open| !open.friend)
+            .map(|open| (open.peer, open.conn.clone()))
+            .collect()
+    }
+
+    pub(crate) fn has_full_role(&self, peer: &NodeId) -> bool {
+        let state = self.state();
+        state
+            .open
+            .values()
+            .any(|open| open.peer == *peer && open.full && !open.friend)
+    }
+
+    pub(crate) fn close_friend(&self, person: PersonId, keep: impl Fn(&NodeId) -> bool) {
+        let state = self.state();
+        for open in state.open.values() {
+            if open.friend && open.person == Some(person) && !keep(&open.peer) {
+                open.reject();
+            }
+        }
+    }
+
+    pub(crate) fn all_connections(&self) -> Vec<(NodeId, Connection)> {
         let state = self.state();
         state
             .open

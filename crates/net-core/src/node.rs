@@ -15,7 +15,7 @@ use iroh::{
 use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
-    access::Access,
+    access::{Access, Kin},
     bundle::RotationBundle,
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
@@ -23,6 +23,7 @@ use crate::{
     device_proof::DeviceProof,
     error::{Error, Result, report},
     event::{ConnectionFailure, Direction, Events, NetEvent},
+    friend::book::FriendBook,
     hello::{ALPN, Hello, NOT_FINISHED, Refusal, answer, greet, rejected_by_peer},
     id::NodeId,
     invite::{Invite, pin_of},
@@ -139,8 +140,15 @@ impl Node {
             pending: config.pending_shares,
             registry: config.registry_dir,
         };
+        let friends_dir = config.friends_dir;
+        let own_log = config.proof.as_ref().map(|proof| proof.log().clone());
+        let friends =
+            tokio::task::spawn_blocking(move || FriendBook::load(friends_dir, own_log.as_ref()))
+                .await
+                .map_err(Error::bind)??;
+        let friends = Arc::new(friends);
         let own = Arc::new(Own::new(own, config.proof, config.bundle, files));
-        let (hello, handed) = Hello::new(own.clone(), registry.clone());
+        let (hello, handed) = Hello::new(own.clone(), registry.clone(), friends.clone());
         let hello = Arc::new(hello);
 
         let secret = config.identity.into_secret();
@@ -204,6 +212,7 @@ impl Node {
             approver: Default::default(),
             relays: relays.clone(),
             own_relay: config.own_relay.clone(),
+            friends: friends.clone(),
         });
         let managing = own_mode.then(|| {
             tokio::spawn(
@@ -229,6 +238,7 @@ impl Node {
                         syncer.clone().watch_files(),
                         syncer.clone().watch_relays(),
                         syncer.clone().bring_packs(),
+                        syncer.clone().watch_friends(),
                         syncer.report_reach()
                     );
                 }
@@ -381,11 +391,14 @@ impl Node {
                     person: peer.person(),
                     direction,
                 });
-                record_peer(&self.own, &peer, events);
-                tokio::spawn(self.syncer.clone().greeted(conn.clone(), id));
+                if peer.friend_level().is_none() {
+                    record_peer(&self.own, &peer, events);
+                    tokio::spawn(self.syncer.clone().greeted(conn.clone(), id));
+                }
                 tokio::spawn(watch_close(
                     conn.clone(),
                     id,
+                    peer.kin(),
                     entry,
                     self.syncer.clone(),
                     events.clone(),
@@ -428,6 +441,7 @@ impl Node {
                 self.endpoint.clone(),
                 self.relays.clone(),
                 self.hello.clone(),
+                self.syncer.clone(),
                 id,
             )
         })
@@ -946,9 +960,12 @@ async fn welcome(
                 person: identified.person(),
                 direction,
             });
-            record_peer(&syncer.own, &identified, &events);
-            tokio::spawn(syncer.clone().offer_share(conn.clone(), peer));
-            serve(&conn, peer, syncer, &events).await;
+            let kin = identified.kin();
+            if identified.friend_level().is_none() {
+                record_peer(&syncer.own, &identified, &events);
+                tokio::spawn(syncer.clone().offer_share(conn.clone(), peer));
+            }
+            serve(&conn, peer, kin, syncer, &events).await;
             drop(entry);
             if rejected_by_peer(&conn) {
                 let _ = events.send(NetEvent::RejectedByPeer { peer, direction });
@@ -979,12 +996,13 @@ fn record_peer(own: &Own, peer: &Peer, events: &broadcast::Sender<NetEvent>) {
 async fn watch_close(
     conn: iroh::endpoint::Connection,
     peer: NodeId,
+    kin: Kin,
     entry: Entry,
     syncer: Arc<Syncer>,
     events: broadcast::Sender<NetEvent>,
 ) {
     let direction = Direction::Outgoing;
-    serve(&conn, peer, &syncer, &events).await;
+    serve(&conn, peer, kin, &syncer, &events).await;
     conn.closed().await;
     drop(entry);
     if rejected_by_peer(&conn) {
@@ -1022,6 +1040,11 @@ fn refused(peer: NodeId, direction: Direction, refusal: &Refusal) -> NetEvent {
     }
 }
 
+mod friends;
+
+#[cfg(test)]
+mod friend_tests;
+
 #[cfg(test)]
 mod tests {
     use super::Node;
@@ -1051,6 +1074,7 @@ mod tests {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            friends_dir: None,
         }
     }
 

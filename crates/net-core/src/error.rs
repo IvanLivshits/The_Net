@@ -726,6 +726,42 @@ pub enum Error {
     #[error("no own relay answers, so this device cannot reach another device now")]
     OwnRelayUnreachable,
 
+    /// The text is not a name for a friend.
+    #[error("the name of a friend is not valid: {0}")]
+    InvalidFriendName(&'static str),
+
+    /// The bytes are not an entry of a friend, or the entry does not verify.
+    #[error("the entry of a friend is not valid: {0}")]
+    InvalidFriendEntry(&'static str),
+
+    /// A file of the list of friends is damaged or does not verify.
+    #[error("{} does not hold a valid friend: {reason}", .path.display())]
+    InvalidFriendFile {
+        /// The file.
+        path: PathBuf,
+        /// What is wrong with the file.
+        reason: String,
+    },
+
+    /// The device has the limited role, so it adds and removes no friend.
+    #[error("this device has the limited role, so it cannot add or remove a friend")]
+    FriendsNeedFullRole,
+
+    /// The device has no device proof, so its person has no friends on it.
+    #[error("this device has no device proof, so it has no friends")]
+    FriendsNeedProof,
+
+    /// The person is not a friend.
+    #[error("{person} is not a friend")]
+    NotAFriend {
+        /// The person.
+        person: PersonId,
+    },
+
+    /// The list of friends did not take the change.
+    #[error("the list of friends did not take the change: {0}")]
+    FriendNotTaken(&'static str),
+
     /// The file holds something other than a valid relay list or valid address records.
     #[error("{} does not hold valid data of the relays", .path.display())]
     InvalidRelayFile {

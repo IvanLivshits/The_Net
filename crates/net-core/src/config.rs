@@ -75,6 +75,10 @@ pub struct NodeConfig {
     /// [`Node::announce_invite`](crate::Node::announce_invite) tells the relay about an
     /// invite that names it.
     pub own_relay: Option<(RelayKey, PathBuf)>,
+    /// The directory of the friends of the person, one file for each friend. The node
+    /// reads the friends from it and stores there each change that it makes or takes.
+    /// Without it, the node keeps its friends only in memory.
+    pub friends_dir: Option<PathBuf>,
 }
 
 /// The service that turns a node key into a way to reach that node.

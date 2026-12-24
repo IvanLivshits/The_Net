@@ -110,6 +110,7 @@ impl World {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            friends_dir: None,
         })
         .await
         .unwrap()

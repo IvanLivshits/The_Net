@@ -2,6 +2,8 @@ import type {
   AppEvent,
   Check,
   Device,
+  FriendInvite,
+  FriendRow,
   IdentityState,
   InviteShown,
   NodeState,
@@ -279,5 +281,66 @@ export function joiningNext(joining: Joining, event: JoiningEvent): Joining {
       return event.type === "again" ? { step: "invite", name: joining.name } : joining;
     default:
       return joining;
+  }
+}
+
+export type Befriending =
+  | { step: "closed" }
+  | { step: "list"; refusal?: string }
+  | { step: "invite"; invite: FriendInvite }
+  | { step: "paste"; refusal?: string }
+  | { step: "digits"; code: string; refusal?: string }
+  | { step: "remove"; friend: FriendRow; refusal?: string }
+  | { step: "ended"; text: string };
+
+export type BefriendingEvent =
+  | { type: "open" }
+  | { type: "close" }
+  | { type: "list" }
+  | { type: "invited"; invite: FriendInvite }
+  | { type: "paste" }
+  | { type: "digits"; code: string }
+  | { type: "remove"; friend: FriendRow }
+  | { type: "refused"; text: string }
+  | { type: "ended"; text: string }
+  | { type: "stream"; event: AppEvent };
+
+export const NO_FRIENDS: Befriending = { step: "closed" };
+
+export function befriendingNext(befriending: Befriending, event: BefriendingEvent): Befriending {
+  switch (event.type) {
+    case "close":
+      return NO_FRIENDS;
+    case "open":
+      return befriending.step === "closed" ? { step: "list" } : befriending;
+    case "list":
+      return befriending.step === "closed" ? befriending : { step: "list" };
+    case "ended":
+      return befriending.step === "closed" ? befriending : { step: "ended", text: event.text };
+    case "stream": {
+      const told = event.event;
+      if (befriending.step !== "invite") {
+        return befriending;
+      }
+      if (told.kind === "friend_request") {
+        return { step: "digits", code: told.code };
+      }
+      return told.kind === "friend_ended" ? { step: "ended", text: told.text } : befriending;
+    }
+    case "refused":
+      return befriending.step === "list" ||
+        befriending.step === "paste" ||
+        befriending.step === "digits" ||
+        befriending.step === "remove"
+        ? { ...befriending, refusal: event.text }
+        : befriending;
+    case "invited":
+      return befriending.step === "list" ? { step: "invite", invite: event.invite } : befriending;
+    case "paste":
+      return befriending.step === "list" ? { step: "paste" } : befriending;
+    case "digits":
+      return befriending.step === "paste" ? { step: "digits", code: event.code } : befriending;
+    case "remove":
+      return befriending.step === "list" ? { step: "remove", friend: event.friend } : befriending;
   }
 }

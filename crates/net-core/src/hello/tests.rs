@@ -65,6 +65,7 @@ async fn node(directory: &LocalDirectory, person: Option<u8>) -> Node {
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        friends_dir: None,
     })
     .await
     .unwrap()
@@ -1052,6 +1053,7 @@ async fn start(directory: &LocalDirectory, identity: Identity, setup: Setup<'_>)
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        friends_dir: None,
     })
     .await
     .unwrap()
@@ -1535,6 +1537,7 @@ async fn a_bundle_of_an_older_rotation_gives_no_certificate() {
             None,
             crate::own::Files::default(),
         )),
+        std::sync::Arc::default(),
         std::sync::Arc::default(),
     )
     .0;

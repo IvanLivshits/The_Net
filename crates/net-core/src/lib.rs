@@ -21,6 +21,7 @@ mod device_proof;
 mod domain;
 mod error;
 mod event;
+mod friend;
 mod fs;
 mod hello;
 mod id;
@@ -62,7 +63,7 @@ mod share;
 mod short_input;
 mod sync;
 
-pub use access::Access;
+pub use access::{Access, FriendLevel};
 pub use backup::RootSlot;
 pub use bundle::RotationBundle;
 pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
@@ -71,6 +72,7 @@ pub use device_cert::{DeviceActions, DeviceCert, DeviceName, DeviceRole};
 pub use device_proof::DeviceProof;
 pub use error::Error;
 pub use event::{ConnectionFailure, Direction, Events, NetEvent, Route};
+pub use friend::{Friend, FriendEntry, FriendName, FriendPing};
 pub use id::NodeId;
 pub use identity::{DeviceReset, Identity};
 pub use invite::Invite;
@@ -78,6 +80,7 @@ pub use issued::IssuedDevice;
 pub use locations::{CaughtUp, Locations};
 pub use node::Node;
 pub use open_dir::OpenDirectory;
+pub use pair::friend::{FriendHosting, FriendRequest};
 pub use pair::{
     Hosting, PairCode, PairFailure, PairRequest, PairSide, RecoveryHosting, RecoveryRequest,
 };

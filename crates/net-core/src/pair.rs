@@ -120,6 +120,12 @@ pub enum PairFailure {
     /// The new device stored its proof, and the root machine could not write it into the
     /// list of the devices.
     NotRecorded,
+    /// The invite for a friend is an invite of the same person.
+    SamePerson,
+    /// A device with the limited role adds no friend.
+    LimitedRole,
+    /// Both persons confirmed, and this device could not store the friend.
+    NotStored,
 }
 
 impl fmt::Display for PairFailure {
@@ -151,6 +157,9 @@ impl fmt::Display for PairFailure {
             Self::NotChecked => "the device proofs could not be checked",
             Self::NotConfirmed => "the new device did not confirm that it stored its proof",
             Self::NotRecorded => "the device could not be written into the list of the devices",
+            Self::SamePerson => "the invite is an invite of the same person",
+            Self::LimitedRole => "a device with the limited role adds no friend",
+            Self::NotStored => "the friend could not be stored",
         })
     }
 }
@@ -162,6 +171,8 @@ pub enum PairSide {
     Root,
     /// The new device that used the invite.
     Device,
+    /// A device of one of two persons that become friends.
+    Friend,
 }
 
 impl PairFailure {
@@ -171,6 +182,39 @@ impl PairFailure {
         match side {
             PairSide::Root => self.for_root(),
             PairSide::Device => self.for_device(),
+            PairSide::Friend => self.for_friend(),
+        }
+    }
+
+    fn for_friend(self) -> String {
+        match self {
+            Self::WrongSecret => "The invite was not accepted: its secret is wrong. That invite is now cancelled. Nobody was added."
+                .into(),
+            Self::Expired => "Nobody used the invite in 10 minutes. Nobody was added.".into(),
+            Self::Ended => "The invite ended before you both answered. Nobody was added.".into(),
+            Self::Rejected => {
+                "Your friend did not confirm the 6 digits. Nobody was added.".into()
+            }
+            Self::NoInvite | Self::NotWaiting => "The device of your friend does not wait for an invite. Somebody used the invite, or its time ended. Nobody was added."
+                .into(),
+            Self::NoConnection => "This device cannot reach the device of your friend. Check that it still shows the invite and that both devices are online. Nobody was added."
+                .into(),
+            Self::BadRequest => "This invite is not an invite for a friend, or the two devices have different versions of The Net. Nobody was added."
+                .into(),
+            Self::SamePerson => {
+                "This invite is from one of your own devices. Nobody was added.".into()
+            }
+            Self::LimitedRole => "A device with the limited role cannot add a friend. Nobody was added."
+                .into(),
+            Self::NoOwnProof => {
+                "This device has no device proof of its own, so it cannot add a friend.".into()
+            }
+            Self::AlreadyHosting => "This device already hosts an invite.".into(),
+            Self::Closed | Self::NoRequest | Self::NoAnswer | Self::BadAnswer => "The device of your friend went away before you both answered. Nobody was added."
+                .into(),
+            Self::NotStored => "You both confirmed, but this device could not store the friend. Your friend may have you in the list now."
+                .into(),
+            other => format!("Nobody was added: {other}."),
         }
     }
 
@@ -250,7 +294,7 @@ fn refusal(code: u8) -> PairFailure {
         BAD_REQUEST => PairFailure::BadRequest,
         NOT_ISSUED => PairFailure::NotIssued,
         DEVICE_REVOKED => PairFailure::DeviceRevoked,
-        _ => PairFailure::UnknownRefusal,
+        other => friend::refused(other).unwrap_or(PairFailure::UnknownRefusal),
     }
 }
 
@@ -285,6 +329,7 @@ pub(crate) enum Role {
     )]
     Issuer = 0x02,
     Recoverer = 0x03,
+    Friend = 0x04,
 }
 
 pub(crate) fn session(secret: &[u8; SECRET_LENGTH], device: NodeId, helper: NodeId) -> [u8; 32] {
@@ -336,6 +381,7 @@ struct Hosted {
 enum Task {
     Pair(PairTask),
     Recover(RecoverTask),
+    Friend(FriendTask),
 }
 
 struct PairTask {
@@ -358,6 +404,7 @@ impl Task {
         match self {
             Self::Pair(task) => drop(task.requests.try_send(Err(reason))),
             Self::Recover(task) => drop(task.requests.try_send(Err(reason))),
+            Self::Friend(task) => task.fail(reason),
         }
     }
 }
@@ -483,6 +530,13 @@ impl Pairing {
 
     pub(crate) fn clear(&self) {
         drop(self.take());
+    }
+
+    fn request_limit(&self) -> usize {
+        match self.slot().hosted.as_ref().map(|hosted| &hosted.task) {
+            Some(Task::Friend(_)) => friend::MAX_FRIEND_REQUEST,
+            _ => MAX_REQUEST,
+        }
     }
 
     fn take(&self) -> Option<Hosted> {
@@ -689,16 +743,19 @@ enum Reply {
 enum Wanted {
     Pair(Request),
     Recover([u8; PROOF_LENGTH]),
+    Friend(FriendWanted),
 }
 
 enum Done {
     Paired(DeviceName),
     Helped,
+    Befriended,
 }
 
 fn parse_wanted(bytes: &[u8]) -> Option<Wanted> {
     match bytes {
         [VERSION, RECOVER, proof @ ..] => Some(Wanted::Recover(proof.try_into().ok()?)),
+        [VERSION, friend::FRIEND, rest @ ..] => friend::parse_wanted(rest).map(Wanted::Friend),
         _ => parse_request(bytes).map(Wanted::Pair),
     }
 }
@@ -804,12 +861,15 @@ pub(crate) async fn serve(
 ) {
     let peer = NodeId::new(conn.remote_id());
     let event = match exchange(&conn, peer, &pairing, &events).await {
-        Ok(Done::Paired(name)) => NetEvent::Paired { peer, name },
-        Ok(Done::Helped) => NetEvent::RecoveryHelped { peer },
-        Err(reason) => NetEvent::PairFailed { peer, reason },
+        Ok(Done::Paired(name)) => Some(NetEvent::Paired { peer, name }),
+        Ok(Done::Helped) => Some(NetEvent::RecoveryHelped { peer }),
+        Ok(Done::Befriended) => None,
+        Err(reason) => Some(NetEvent::PairFailed { peer, reason }),
     };
     let _ = tokio::time::timeout(PEER_TIMEOUT, conn.closed()).await;
-    let _ = events.send(event);
+    if let Some(event) = event {
+        let _ = events.send(event);
+    }
     conn.close(hello::CLOSED_NORMALLY.into(), b"pair");
 }
 
@@ -821,7 +881,7 @@ async fn exchange(
 ) -> std::result::Result<Done, PairFailure> {
     let opening = async {
         let (send, mut recv) = conn.accept_bi().await.map_err(|_| PairFailure::Closed)?;
-        let bytes = recv.read_to_end(MAX_REQUEST).await;
+        let bytes = recv.read_to_end(pairing.request_limit()).await;
         Ok((send, bytes.ok().and_then(|bytes| parse_wanted(&bytes))))
     };
     let (mut send, request) = tokio::time::timeout(PEER_TIMEOUT, opening)
@@ -833,6 +893,7 @@ async fn exchange(
         None => Err(BAD_REQUEST),
     };
     let (reply, issued) = match outcome {
+        Ok(Given::Friend(meeting)) => return friend::host(conn, peer, send, *meeting).await,
         Ok(Given::Issued(issued)) => {
             let reply = Reply::Issued {
                 root: issued.root,
@@ -882,6 +943,7 @@ async fn confirm(conn: &Connection) {
 enum Given {
     Issued(Box<Issued>),
     Kit(Vec<u8>),
+    Friend(Box<friend::Meeting>),
 }
 
 async fn decide(
@@ -900,6 +962,7 @@ async fn decide(
     let (role, shown) = match &wanted {
         Wanted::Pair(request) => (Role::Device, request.proof),
         Wanted::Recover(proof) => (Role::Recoverer, *proof),
+        Wanted::Friend(wanted) => (Role::Friend, wanted.proof),
     };
     if !bool::from(pair_proof(role, &secret, peer, own).ct_eq(&shown)) {
         hosted.task.fail(PairFailure::WrongSecret);
@@ -918,6 +981,11 @@ async fn decide(
         (Wanted::Recover(_), Task::Recover(task)) => helped(peer, own, &secret, expires, task)
             .await
             .map(Given::Kit),
+        (Wanted::Friend(wanted), Task::Friend(task)) => {
+            friend::met(peer, own, wanted, &secret, expires, task)
+                .await
+                .map(|meeting| Given::Friend(Box::new(meeting)))
+        }
         (_, task) => {
             task.fail(PairFailure::BadRequest);
             Err(BAD_REQUEST)
@@ -1223,6 +1291,10 @@ async fn write(send: &mut SendStream, bytes: &[u8]) -> std::result::Result<(), P
         .await
         .unwrap_or(Err(PairFailure::Closed))
 }
+
+pub(crate) mod friend;
+
+use friend::{FriendTask, FriendWanted};
 
 #[cfg(test)]
 mod tests;

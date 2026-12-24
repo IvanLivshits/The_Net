@@ -5,7 +5,7 @@ use crate::{
     fs::{Replacing, begin_replace, read_limited},
     id::NodeId,
     person::PersonId,
-    root::{RootKey, RootSignature},
+    root::{RootKey, RootPublicKey, RootSignature},
     rotation::KeyLog,
 };
 
@@ -100,15 +100,20 @@ impl RevocationList {
                 found: self.body.person_id,
             });
         }
-        let (found, current) = (self.body.root_seq, log.root_seq());
+        self.verify_at(log.root_seq(), log.current())
+    }
+
+    /// The same check with the number and the key of the current root key and no log. The
+    /// caller checked the person.
+    pub(crate) fn verify_at(&self, current: u32, key: &RootPublicKey) -> Result<()> {
+        let found = self.body.root_seq;
         if found > current {
             return Err(Error::UnknownRootSeq(found));
         }
         if found < current {
             return Err(Error::OutdatedRootSeq { found, current });
         }
-        log.current()
-            .verify(CONTEXT, &self.body.to_bytes(), &self.signature)
+        key.verify(CONTEXT, &self.body.to_bytes(), &self.signature)
     }
 
     /// The version of the layout of the list.

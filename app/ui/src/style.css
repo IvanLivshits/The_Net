@@ -745,9 +745,20 @@ body {
 
 .identity-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
+}
+
+.identity-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.identity-actions .button {
+  padding: 0 12px;
+  white-space: nowrap;
 }
 
 .identity-top .facts {

@@ -1,4 +1,4 @@
-import type { NodeState, Protection, Refusal, Severity, Warning } from "./bridge";
+import type { NodeState, Pinged, Protection, Refusal, Severity, Warning } from "./bridge";
 
 export const TEXT = {
   plant: "Plant a new identity",
@@ -115,7 +115,70 @@ export const TEXT = {
   relaysNoRead: "The choice for the public relays was not read",
   joinBlockedTitle: "This device cannot join yet",
   joinBlockedWhy: "To join, this device must reach the device that holds your identity.",
+  friends: "Friends",
+  haveInvite: "I have an invite",
+  addFriend: "Add a friend",
+  noFriends: "You have no friends yet.",
+  friendsSame: "This list is the same on all your devices.",
+  friendsGet: "A friend can ping your devices. A friend gets nothing else.",
+  friendsLimited: "A device with the limited role cannot add or remove a friend.",
+  ping: "Ping",
+  pinging: "Pinging",
+  notPinged: "Not pinged yet",
+  friendInviteTitle: "Give this invite to your friend",
+  friendInviteHow:
+    "Send it in a message. Your friend opens The Net, chooses \"I have an invite\" and pastes it.",
+  friendWaiting: "Waiting for your friend.",
+  friendPasteTitle: "Paste the invite of your friend",
+  friendPasteWhy: "Nothing is added yet. In the next step you both check 6 digits.",
+  friendDigitsTitle: "Do the 6 digits match?",
+  friendDigitsWhy:
+    "Your friend sees 6 digits too. Call or message your friend and compare them. Choose \"They match\" only if they are the same.",
+  friendName: "Your name for this friend",
+  friendNoMatch: "They do not match",
+  friendBoth: "You both see this screen and you both confirm.",
+  friendEndedTitle: "Nobody was added",
+  keep: "Keep",
 } as const;
+
+export function friendInviteLimits(minutes: number): string {
+  return `The invite works one time, for ${minutes} minutes. It makes nobody a friend by itself: you both check 6 digits in the next step.`;
+}
+
+export function removeFriendTitle(name: string): string {
+  return `Remove ${name}?`;
+}
+
+export function removeFriendDone(name: string): string {
+  return `Remove ${name}`;
+}
+
+export function removeFriendLines(name: string): string[] {
+  return [
+    `From now on your devices refuse the devices of ${name}.`,
+    `All your devices remove ${name}.`,
+    `You stay in the list of ${name} until ${name} removes you. A ping from ${name} gets no answer.`,
+  ];
+}
+
+export function agoText(seconds: number): string {
+  const count = (value: number, unit: string) =>
+    value === 1 ? `1 ${unit} ago` : `${value} ${unit}s ago`;
+  if (seconds < 60) {
+    return "just now";
+  }
+  if (seconds < 3600) {
+    return count(Math.floor(seconds / 60), "minute");
+  }
+  if (seconds < 86400) {
+    return count(Math.floor(seconds / 3600), "hour");
+  }
+  return count(Math.floor(seconds / 86400), "day");
+}
+
+export function pingText(last: Pinged | null, now: number): string {
+  return last === null ? TEXT.notPinged : `${last.text}, ${agoText(now - last.at)}`;
+}
 
 export function removeTitle(name: string): string {
   return name === "" ? "Remove this device" : `Remove ${name}`;

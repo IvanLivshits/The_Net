@@ -74,6 +74,7 @@ mod tests {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            friends_dir: None,
         };
         Node::bind(config).await.unwrap()
     }

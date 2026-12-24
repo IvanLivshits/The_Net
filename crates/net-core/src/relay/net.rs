@@ -645,7 +645,7 @@ impl Relays {
 async fn leave(endpoint: &Endpoint, registry: &Registry, url: &RelayUrl) {
     endpoint.remove_relay(url).await;
     let left = Route::Relay(RelayAddr::new(url.clone()));
-    for (_peer, conn) in registry.connections() {
+    for (_peer, conn) in registry.all_connections() {
         if current_route(&conn).as_ref() == Some(&left) {
             conn.close(CLOSED_NORMALLY.into(), b"relay");
         }

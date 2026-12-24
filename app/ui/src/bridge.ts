@@ -44,7 +44,23 @@ export type AppEvent =
   | { kind: "paired"; name: string }
   | { kind: "pair_ended"; text: string }
   | { kind: "join_code"; code: string }
-  | { kind: "devices" };
+  | { kind: "devices" }
+  | { kind: "friend_request"; code: string }
+  | { kind: "friend_ended"; text: string }
+  | { kind: "friends" };
+
+export type Pinged = { answered: boolean; ms: number | null; text: string; at: number };
+
+export type FriendRow = { person: string; name: string; devices: number; last: Pinged | null };
+
+export type FriendInvite = { text: string; minutes: number; note: string | null };
+
+export type FriendCode = { code: string };
+
+export type FriendAnswered =
+  | { kind: "added"; friend: FriendRow }
+  | { kind: "declined" }
+  | { kind: "ended"; text: string };
 
 export type Notice = { operator: string; sees: string[]; cannot_see: string[]; without: string };
 
@@ -144,3 +160,12 @@ export const devicesProbe = () => tell<Probed>("devices_probe");
 export const deviceRemove = (device: string, name: string, passphrase: string) =>
   tell<IdentityState>("device_remove", { device, name, passphrase });
 export const deviceReset = () => tell<IdentityState>("device_reset");
+export const friendsList = () => tell<FriendRow[]>("friends");
+export const friendInviteStart = () => tell<FriendInvite>("friend_invite_start");
+export const friendInvitePaste = (invite: string) =>
+  tell<FriendCode>("friend_invite_paste", { invite });
+export const friendAnswer = (matches: boolean, name: string) =>
+  tell<FriendAnswered>("friend_answer", { matches, name });
+export const friendCancel = () => tell<null>("friend_cancel");
+export const friendPing = (person: string) => tell<Pinged>("friend_ping", { person });
+export const friendRemove = (person: string) => tell<null>("friend_remove", { person });

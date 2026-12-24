@@ -20,6 +20,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "devices_probe",
         "device_remove",
         "device_reset",
+        "friends",
+        "friend_invite_start",
+        "friend_invite_paste",
+        "friend_answer",
+        "friend_cancel",
+        "friend_ping",
+        "friend_remove",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

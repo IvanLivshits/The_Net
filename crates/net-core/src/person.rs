@@ -44,6 +44,10 @@ impl InceptionRecord {
         self.next_digest == next_digest(next)
     }
 
+    pub(crate) fn next(&self) -> [u8; 32] {
+        self.next_digest
+    }
+
     /// The id of the person. It is the hash of this record and never changes.
     pub fn person_id(&self) -> PersonId {
         PersonId(hash(PERSON, &self.to_canonical_bytes()))

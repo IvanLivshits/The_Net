@@ -105,6 +105,7 @@ async fn node(directory: &LocalDirectory, person: Option<u8>) -> Node {
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        friends_dir: None,
     })
     .await
     .unwrap()
@@ -491,10 +492,17 @@ fn a_reply_that_is_not_well_formed_does_not_parse() {
 
 #[test]
 fn every_refusal_code_has_its_own_reason_and_text() {
-    let reasons: Vec<PairFailure> = (0..=8u8).map(refusal).collect();
+    let reasons: Vec<PairFailure> = (0..=10u8).map(refusal).collect();
 
     assert_eq!(reasons[0], PairFailure::UnknownRefusal);
-    assert_eq!(reasons[8], PairFailure::UnknownRefusal);
+    assert_eq!(
+        reasons[8..],
+        [
+            PairFailure::SamePerson,
+            PairFailure::LimitedRole,
+            PairFailure::UnknownRefusal
+        ]
+    );
     assert_eq!(
         PairFailure::DeviceRevoked.to_string(),
         "the device is revoked"
@@ -670,6 +678,7 @@ async fn node_with_proof_file(directory: &LocalDirectory, file: std::path::PathB
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        friends_dir: None,
     })
     .await
     .unwrap()

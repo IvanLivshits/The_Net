@@ -63,6 +63,7 @@ A node:
 - `node.events()` returns the stream of events (`Events`).
 - `node.proof()` returns the device proof of the node, if it has one.
 - `node.access()` returns the `Access` of the node: `OwnDevices` with a proof, `Open` without one.
+- `node.friends()`, `node.host_friend_invite()`, `node.join_friend(invite)`, `node.remove_friend(person)` and `node.ping_friend(person, limit)` are the API of the friends. [ADR 0012](adr/0012-friends.md) describes them.
 - `node.close()` stops the node.
 - `node.host_recovery()` and `node.recover(invite, on_code)` are the two sides of the help with a recovery. The section on recovery describes them.
 
@@ -327,13 +328,14 @@ A node checks a certificate that it receives in three steps. The bytes parse. Th
 
 The access policy follows the proof of the node:
 
-- A node with a proof admits only the devices of its person. The head of the peer must name the `PersonId` of the node, and the peer must then show a valid certificate.
+- A node with a proof admits the devices of its person and the devices of its friends. The head of the peer must name the `PersonId` of the node or of a friend, and the peer must then show a valid certificate. [ADR 0012](adr/0012-friends.md) gives the rules of a friend.
+- In the hello with a friend, each side says which key log number and which revocation list version of the other person it holds. The dialer then sends the key log record with that number, the records after it, its certificate and its newer revocation list. The acceptor holds only the hash of that record. It checks the record against the hash, each later record against the one before it, and the certificate and the list with the key of the last record. Only then it sends its own.
 - A node accepts only a certificate of the current root key of its own key log. A device that missed a rotation has another head, so it does not reach this check: it catches up first.
 - A node without a proof is open and admits every peer.
 - A node applies the policy to the head first and checks the certificate second. A peer that names another person is rejected with the code 2 before it shows a certificate. The `PersonId` in the event `PeerRejected` is then the one that the peer named, and the node did not check it.
 - A node with a revocation list also rejects a peer whose `NodeId` is on the list. It checks this after the person. So a device of another person gets the reason of another person, also when the list names it.
 - A node that rejects a peer closes the connection with the error code 2. The reason is "the peer has no device proof", "the peer is a device of another person", "the peer is a revoked device", or "the peer has an older key log and the rotation bundle has no certificate for it; if it is your device, pair it again".
-- The acceptor sends its head only to a peer that names its person, and its certificate only after it admits the dialer. So it never shows its `PersonId`, its `root_seq` or its device name to a peer that it rejects. The acceptor checks the revocation list and puts the connection into its table in one step, before it sends its certificate. So it never sends its certificate to a device that its list revokes at that moment.
+- The acceptor sends its head only to a peer that names its person or a friend, and its certificate only after it admits the dialer. So it never shows its `PersonId`, its `root_seq` or its device name to a peer that it rejects. The acceptor checks the revocation list and puts the connection into its table in one step, before it sends its certificate. So it never sends its certificate to a device that its list revokes at that moment.
 - A node that rejects a revoked peer hands it the revocation list first, if the peer named the same head of the key log and showed a valid certificate of its own `NodeId`. The node sends `0xff 0xff` in the place of the length of its certificate, then the list behind a u32 length. It waits at most 3 seconds for the peer to read it and then closes with the code 2. A dialer that rejects sends the two bytes first and then reads the certificate of the acceptor. [ADR 0006](adr/0006-revocation-list.md) gives the reasons.
 - A node that gets a list in this way applies it as a list from a peer: it checks the list against its key log, stores it, emits `ThisDeviceRevoked` and stops.
 - The node that rejects emits `NetEvent::PeerRejected`. A dialer that rejects the acceptor also gets `Error::PeerRejected` from `dial`. A dialer that the acceptor rejected gets `Error::RejectedByPeer` from `dial` and emits `NetEvent::RejectedByPeer`.
@@ -390,6 +392,7 @@ After the hello, each side of a connection can open bidirectional streams, and e
 
 - A node resets a stream with a service byte that it does not know, with the error code 2. The connection stays open, and the node emits no event.
 - A node without a device proof does not know the services `0x02` to `0x05`.
+- Each service names who may use it. The ping is for each peer that the hello admitted. Each other service is for own devices only, also the later ones (`0x06`, `0x08`, `0x0B`). A friend that opens one of them gets the same reset as for an unknown byte.
 - A node waits at most 5 seconds for the service byte.
 - A node of a version before the service byte cannot ping a node of this version.
 

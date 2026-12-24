@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-friend-invite-paste"
+description = "Enables the friend_invite_paste command without any pre-configured scope."
+commands.allow = ["friend_invite_paste"]
+
+[[permission]]
+identifier = "deny-friend-invite-paste"
+description = "Denies the friend_invite_paste command without any pre-configured scope."
+commands.deny = ["friend_invite_paste"]

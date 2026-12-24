@@ -75,6 +75,7 @@ impl World {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            friends_dir: None,
         })
         .await
         .unwrap()
@@ -329,6 +330,7 @@ async fn a_node_without_a_proof_does_not_know_the_bundle_service() {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            friends_dir: None,
         })
     };
     let (dialer, listener) = (

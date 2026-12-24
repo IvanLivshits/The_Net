@@ -35,18 +35,54 @@ impl fmt::Display for Access {
     }
 }
 
-pub(crate) fn admit(own: Option<PersonId>, peer: Option<PersonId>) -> Result<(), &'static str> {
+/// What a friend may use on the devices of the person.
+///
+/// This version has one level. The byte of a level is part of a signed format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FriendLevel {
+    /// The friend gets an answer to a ping, and nothing more.
+    Guest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kin {
+    Open,
+    Own,
+    Friend(FriendLevel),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Audience {
+    Everyone,
+    OwnDevices,
+}
+
+impl Audience {
+    pub(crate) fn admits(self, node_has_proof: bool, kin: Kin) -> bool {
+        match self {
+            Self::Everyone => true,
+            Self::OwnDevices => node_has_proof && kin == Kin::Own,
+        }
+    }
+}
+
+pub(crate) fn admit(
+    own: Option<PersonId>,
+    peer: Option<PersonId>,
+    friend: impl FnOnce(PersonId) -> Option<FriendLevel>,
+) -> Result<Kin, &'static str> {
     match (own, peer) {
-        (None, _) => Ok(()),
+        (None, _) => Ok(Kin::Open),
         (Some(_), None) => Err(NO_PROOF),
-        (Some(own), Some(peer)) if own == peer => Ok(()),
-        (Some(_), Some(_)) => Err(ANOTHER_PERSON),
+        (Some(own), Some(peer)) if own == peer => Ok(Kin::Own),
+        (Some(_), Some(peer)) => friend(peer).map(Kin::Friend).ok_or(ANOTHER_PERSON),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ANOTHER_PERSON, Access, NO_PROOF, admit};
+    use super::{ANOTHER_PERSON, Access, Audience, FriendLevel, Kin, NO_PROOF, admit};
     use crate::{device_proof::testing::proof_of, identity::Identity, person::PersonId};
 
     fn person(seed: u8) -> PersonId {
@@ -67,15 +103,42 @@ mod tests {
 
     #[test]
     fn a_node_without_a_proof_admits_every_peer() {
-        assert_eq!(admit(None, None), Ok(()));
-        assert_eq!(admit(None, Some(person(1))), Ok(()));
+        assert_eq!(admit(None, None, |_| None), Ok(Kin::Open));
+        assert_eq!(admit(None, Some(person(1)), |_| None), Ok(Kin::Open));
     }
 
     #[test]
-    fn a_node_with_a_proof_admits_only_the_devices_of_its_person() {
-        assert_eq!(admit(Some(person(1)), Some(person(1))), Ok(()));
-        assert_eq!(admit(Some(person(1)), Some(person(5))), Err(ANOTHER_PERSON));
-        assert_eq!(admit(Some(person(1)), None), Err(NO_PROOF));
+    fn a_node_with_a_proof_admits_the_devices_of_its_person_as_its_own() {
+        let guest = |_| Some(FriendLevel::Guest);
+
+        assert_eq!(admit(Some(person(1)), Some(person(1)), guest), Ok(Kin::Own));
+        assert_eq!(admit(Some(person(1)), None, guest), Err(NO_PROOF));
+    }
+
+    #[test]
+    fn a_device_of_another_person_is_a_friend_or_it_is_refused() {
+        let (own, other) = (person(1), person(5));
+
+        assert_eq!(admit(Some(own), Some(other), |_| None), Err(ANOTHER_PERSON));
+        assert_eq!(
+            admit(Some(own), Some(other), |asked| (asked == other)
+                .then_some(FriendLevel::Guest)),
+            Ok(Kin::Friend(FriendLevel::Guest))
+        );
+    }
+
+    #[test]
+    fn a_service_for_own_devices_is_closed_to_a_friend_and_to_a_node_without_a_proof() {
+        let friend = Kin::Friend(FriendLevel::Guest);
+
+        assert!(Audience::OwnDevices.admits(true, Kin::Own));
+        assert!(!Audience::OwnDevices.admits(true, friend));
+        assert!(!Audience::OwnDevices.admits(true, Kin::Open));
+        assert!(!Audience::OwnDevices.admits(false, Kin::Open));
+        for kin in [Kin::Own, friend, Kin::Open] {
+            assert!(Audience::Everyone.admits(true, kin));
+            assert!(Audience::Everyone.admits(false, kin));
+        }
     }
 
     #[test]
