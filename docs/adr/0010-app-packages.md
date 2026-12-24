@@ -10,8 +10,8 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 
 ### CI of the app
 
-- The workflow `app.yml` runs on a pull request that changes `app/`. On `main` it runs for a change under `app/` or `crates/`. So a change of the crates alone builds the app only after the merge. It runs on Ubuntu, macOS and Windows. It runs the one command of the app (`npm run check`), a debug build, a release build and the check of the release.
-- The workflow `workspace.yml` runs the tests of the main workspace on macOS and Windows, on a pull request and on `main`, for a change under `app/` or `crates/`. The workflow `ci.yml` runs them on Ubuntu.
+- The workflow `app.yml` runs on a pull request that changes `app/`. On `main` it runs for a change under `app/` or `crates/`. So a change of the crates alone builds the app only after the merge. It runs on Ubuntu and Windows. Its job on macOS is off while GitHub gives the repository no macOS runner. It runs the one command of the app (`npm run check`), a debug build, a release build and the check of the release.
+- The workflow `workspace.yml` runs the tests of the main workspace on Windows, on a pull request and on `main`, for a change under `app/` or `crates/`. The workflow `ci.yml` runs them on Ubuntu.
 - The workflows of the app use only actions of GitHub (`actions/checkout`, `setup-node`, `cache`, `upload-artifact`, `download-artifact`). Each one is pinned to a commit hash. A tag can be moved to other code, and a hash cannot. A comment gives the version of each hash.
 - The workflows need no secret. `app.yml` and `workspace.yml` can only read the repository.
 
@@ -94,7 +94,7 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 
 ## Consequences
 
-- The maintainer tests the app by hand on macOS and Windows. The CI builds and tests there, but it opens no window.
+- The maintainer tests the app by hand on macOS and Windows. The CI builds and tests on Windows, but it opens no window. On macOS nothing but the maintainer tests the app while the job is off.
 - A person who installs the app trusts the download, and can only compare the SHA-256 with the release page. A signature would tell more.
 - The packages for Linux are for x86-64 only. The universal `.dmg` is about two times as large as a `.dmg` for one processor.
 - A new version of the Tauri CLI can download other tools. A person who updates it reads the table above again and updates `app/scripts/tools.sha256`.

@@ -44,7 +44,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
+        # macOS is off: GitHub gives this repository no macOS runner, and the
+        # job is cancelled after 15 minutes. Put macos-15 back when the runners come.
+        os: [windows-2025]
     steps:
       - name: Keep the line endings of the repository
         run: git config --global core.autocrlf false

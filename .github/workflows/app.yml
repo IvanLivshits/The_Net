@@ -46,9 +46,11 @@ jobs:
           - os: ubuntu-24.04
             python: python3
             icons: --check
-          - os: macos-15
-            python: python3
-            icons: --twice
+          # macOS is off: GitHub gives this repository no macOS runner, and the
+          # job is cancelled after 15 minutes. Put it back when the runners come.
+          # - os: macos-15
+          #   python: python3
+          #   icons: --twice
           - os: windows-2025
             python: python
             icons: --twice
