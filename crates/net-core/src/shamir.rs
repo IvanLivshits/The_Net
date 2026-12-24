@@ -74,6 +74,10 @@ fn interpolate(points: &[(u8, &[u8; SEED])], at: u8) -> Secret {
     value
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the array has 256 places, and the index is a u8"
+)]
 fn distinct(xs: impl Iterator<Item = u8>) -> bool {
     let mut seen = [false; 256];
     for x in xs {

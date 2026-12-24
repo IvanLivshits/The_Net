@@ -66,12 +66,12 @@ impl Report {
         let (family, rest) = rest.split_first()?;
         let (ip, port) = match (*family, rest.len()) {
             (V4, 6) => {
-                let octets: [u8; 4] = rest[..4].try_into().ok()?;
-                (IpAddr::V4(Ipv4Addr::from(octets)), &rest[4..])
+                let (octets, port) = rest.split_first_chunk::<4>()?;
+                (IpAddr::V4(Ipv4Addr::from(*octets)), port)
             }
             (V6, 18) => {
-                let octets: [u8; 16] = rest[..16].try_into().ok()?;
-                (IpAddr::V6(Ipv6Addr::from(octets)), &rest[16..])
+                let (octets, port) = rest.split_first_chunk::<16>()?;
+                (IpAddr::V6(Ipv6Addr::from(*octets)), port)
             }
             _ => return None,
         };
@@ -263,5 +263,20 @@ mod tests {
         other_family[40] = 6;
         assert_eq!(Report::from_bytes(&other_family), None);
         assert_eq!(Report::from_bytes(&[]), None);
+    }
+
+    #[test]
+    fn each_proper_prefix_of_a_report_is_refused() {
+        for address in ["203.0.113.7:40001", "[2001:db8::7]:443"] {
+            let report = Report {
+                relay: relay_key(7),
+                record: 0x0102,
+                address: address.parse().unwrap(),
+            };
+
+            crate::short_input::each_proper_prefix_is_refused(&report.to_bytes(), |prefix| {
+                Report::from_bytes(prefix).is_none()
+            });
+        }
     }
 }

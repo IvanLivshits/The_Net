@@ -213,7 +213,10 @@ impl Invite {
             .decode_mut(encoded.as_bytes(), bytes.as_mut_slice())
             .map_err(|_| Error::InvalidInvite)?;
 
-        let (body, found) = bytes.split_at(length - CHECKSUM_LENGTH);
+        let (body, found) = length
+            .checked_sub(CHECKSUM_LENGTH)
+            .and_then(|at| bytes.split_at_checked(at))
+            .ok_or(Error::InvalidInvite)?;
         if checksum(body) != found {
             return Err(Error::InviteChecksum);
         }

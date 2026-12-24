@@ -399,3 +399,12 @@ fn no_error_shows_a_part_of_the_input() {
         }
     }
 }
+
+#[test]
+fn each_proper_prefix_of_a_backup_text_is_refused() {
+    for text in [GOLDEN, HYBRID_GOLDEN] {
+        crate::short_input::each_proper_prefix_of_the_text_is_refused(text, |prefix| {
+            RootKey::from_backup(prefix, RootSlot::Current).is_err()
+        });
+    }
+}

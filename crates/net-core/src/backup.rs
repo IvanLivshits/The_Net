@@ -84,7 +84,11 @@ impl<'a> Head<'a> {
         let sealing = Sealing::from_bytes(sealing, policy).ok_or(bad(BAD_SEALING))?;
 
         let (log, rest) = field(rest)?;
-        let public = &body[..body.len() - rest.len()];
+        let public = body
+            .len()
+            .checked_sub(rest.len())
+            .and_then(|end| body.get(..end))
+            .ok_or(bad(CUT_SHORT))?;
         let log = KeyLog::from_canonical_bytes(log).map_err(|_| bad(BAD_LOG))?;
         let (sealed, rest) = field(rest)?;
         if !rest.is_empty() {
@@ -261,7 +265,10 @@ impl RootKey {
             .decode_mut(encoded.as_bytes(), bytes.as_mut_slice())
             .map_err(|_| Error::InvalidBackup)?;
 
-        let (body, found) = bytes.split_at(decoded - CHECKSUM_LENGTH);
+        let (body, found) = decoded
+            .checked_sub(CHECKSUM_LENGTH)
+            .and_then(|at| bytes.split_at_checked(at))
+            .ok_or(Error::InvalidBackup)?;
         if checksum(body) != found {
             return Err(Error::BackupChecksum);
         }

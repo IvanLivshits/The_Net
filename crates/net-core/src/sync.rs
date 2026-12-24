@@ -372,10 +372,15 @@ impl Syncer {
                 let stamp = tokio::task::spawn_blocking(move || Stamp::of(&target))
                     .await
                     .ok();
-                if stamp == seen[index] {
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "the index comes from the enumeration of the three watched files, and `seen` has three places"
+                )]
+                let last = &mut seen[index];
+                if stamp == *last {
                     continue;
                 }
-                seen[index] = stamp;
+                *last = stamp;
                 if self.read(index, path).await {
                     seen[1] = None;
                     seen[2] = None;

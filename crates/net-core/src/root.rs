@@ -139,7 +139,9 @@ impl RootKey {
                 Ok(Self(Secret::Ed25519(SigningKey::from_bytes(seed))))
             }
             RootAlgorithm::Ed25519MlDsa65 => {
-                let (ed25519, ml_dsa) = seeds.split_at(SEED);
+                let (ed25519, ml_dsa) = seeds
+                    .split_at_checked(SEED)
+                    .ok_or(Error::RootSecretLength)?;
                 hybrid(ed25519, ml_dsa)
             }
         }
@@ -274,7 +276,9 @@ impl RootPublicKey {
         if bytes.len() != algorithm.public_length() {
             return Err(Error::InvalidRootKey);
         }
-        let (ed25519, ml_dsa) = body.split_at(ED25519_PUBLIC);
+        let (ed25519, ml_dsa) = body
+            .split_at_checked(ED25519_PUBLIC)
+            .ok_or(Error::InvalidRootKey)?;
         let ed25519 = ed25519.try_into().map_err(|_| Error::InvalidRootKey)?;
         let ed25519 = VerifyingKey::from_bytes(ed25519).map_err(|_| Error::InvalidRootKey)?;
         if ed25519.is_weak() {
@@ -291,6 +295,10 @@ impl RootPublicKey {
 
     /// A short name of this key for a check by eye: the first 16 bytes of the SHA-256 hash of
     /// its canonical bytes. It is not an id and nothing looks a key up by it.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a SHA-256 digest has 32 bytes, and FINGERPRINT is 16"
+    )]
     pub fn fingerprint(&self) -> [u8; 16] {
         let digest = Sha256::digest(self.to_canonical_bytes());
         let mut fingerprint = [0u8; FINGERPRINT];

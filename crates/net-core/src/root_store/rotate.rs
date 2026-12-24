@@ -367,7 +367,11 @@ impl RootStore {
         let mut certs = Vec::new();
         let mut seen = BTreeSet::new();
         for index in (0..devices.len()).rev() {
-            let device = &devices[index];
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "the index comes from the range 0..devices.len()"
+            )]
+            let device = &mut devices[index];
             let node = device.node();
             let revoked = list.as_ref().is_some_and(|list| list.contains(&node));
             if revoked || !seen.insert(*node.as_bytes()) {
@@ -382,7 +386,7 @@ impl RootStore {
                 name.clone(),
                 issued_at,
             )?);
-            devices[index] = IssuedDevice::new(node, role, issued_at, name);
+            *device = IssuedDevice::new(node, role, issued_at, name);
         }
         certs.reverse();
         let report = RotationReport {

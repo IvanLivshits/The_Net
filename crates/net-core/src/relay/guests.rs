@@ -45,8 +45,9 @@ impl Guest {
     #[cfg(any(feature = "relay", test))]
     pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let bytes: &[u8; LENGTH] = bytes.try_into().ok()?;
-        let (digest, until) = bytes[1..].split_at(32);
-        (bytes[0] == VERSION).then_some(Self {
+        let (version, rest) = bytes.split_first()?;
+        let (digest, until) = rest.split_at_checked(32)?;
+        (*version == VERSION).then_some(Self {
             digest: digest.try_into().ok()?,
             until: u64::from_be_bytes(until.try_into().ok()?),
         })
@@ -178,6 +179,15 @@ mod tests {
         let mut other = bytes;
         other[0] = 0x02;
         assert_eq!(Guest::from_bytes(&other), None);
+    }
+
+    #[test]
+    fn each_proper_prefix_of_a_guest_is_refused() {
+        let bytes = Guest::of("abc", 77).to_bytes();
+
+        crate::short_input::each_proper_prefix_is_refused(&bytes, |prefix| {
+            Guest::from_bytes(prefix).is_none()
+        });
     }
 
     #[test]

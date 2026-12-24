@@ -53,6 +53,10 @@ fn invalid(reason: &'static str) -> Error {
     Error::InvalidShare(reason)
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "the array has 3 * KEY bytes and the ranges split it at KEY and at 2 * KEY, and a hash has 32 bytes, more than NONCE"
+)]
 fn cipher(shared: &[u8; KEY], ephemeral: &[u8; KEY], node: NodeId) -> (XChaCha20Poly1305, XNonce) {
     let mut material = Zeroizing::new([0u8; 3 * KEY]);
     material[..KEY].copy_from_slice(shared);
@@ -354,7 +358,8 @@ pub(crate) fn seal_pending_with(
     if shares.len() != devices.len() {
         return Err(invalid(COUNT_DIFFERS));
     }
-    let twice = |(place, node): (usize, &NodeId)| devices[..place].contains(node);
+    let twice =
+        |(place, node): (usize, &NodeId)| devices.iter().take(place).any(|other| other == node);
     if devices.iter().enumerate().any(twice) {
         return Err(invalid(SAME_DEVICE));
     }

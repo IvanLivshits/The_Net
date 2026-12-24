@@ -160,6 +160,10 @@ impl RelaySecret {
     /// The new file is readable by its owner only. It holds the key with no passphrase, so
     /// a relay starts with no person at the machine. Someone who reads the file can sign
     /// address records of this relay.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the array has 1 + KEY_LENGTH bytes, and it is split at 1"
+    )]
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if let Some(secret) = Self::load(path)? {
             return Ok(secret);
@@ -458,7 +462,7 @@ fn checked(addresses: &[SocketAddr]) -> std::result::Result<(), &'static str> {
     let repeated = addresses
         .iter()
         .enumerate()
-        .any(|(place, address)| addresses[..place].contains(address));
+        .any(|(place, address)| addresses.iter().take(place).any(|other| other == address));
     if repeated {
         return Err("an address is there two times");
     }
@@ -712,14 +716,18 @@ impl OwnRelays {
             .binary_search_by(|held| held.relay.cmp(&record.relay))
         {
             Ok(place) => {
-                let held = self.records[place].seq;
-                if record.seq <= held {
+                #[expect(
+                    clippy::indexing_slicing,
+                    reason = "the binary search found the record at this place"
+                )]
+                let held = &mut self.records[place];
+                if record.seq <= held.seq {
                     return Err(Error::RelayRecordNotNewer {
-                        held,
+                        held: held.seq,
                         found: record.seq,
                     });
                 }
-                self.records[place] = record;
+                *held = record;
             }
             Err(place) => self.records.insert(place, record),
         }

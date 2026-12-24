@@ -1,6 +1,6 @@
 //! The core of The Net: nodes that find and reach each other by public key.
 
-#![deny(clippy::print_stdout, clippy::print_stderr)]
+#![deny(clippy::print_stdout, clippy::print_stderr, clippy::indexing_slicing)]
 #![warn(missing_docs)]
 
 mod access;
@@ -50,6 +50,8 @@ mod service;
 mod services;
 mod shamir;
 mod share;
+#[cfg(test)]
+mod short_input;
 mod sync;
 
 pub use access::Access;
