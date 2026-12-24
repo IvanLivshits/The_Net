@@ -10,8 +10,8 @@ use super::{
     array, cert_frame, cut_short, end, finish, part, records, records_frame, write,
 };
 use crate::{
-    access::FriendLevel, device_proof::DeviceProof, friend::book::NOT_A_FRIEND, peer::Peer,
-    revocation,
+    access::FriendLevel, device_proof::DeviceProof, event::Direction, friend::book::NOT_A_FRIEND,
+    peer::Peer, revocation,
 };
 
 pub(crate) const FRIEND_BEHIND: &str =
@@ -79,8 +79,10 @@ impl Hello {
             list_frame(&newer)?,
         ]
         .concat();
-        write(&mut streams.send, &given).await?;
-        finish(&mut streams.send)?;
+        if streams.direction == Direction::Outgoing {
+            write(&mut streams.send, &given).await?;
+            finish(&mut streams.send)?;
+        }
 
         let missing = theirs
             .root_seq
@@ -106,6 +108,10 @@ impl Hello {
         .await
         .map_err(|_| NOT_CHECKED)?
         .map_err(rejected)?;
+        if streams.direction == Direction::Incoming {
+            write(&mut streams.send, &given).await?;
+            finish(&mut streams.send)?;
+        }
         let peer = Peer::friend(remote, shown, level);
         let entry = self.admitted(&streams, &peer)?;
         Ok((peer, entry))

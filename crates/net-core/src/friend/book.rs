@@ -314,10 +314,12 @@ impl FriendBook {
             return Err(Error::FriendsNeedFullRole);
         }
         let held = self.records().get(&friend).map(|held| held.entry.version());
-        let version = held
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or(Error::FriendNotTaken(super::VERSIONS_SPENT))?;
+        let held = held.unwrap_or(0);
+        let version = match (held.checked_add(1), &name) {
+            (Some(next), _) => next,
+            (None, None) => held,
+            (None, Some(_)) => return Err(Error::FriendNotTaken(super::VERSIONS_SPENT)),
+        };
         FriendEntry::sign(secret, own.cert().person_id(), friend, version, name, now)
     }
 }

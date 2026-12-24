@@ -5,7 +5,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     ANOTHER_OWNER, BAD_SIGNATURE, FriendEntry, FriendName, FriendPing, MAX_ENTRY, SIGNER_FOREIGN,
-    SIGNER_LIMITED, SIGNER_NOT_OWN,
+    SIGNER_LIMITED, SIGNER_NOT_OWN, VERSIONS_SPENT,
     book::{
         Change, FULL, FriendBook, MAX_FRIENDS, NOT_A_FRIEND, NOT_CONTINUED, REVOKED as REVOKED_NODE,
     },
@@ -652,6 +652,24 @@ fn a_device_with_the_full_role_adds_and_removes_a_friend() {
         book.record(person(BOB).as_bytes()).unwrap().entry.version(),
         3
     );
+}
+
+#[test]
+fn a_friend_at_the_highest_version_can_still_be_removed_and_then_never_added_again() {
+    let book = FriendBook::default();
+    let (own, theirs) = (own(), proof_of(BOB, node(PHONE)));
+    book.take(added(u32::MAX), own.log()).unwrap();
+    assert_eq!(book.friends().len(), 1);
+
+    book.remove(&secret(LAPTOP), &own, person(BOB), SIGNED_AT)
+        .unwrap();
+
+    assert!(book.friends().is_empty());
+    let held = book.record(person(BOB).as_bytes()).unwrap().entry;
+    assert_eq!((held.version(), held.is_removal()), (u32::MAX, true));
+    let again = book.add(&secret(LAPTOP), &own, &theirs, name("Bob"), SIGNED_AT);
+    assert!(matches!(again, Err(Error::FriendNotTaken(VERSIONS_SPENT))));
+    assert!(book.friends().is_empty());
 }
 
 #[test]

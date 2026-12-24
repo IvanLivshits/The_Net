@@ -14,7 +14,7 @@ use crate::{
     event::{Events, NetEvent},
     friend::{FriendName, FriendPing},
     fs::testing::TempDir,
-    hello::greet,
+    hello::{Head, friend::known_frame, greet, head_frame},
     identity::Identity,
     invite::Invite,
     pair::{LIFETIME, PairFailure, friend::FriendHosting},
@@ -653,4 +653,35 @@ async fn three_own_devices_that_are_connected_come_in_step() {
             && laptop.syncer.friends.root() == tablet.syncer.friends.root()
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_stranger_that_names_a_friend_gets_no_certificate_no_key_log_and_no_list() {
+    let world = World::new("friend-impostor");
+    let (alice, bob) = (world.device(ALICE).await, world.device(BOB).await);
+    befriend(&alice, &bob, "Bob", "Alice").await;
+    let mallory = world.node(Identity::generate(), Setup::with(None)).await;
+    let (of_alice, of_bob) = (alice.proof().unwrap(), bob.proof().unwrap());
+    let own_head = head_frame(Some(&Head::of(of_alice.log())));
+    let conn = mallory.connect(alice.id()).await.unwrap();
+
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let claim = [head_frame(Some(&Head::of(of_bob.log()))), known_frame(0, 0)].concat();
+    send.write_all(&claim).await.unwrap();
+    let mut told = [0u8; 82];
+    within(recv.read_exact(&mut told)).await.unwrap();
+    assert_eq!(told.to_vec(), [own_head, known_frame(0, 0)].concat());
+
+    let not_a_proof = [vec![0], vec![0, 3, 1, 2, 3], vec![0, 0, 0, 0]].concat();
+    send.write_all(&not_a_proof).await.unwrap();
+    send.finish().unwrap();
+    let mut rest = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while let Ok(Ok(Some(read))) = tokio::time::timeout(LIMIT, recv.read(&mut chunk)).await {
+        rest.extend_from_slice(&chunk[..read]);
+    }
+
+    assert!(rest.is_empty(), "{} bytes", rest.len());
+    within(conn.closed()).await;
+    assert!(ping(&conn, 1).await.is_err());
 }
