@@ -753,10 +753,11 @@ body {
 
 .identity-actions {
   display: flex;
-  gap: 12px;
+  gap: 8px;
 }
 
 .identity-actions .button {
+  padding: 0 12px;
   white-space: nowrap;
 }
 
