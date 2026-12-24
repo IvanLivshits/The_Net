@@ -48,6 +48,7 @@ The shared relay of two persons (task 4.2.1) is not done. A friend with a relay 
 - Service `0x0B`, for own devices only. Each side sends one hash over its whole list (the tag is `thenet/friend-digest/v1`). When the two are equal, the exchange ends: 34 bytes one way and 33 the other, also with 1024 friends.
 - When they differ, each side sends one digest of 65 bytes for each friend. A digest holds the friend, a hash of the entry, its version and state, the number of the key log, the version of the revocation list and a hash of the certificates. That is 66,562 bytes for 1024 friends. Then each side sends only the records that the other side lacks or holds older.
 - A device takes each record alone, with the same checks as above. A change goes on to the other own devices that are connected. A device that learns of a removal closes its connections to the devices of that person.
+- The exchange starts after each hello of a dial between own devices, and after each probe of an own device. The app connects own devices only with the probe of the device list, on the root machine. So a change reaches another device of the person when the root machine next checks its devices: when its main screen opens, or with "Check again". Nothing pushes a change to a device that is not connected.
 
 ### The hello with a friend
 

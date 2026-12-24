@@ -126,7 +126,7 @@ devices only:
 | 0x05 | share request | collecting a quorum share (needs approval on the holder) |
 | 0x06 | relays | the relay list and the address records |
 | 0x08 | reach | a device's report that it reached a relay from outside |
-| 0x0B | friends | the list of friends: one hash first, then digests, then only the records that the other side lacks |
+| 0x0B | friends | the list of friends: one hash first, then digests, then only the records that the other side lacks. A dial and a probe of an own device both start it |
 
 **The relay control channel** (`relay/control.rs`, ALPN `thenet/relay-control/0`), on an
 endpoint keyed by the relay key, for a relay on a machine without the root keys. It
