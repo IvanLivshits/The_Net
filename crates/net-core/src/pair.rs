@@ -195,9 +195,9 @@ impl PairFailure {
             Self::Rejected => {
                 "Your friend did not confirm the 6 digits. Nobody was added.".into()
             }
-            Self::NoInvite | Self::NotWaiting => "The device of your friend is not waiting for an invite. The invite may have been used or have run out. Nobody was added."
+            Self::NoInvite | Self::NotWaiting => "The device of your friend does not wait for an invite. Somebody used the invite, or its time ended. Nobody was added."
                 .into(),
-            Self::NoConnection => "The device of your friend cannot be reached. Check that it still shows the invite and that both devices are online. Nobody was added."
+            Self::NoConnection => "This device cannot reach the device of your friend. Check that it still shows the invite and that both devices are online. Nobody was added."
                 .into(),
             Self::BadRequest => "This invite is not an invite for a friend, or the two devices have different versions of The Net. Nobody was added."
                 .into(),

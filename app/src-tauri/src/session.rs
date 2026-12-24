@@ -25,7 +25,7 @@ use crate::{
 mod friends;
 
 use friends::Friends;
-pub use friends::{FriendCode, FriendInvite, FriendRow, Pinged};
+pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
 
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_OUTCOME: &str = "The result of the pairing is not known. Look at the new device.";

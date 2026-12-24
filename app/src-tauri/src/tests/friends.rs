@@ -1,7 +1,14 @@
 use net_core::LocalDirectory;
 
 use super::{pairing::Machine, secret};
-use crate::session::AppEvent;
+use crate::session::{Answered, AppEvent, FriendRow, Pinged};
+
+fn added(answered: Result<Answered, String>) -> FriendRow {
+    match answered {
+        Ok(Answered::Added { friend }) => friend,
+        other => panic!("nobody was added: {other:?}"),
+    }
+}
 
 #[expect(
     clippy::unreachable,
@@ -55,7 +62,7 @@ async fn two_persons_add_each_other_see_each_other_ping_and_one_removes_the_othe
         alice.session.friend_answer(true, "Bob".into()),
         bob.session.friend_answer(true, "Alice".into())
     );
-    let (at_alice, at_bob) = (at_alice.unwrap().unwrap(), at_bob.unwrap().unwrap());
+    let (at_alice, at_bob) = (added(at_alice), added(at_bob));
 
     assert_eq!((at_alice.name.as_str(), at_alice.devices), ("Bob", 1));
     assert_eq!((at_bob.name.as_str(), at_bob.devices), ("Alice", 1));
@@ -119,13 +126,15 @@ async fn when_one_person_says_that_the_digits_do_not_match_nobody_is_added() {
 
     assert_eq!(
         bob.session.friend_answer(false, String::new()).await,
-        Ok(None)
+        Ok(Answered::Declined)
     );
     let refused = alice.session.friend_answer(true, "Bob".into()).await;
 
     assert_eq!(
         refused,
-        Err("Your friend did not confirm the 6 digits. Nobody was added.".to_string())
+        Ok(Answered::Ended {
+            text: "Your friend did not confirm the 6 digits. Nobody was added.".to_string()
+        })
     );
     assert_eq!(alice.session.friends().unwrap(), []);
     assert_eq!(bob.session.friends().unwrap(), []);
@@ -155,8 +164,8 @@ async fn a_name_that_the_core_refuses_keeps_the_request_for_a_second_answer() {
         empty,
         Err("The name of a friend is not valid: the name is empty.".to_string())
     );
-    assert!(at_alice.unwrap().is_some());
-    assert!(at_bob.unwrap().is_some());
+    assert_eq!(added(at_alice).name, "Bob");
+    assert_eq!(added(at_bob).name, "Alice");
 
     alice.session.stop().await;
     bob.session.stop().await;
@@ -185,7 +194,7 @@ async fn an_invite_that_is_not_for_a_friend_or_is_cancelled_adds_nobody_and_says
     assert!(mistyped.is_err());
     assert_eq!(
         cancelled.unwrap_err(),
-        "The device of your friend is not waiting for an invite. The invite may have been used or have run out. Nobody was added."
+        "The device of your friend does not wait for an invite. Somebody used the invite, or its time ended. Nobody was added."
     );
     assert_ne!(again.text, invite.text);
     assert_eq!(bob.session.friends().unwrap(), []);
@@ -216,4 +225,52 @@ async fn an_invite_for_a_friend_that_a_new_device_uses_ends_with_its_sentence() 
 
     alice.session.stop().await;
     new.session.stop().await;
+}
+
+#[test]
+fn the_results_and_the_events_of_the_friends_cross_the_bridge_as_tagged_objects() {
+    let row = FriendRow {
+        person: "tnp_b".into(),
+        name: "Bob".into(),
+        devices: 2,
+        last: Some(Pinged {
+            answered: true,
+            ms: Some(42),
+            text: "Answered in 42 ms".into(),
+            at: 7,
+        }),
+    };
+    let row_json = concat!(
+        r#"{"person":"tnp_b","name":"Bob","devices":2,"#,
+        r#""last":{"answered":true,"ms":42,"text":"Answered in 42 ms","at":7}}"#
+    );
+
+    assert_eq!(serde_json::to_string(&row).unwrap(), row_json);
+    assert_eq!(
+        serde_json::to_string(&Answered::Added { friend: row }).unwrap(),
+        format!(r#"{{"kind":"added","friend":{row_json}}}"#)
+    );
+    assert_eq!(
+        serde_json::to_string(&Answered::Declined).unwrap(),
+        r#"{"kind":"declined"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&Answered::Ended { text: "No.".into() }).unwrap(),
+        r#"{"kind":"ended","text":"No."}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&AppEvent::FriendRequest {
+            code: "042917".into()
+        })
+        .unwrap(),
+        r#"{"kind":"friend_request","code":"042917"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&AppEvent::FriendEnded { text: "No.".into() }).unwrap(),
+        r#"{"kind":"friend_ended","text":"No."}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&AppEvent::Friends).unwrap(),
+        r#"{"kind":"friends"}"#
+    );
 }

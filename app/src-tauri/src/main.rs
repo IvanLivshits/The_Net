@@ -21,7 +21,8 @@ use crate::{
     bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
-        AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, Pinged, Probed, Session, now,
+        Answered, AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, Pinged, Probed,
+        Session, now,
     },
 };
 
@@ -195,7 +196,7 @@ async fn friend_answer(
     session: Shared<'_>,
     matches: bool,
     name: String,
-) -> Result<Option<FriendRow>, String> {
+) -> Result<Answered, String> {
     session.friend_answer(matches, name).await
 }
 

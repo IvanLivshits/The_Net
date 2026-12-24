@@ -40,6 +40,14 @@ pub struct FriendCode {
     pub code: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Answered {
+    Added { friend: FriendRow },
+    Declined,
+    Ended { text: String },
+}
+
 #[derive(Default)]
 pub(super) struct Friends {
     hosting: Option<JoinHandle<()>>,
@@ -127,11 +135,7 @@ impl Session {
         Ok(FriendCode { code })
     }
 
-    pub async fn friend_answer(
-        &self,
-        matches: bool,
-        name: String,
-    ) -> Result<Option<FriendRow>, String> {
+    pub async fn friend_answer(&self, matches: bool, name: String) -> Result<Answered, String> {
         let name = match matches {
             true => Some(FriendName::try_from(name).map_err(|error| sentence(&error.to_string()))?),
             false => None,
@@ -140,13 +144,16 @@ impl Session {
         let request = request.ok_or_else(|| NO_REQUEST.to_string())?;
         let Some(name) = name else {
             request.reject();
-            return Ok(None);
+            return Ok(Answered::Declined);
         };
-        let friend = request
-            .approve(name)
-            .await
-            .map_err(|reason| reason.explain(PairSide::Friend))?;
-        Ok(Some(row(&friend, &self.inner().friends.pings)))
+        Ok(match request.approve(name).await {
+            Ok(friend) => Answered::Added {
+                friend: row(&friend, &self.inner().friends.pings),
+            },
+            Err(reason) => Answered::Ended {
+                text: reason.explain(PairSide::Friend),
+            },
+        })
     }
 
     pub async fn friend_cancel(&self) {
