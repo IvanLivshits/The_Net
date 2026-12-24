@@ -51,12 +51,9 @@ impl DeviceProof {
     /// length, the number of rotations, each rotation record behind its length, then the
     /// certificate behind its length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let cert = self.cert.to_canonical_bytes();
-
         let mut bytes = vec![VERSION];
         self.log.encode_into(&mut bytes);
-        bytes.extend_from_slice(&(cert.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&cert);
+        self.cert.write_framed(&mut bytes);
         bytes
     }
 

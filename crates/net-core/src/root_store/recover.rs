@@ -17,7 +17,7 @@ use crate::{
     error::{Error, Result},
     fs::{create_private_dir, sync_parent, write_synced},
     id::NodeId,
-    issued::{self, IssuedDevice},
+    issued::IssuedDevice,
     passphrase::Passphrase,
     person::PersonId,
     phrase::RecoveryPhrase,
@@ -398,8 +398,11 @@ impl RootStore {
         let mut files = vec![
             (CURRENT, sealed::seal(&revealed, passphrase, &self.policy)?),
             (KEY_LOG, log.to_canonical_bytes()),
-            (DEVICES, issued::encode(&devices)),
-            (BUNDLE, RotationBundle::new(log.clone(), certs).encode()),
+            (DEVICES, self.devices_bytes(&devices)?),
+            (
+                BUNDLE,
+                self.bundle_bytes(&RotationBundle::new(log.clone(), certs))?,
+            ),
         ];
         if !revoked.is_empty() {
             let list = RevocationList::sign(&revealed, &log, plan.version, revoked)?;

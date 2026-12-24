@@ -208,7 +208,7 @@ fn the_largest_list_and_the_largest_record_fit_their_limits() {
         relays.take_record(record(*seed, 1, &addresses)).unwrap();
     }
     assert_eq!(
-        encode_records(relays.records()).len() as u64,
+        encode_records(relays.records()).unwrap().len() as u64,
         MAX_BOOK_BYTES
     );
 }
@@ -765,7 +765,7 @@ fn files_that_are_damaged_or_of_another_person_are_errors() {
         record(7, 4, &["203.0.113.7:443"]),
         record(7, 3, &["203.0.113.8:443"]),
     ];
-    write(&records_file, encode_records(&older)).unwrap();
+    write(&records_file, encode_records(&older).unwrap()).unwrap();
     refused(&records_file);
 
     assert!(matches!(RelayList::load(&dir.file("absent")), Ok(None)));

@@ -269,6 +269,17 @@ impl RootPublicKey {
         }
     }
 
+    pub(crate) fn write_framed(&self, bytes: &mut Vec<u8>) {
+        let key = self.to_canonical_bytes();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a public root key has 33 or 1985 bytes"
+        )]
+        let length = key.len() as u16;
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&key);
+    }
+
     /// Reads a key from the bytes that `to_canonical_bytes` returns.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self> {
         let (id, body) = bytes.split_first().ok_or(Error::InvalidRootKey)?;
@@ -295,13 +306,13 @@ impl RootPublicKey {
 
     /// A short name of this key for a check by eye: the first 16 bytes of the SHA-256 hash of
     /// its canonical bytes. It is not an id and nothing looks a key up by it.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "a SHA-256 digest has 32 bytes, and FINGERPRINT is 16"
-    )]
     pub fn fingerprint(&self) -> [u8; 16] {
         let digest = Sha256::digest(self.to_canonical_bytes());
         let mut fingerprint = [0u8; FINGERPRINT];
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "a SHA-256 digest has 32 bytes, and FINGERPRINT is 16"
+        )]
         fingerprint.copy_from_slice(&digest[..FINGERPRINT]);
         fingerprint
     }
@@ -357,6 +368,17 @@ impl RootSignature {
                 tagged(self.algorithm(), &[&ed25519.to_bytes(), ml_dsa])
             }
         }
+    }
+
+    pub(crate) fn write_framed(&self, bytes: &mut Vec<u8>) {
+        let signature = self.to_canonical_bytes();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a root signature has 65 or 3374 bytes"
+        )]
+        let length = signature.len() as u16;
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&signature);
     }
 
     /// Reads a signature from the bytes that `to_canonical_bytes` returns.

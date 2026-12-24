@@ -86,6 +86,15 @@ impl DeviceName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub(crate) fn length(&self) -> u8 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a device name has at most MAX_NAME bytes, which is 64"
+        )]
+        let length = self.0.len() as u8;
+        length
+    }
 }
 
 impl TryFrom<String> for DeviceName {
@@ -151,7 +160,7 @@ impl Body {
         bytes.extend_from_slice(&self.root_seq.to_be_bytes());
         bytes.extend_from_slice(self.node.as_bytes());
         self.role.write(&mut bytes);
-        bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        bytes.extend_from_slice(&u16::from(self.name.length()).to_be_bytes());
         bytes.extend_from_slice(name);
         bytes.extend_from_slice(&self.issued_at.to_be_bytes());
         bytes
@@ -256,12 +265,20 @@ impl DeviceCert {
     /// The certificate in its fixed layout: the signed fields, then the signature behind
     /// its length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let signature = self.signature.to_canonical_bytes();
-
         let mut bytes = self.body.to_bytes();
-        bytes.extend_from_slice(&(signature.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&signature);
+        self.signature.write_framed(&mut bytes);
         bytes
+    }
+
+    pub(crate) fn write_framed(&self, bytes: &mut Vec<u8>) {
+        let cert = self.to_canonical_bytes();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a certificate has fixed fields, a name of at most 64 bytes and a signature of at most 3374 bytes"
+        )]
+        let length = cert.len() as u16;
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&cert);
     }
 
     /// Reads a certificate from the bytes that `to_canonical_bytes` returns.

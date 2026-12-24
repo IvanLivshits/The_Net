@@ -506,6 +506,19 @@ async fn a_pairing_that_brings_the_relay_list_raises_no_such_event() {
 }
 
 #[test]
+fn the_relay_part_takes_255_records_and_refuses_one_more() {
+    use crate::sync::relays::{TOO_LARGE, encode};
+
+    let record =
+        AddressRecord::sign(&secret(7), 1, &["203.0.113.7:7842".parse().unwrap()]).unwrap();
+    let most = vec![record.clone(); 255];
+    let above = vec![record; 256];
+
+    assert_eq!(encode(None, &most).unwrap()[..3], [0, 0, 255]);
+    assert_eq!(encode(None, &above), Err(TOO_LARGE));
+}
+
+#[test]
 fn a_damaged_relay_part_of_the_answer_leaves_the_device_without_a_list() {
     use crate::{pair::took_relays, relay::net::Relays, sync::relays::encode};
 
@@ -514,7 +527,7 @@ fn a_damaged_relay_part_of_the_answer_leaves_the_device_without_a_list() {
     let record =
         AddressRecord::sign(&secret(7), 1, &["203.0.113.7:7842".parse().unwrap()]).unwrap();
     let log = world.store.key_log().unwrap();
-    let good = encode(Some(&list), std::slice::from_ref(&record));
+    let good = encode(Some(&list), std::slice::from_ref(&record)).unwrap();
     let fresh = || Relays::new(OwnRelays::default(), None, true, InvitePlaces::default());
 
     assert!(took_relays(&fresh(), Some(good.clone()), &log));
@@ -528,11 +541,19 @@ fn a_damaged_relay_part_of_the_answer_leaves_the_device_without_a_list() {
     let mut flipped = good.clone();
     flipped[40] ^= 1;
     assert!(!took_relays(&fresh(), Some(flipped), &log));
-    assert!(!took_relays(&fresh(), Some(encode(Some(&list), &[])), &log));
-    assert!(!took_relays(&fresh(), Some(encode(None, &[record])), &log));
+    assert!(!took_relays(
+        &fresh(),
+        Some(encode(Some(&list), &[]).unwrap()),
+        &log
+    ));
+    assert!(!took_relays(
+        &fresh(),
+        Some(encode(None, &[record]).unwrap()),
+        &log
+    ));
 
     let other = World::new("join-damaged-other");
-    let foreign = encode(Some(&other.list(&[7])), &[]);
+    let foreign = encode(Some(&other.list(&[7])), &[]).unwrap();
     assert!(!took_relays(&fresh(), Some(foreign), &log));
 }
 

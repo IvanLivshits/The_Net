@@ -129,21 +129,17 @@ pub(crate) fn head_frame(head: Option<&Head>) -> Vec<u8> {
 }
 
 pub(crate) fn cert_frame(cert: &DeviceCert) -> Vec<u8> {
-    let cert = cert.to_canonical_bytes();
-    let mut bytes = Vec::with_capacity(2 + cert.len());
-    bytes.extend_from_slice(&(cert.len() as u16).to_be_bytes());
-    bytes.extend_from_slice(&cert);
+    let mut bytes = Vec::new();
+    cert.write_framed(&mut bytes);
     bytes
 }
 
-pub(crate) fn records_frame(records: &[RotationRecord]) -> Vec<u8> {
-    let mut bytes = vec![records.len() as u8];
+pub(crate) fn records_frame(records: &[RotationRecord]) -> Outcome<Vec<u8>> {
+    let mut bytes = vec![u8::try_from(records.len()).map_err(|_| NOT_RECORDS)?];
     for record in records {
-        let record = record.to_canonical_bytes();
-        bytes.extend_from_slice(&(record.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&record);
+        record.write_framed(&mut bytes);
     }
-    bytes
+    Ok(bytes)
 }
 
 pub(crate) fn reissued_frame(cert: Option<&DeviceCert>) -> Vec<u8> {
@@ -315,7 +311,8 @@ impl Hello {
                 write(&mut streams.send, &REVOKED_MARK).await?;
             }
             let list = list.to_canonical_bytes();
-            write(&mut streams.send, &(list.len() as u32).to_be_bytes()).await?;
+            let length = u32::try_from(list.len()).map_err(|_| MALFORMED)?;
+            write(&mut streams.send, &length.to_be_bytes()).await?;
             write(&mut streams.send, &list).await?;
             finish(&mut streams.send)?;
             let _ = streams.send.stopped().await;
@@ -330,10 +327,11 @@ impl Hello {
             write(&mut streams.send, own).await?;
             finish(&mut streams.send)?;
         }
-        let length = u32::from_be_bytes(array(&mut streams.recv).await?) as usize;
-        if length > revocation::MAX_BYTES as usize {
+        let length = u32::from_be_bytes(array(&mut streams.recv).await?);
+        if u64::from(length) > revocation::MAX_BYTES {
             return Err(MALFORMED.into());
         }
+        let length = usize::try_from(length).map_err(|_| MALFORMED)?;
         let mut list = vec![0u8; length];
         streams
             .recv
@@ -360,7 +358,7 @@ impl Hello {
         }
         write(
             &mut streams.send,
-            &records_frame(log.after(theirs.root_seq)),
+            &records_frame(log.after(theirs.root_seq))?,
         )
         .await?;
 

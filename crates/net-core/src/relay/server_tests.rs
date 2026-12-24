@@ -1231,7 +1231,7 @@ async fn no_older_list_moves_a_device_or_a_far_relay_backward_by_a_file_or_by_th
         "{by_file}"
     );
     assert_eq!(desk.own_relays().unwrap().list(), Some(&list));
-    send_relays(&peer, &node, &encode(Some(&first_list), &[])).await;
+    send_relays(&peer, &node, &encode(Some(&first_list), &[]).unwrap()).await;
     assert_eq!(node.own_relays(), known);
 
     let id = iroh::PublicKey::from_bytes(far.server.key().as_bytes()).unwrap();
@@ -1309,7 +1309,7 @@ async fn no_older_list_moves_a_device_or_a_far_relay_backward_by_a_file_or_by_th
         "{by_file}"
     );
     assert_eq!(desk.own_relays().unwrap(), known);
-    send_relays(&peer, &node, &encode(Some(&by_old_key), &[])).await;
+    send_relays(&peer, &node, &encode(Some(&by_old_key), &[]).unwrap()).await;
     assert_eq!(node.own_relays(), known);
     assert!(!node.own_relays().list().unwrap().contains(&relay_key(11)));
 

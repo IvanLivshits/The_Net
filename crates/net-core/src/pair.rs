@@ -718,11 +718,12 @@ struct Issued {
 }
 
 fn encode_request(proof: &[u8; PROOF_LENGTH], name: &DeviceName) -> Vec<u8> {
+    let length = name.length();
     let name = name.as_str().as_bytes();
     let mut bytes = Vec::with_capacity(2 + PROOF_LENGTH + 1 + name.len());
     bytes.extend_from_slice(&[VERSION, REQUEST]);
     bytes.extend_from_slice(proof);
-    bytes.push(name.len() as u8);
+    bytes.push(length);
     bytes.extend_from_slice(name);
     bytes
 }
@@ -743,15 +744,15 @@ fn parse_request(bytes: &[u8]) -> Option<Request> {
     })
 }
 
-fn encode_reply(reply: &Reply) -> Vec<u8> {
-    match reply {
+fn encode_reply(reply: &Reply) -> Option<Vec<u8>> {
+    Some(match reply {
         Reply::Refused(code) => vec![VERSION, REFUSED, *code],
         Reply::Kit(kit) => [&[VERSION, KIT][..], kit].concat(),
         Reply::Issued { root, new, relays } => {
             let mut bytes = Vec::with_capacity(2 + 8 + root.len() + new.len());
             bytes.extend_from_slice(&[VERSION, ISSUED]);
             for proof in [root, new] {
-                bytes.extend_from_slice(&(proof.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(&u32::try_from(proof.len()).ok()?.to_be_bytes());
                 bytes.extend_from_slice(proof);
             }
             if let Some(relays) = relays {
@@ -760,7 +761,7 @@ fn encode_reply(reply: &Reply) -> Vec<u8> {
             }
             bytes
         }
-    }
+    })
 }
 
 fn parse_reply(bytes: &[u8]) -> Option<Reply> {
@@ -843,7 +844,8 @@ async fn exchange(
         Ok(Given::Kit(kit)) => (Reply::Kit(kit), Ok(None)),
         Err(code) => (Reply::Refused(code), Err(refusal(code))),
     };
-    write(&mut send, &encode_reply(&reply)).await?;
+    let reply = encode_reply(&reply).ok_or(PairFailure::NotIssued)?;
+    write(&mut send, &reply).await?;
     let Some((name, proof, record)) = issued? else {
         return Ok(Done::Helped);
     };
@@ -908,7 +910,8 @@ async fn decide(
             let mut issued = admitted(peer, own, request, &secret, expires, task, events).await?;
             if places {
                 let known = pairing.relays.known();
-                issued.relays = Some(relays::encode(known.list(), known.records()));
+                issued.relays =
+                    Some(relays::encode(known.list(), known.records()).map_err(|_| NOT_ISSUED)?);
             }
             Ok(Given::Issued(Box::new(issued)))
         }

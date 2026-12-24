@@ -358,7 +358,9 @@ impl RootStore {
         let status = self.status()?;
         let log = self.load_log()?;
         let used = u8::try_from(log.rotations().len()).unwrap_or(u8::MAX);
-        let rotations_left = (MAX_ROTATIONS as u8).saturating_sub(used);
+        let rotations_left = u8::try_from(MAX_ROTATIONS)
+            .unwrap_or(u8::MAX)
+            .saturating_sub(used);
         let mut warnings = Vec::new();
         let mut holders = Vec::new();
         let mut set = None;

@@ -44,7 +44,12 @@ impl Body {
         bytes.extend_from_slice(self.person_id.as_bytes());
         bytes.extend_from_slice(&self.root_seq.to_be_bytes());
         bytes.extend_from_slice(&self.version.to_be_bytes());
-        bytes.extend_from_slice(&(self.nodes.len() as u16).to_be_bytes());
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a revocation list has at most MAX_NODES nodes, which is 1024"
+        )]
+        let count = self.nodes.len() as u16;
+        bytes.extend_from_slice(&count.to_be_bytes());
         for node in &self.nodes {
             bytes.extend_from_slice(node.as_bytes());
         }
@@ -203,11 +208,8 @@ impl RevocationList {
     /// The list in its fixed layout: the signed fields, then the signature behind its
     /// length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let signature = self.signature.to_canonical_bytes();
-
         let mut bytes = self.body.to_bytes();
-        bytes.extend_from_slice(&(signature.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&signature);
+        self.signature.write_framed(&mut bytes);
         bytes
     }
 

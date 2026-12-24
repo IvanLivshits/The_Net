@@ -146,8 +146,8 @@ pub(crate) mod desk {
         let peer = NodeId::new(conn.remote_id());
         while let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(IDLE, conn.accept_bi()).await
         {
-            let limit = 1 + MAX_PACK_BYTES as usize;
-            let Ok(Ok(bytes)) = tokio::time::timeout(READ, recv.read_to_end(limit)).await else {
+            const LIMIT: usize = 1 + crate::fs::in_memory(MAX_PACK_BYTES);
+            let Ok(Ok(bytes)) = tokio::time::timeout(READ, recv.read_to_end(LIMIT)).await else {
                 break;
             };
             let reply = match bytes.split_first() {

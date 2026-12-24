@@ -414,11 +414,14 @@ fn a_reply_survives_its_bytes() {
     };
 
     assert_eq!(
-        encode_reply(&issued),
+        encode_reply(&issued).unwrap(),
         [0x01, 0x02, 0, 0, 0, 3, 1, 2, 3, 0, 0, 0, 2, 4, 5]
     );
-    assert_eq!(encode_reply(&Reply::Refused(3)), [0x01, 0x03, 3]);
-    assert_eq!(encode_reply(&Reply::Kit(vec![8, 9])), [0x01, 0x05, 8, 9]);
+    assert_eq!(encode_reply(&Reply::Refused(3)).unwrap(), [0x01, 0x03, 3]);
+    assert_eq!(
+        encode_reply(&Reply::Kit(vec![8, 9])).unwrap(),
+        [0x01, 0x05, 8, 9]
+    );
     let kit = Reply::Kit(vec![7; 40]);
     let with_relays = Reply::Issued {
         root: vec![1],
@@ -426,7 +429,7 @@ fn a_reply_survives_its_bytes() {
         relays: Some(vec![0, 0, 0]),
     };
     assert_eq!(
-        encode_reply(&with_relays),
+        encode_reply(&with_relays).unwrap(),
         [
             0x01, 0x02, 0, 0, 0, 1, 1, 0, 0, 0, 1, 2, 0x01, 0x07, 0, 0, 0
         ]
@@ -436,7 +439,7 @@ fn a_reply_survives_its_bytes() {
         new: vec![9; MAX_DEVICE_PROOF],
         relays: Some(vec![5; super::relays::LIMIT]),
     };
-    assert_eq!(encode_reply(&fullest).len(), MAX_REPLY);
+    assert_eq!(encode_reply(&fullest).unwrap().len(), MAX_REPLY);
     for reply in [
         issued,
         largest,
@@ -446,7 +449,7 @@ fn a_reply_survives_its_bytes() {
         Reply::Refused(0),
         Reply::Refused(255),
     ] {
-        assert_eq!(parse_reply(&encode_reply(&reply)), Some(reply));
+        assert_eq!(parse_reply(&encode_reply(&reply).unwrap()), Some(reply));
     }
 
     let too_many = [0x01, 0x02, 0, 0, 0, 1, 1, 0, 0, 0, 1, 2, 0x01, 0x07];
@@ -1487,6 +1490,7 @@ fn issued_reply(root: &DeviceProof, new: &DeviceProof) -> Vec<u8> {
         new: new.to_canonical_bytes(),
         relays: None,
     })
+    .unwrap()
 }
 
 fn tablet(person: u8, node: NodeId) -> DeviceProof {
@@ -1522,6 +1526,7 @@ async fn the_joiner_refuses_proofs_that_do_not_fit() {
             new: vec![4, 5, 6],
             relays: None,
         })
+        .unwrap()
     });
 
     failed(&other_person.await.unwrap_err(), PairFailure::TwoPersons);

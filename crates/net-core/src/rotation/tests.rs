@@ -37,9 +37,23 @@ fn small(person: u8) -> KeyLog {
 
 fn rotated(person: u8, rotations: u8) -> KeyLog {
     (1..=rotations).fold(small(person), |log, step| {
-        log.rotate_to(&plain(person + step), &plain(person + step + 1).public())
-            .unwrap()
+        let (revealed, next) = (plain(person + step), plain(person + step + 1));
+        if log.rotations.len() < super::MAX_ROTATIONS {
+            log.rotate_to(&revealed, &next.public()).unwrap()
+        } else {
+            past_the_limit(&log, &revealed, &next)
+        }
     })
+}
+
+fn past_the_limit(log: &KeyLog, revealed: &RootKey, next: &RootKey) -> KeyLog {
+    let record = RotationRecord::sign(body_after(log, revealed, next), revealed).unwrap();
+    let mut rotations = log.rotations.clone();
+    rotations.push(record);
+    KeyLog {
+        inception: log.inception.clone(),
+        rotations,
+    }
 }
 
 fn body_after(log: &KeyLog, revealed: &RootKey, next: &RootKey) -> Body {
@@ -496,7 +510,7 @@ fn a_log_is_not_extended_past_16_rotations() {
     let full = rotated(10, 16);
     let fifteen = full.prefix(15).unwrap();
     let more = fifteen.rotate_to(&plain(26), &plain(60).public()).unwrap();
-    let past = more.rotate_to(&plain(60), &plain(61).public()).unwrap();
+    let past = past_the_limit(&more, &plain(60), &plain(61));
 
     assert_eq!(fifteen.extended(full.after(15).to_vec()).unwrap(), full);
     assert!(matches!(
@@ -709,4 +723,23 @@ fn an_inception_record_alone_is_a_log_without_rotations() {
     assert_eq!(log, KeyLog::new(record.clone(), Vec::new()).unwrap());
     assert_eq!(log.root_seq(), 0);
     assert_eq!(log.current(), record.current());
+}
+
+#[test]
+fn a_log_takes_16_rotations_and_refuses_one_more() {
+    let full = rotated(10, 16);
+    let above = rotated(10, 17);
+
+    assert_eq!(
+        KeyLog::new(full.inception.clone(), full.rotations.clone()).unwrap(),
+        full
+    );
+    assert!(matches!(
+        KeyLog::new(above.inception.clone(), above.rotations.clone()),
+        Err(Error::InvalidKeyLog(LOG_TOO_LONG))
+    ));
+    assert!(matches!(
+        full.rotate_to(&plain(27), &plain(28).public()),
+        Err(Error::InvalidKeyLog(LOG_TOO_LONG))
+    ));
 }

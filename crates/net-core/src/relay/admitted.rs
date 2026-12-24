@@ -61,7 +61,12 @@ impl Body {
         bytes.extend_from_slice(&self.root_seq.to_be_bytes());
         bytes.extend_from_slice(&self.version.to_be_bytes());
         bytes.extend_from_slice(&self.signed_at.to_be_bytes());
-        bytes.extend_from_slice(&(self.nodes.len() as u16).to_be_bytes());
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "an admitted list has at most MAX_DEVICES nodes, which is 4096"
+        )]
+        let count = self.nodes.len() as u16;
+        bytes.extend_from_slice(&count.to_be_bytes());
         for node in &self.nodes {
             bytes.extend_from_slice(node.as_bytes());
         }
@@ -175,10 +180,8 @@ impl AdmittedList {
     /// The list in its fixed layout: the signed fields, then the signature behind its
     /// length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let signature = self.signature.to_canonical_bytes();
         let mut bytes = self.body.to_bytes();
-        bytes.extend_from_slice(&(signature.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&signature);
+        self.signature.write_framed(&mut bytes);
         bytes
     }
 
@@ -268,7 +271,12 @@ pub struct RelayPack {
 }
 
 fn put(bytes: &mut Vec<u8>, part: &[u8]) {
-    bytes.extend_from_slice(&(part.len() as u32).to_be_bytes());
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a part is a key log of at most 16 rotations or a list of at most 4096 nodes, far less than 4 GiB"
+    )]
+    let length = part.len() as u32;
+    bytes.extend_from_slice(&length.to_be_bytes());
     bytes.extend_from_slice(part);
 }
 

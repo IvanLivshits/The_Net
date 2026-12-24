@@ -53,17 +53,23 @@ fn invalid(reason: &'static str) -> Error {
     Error::InvalidShare(reason)
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "the array has 3 * KEY bytes and the ranges split it at KEY and at 2 * KEY, and a hash has 32 bytes, more than NONCE"
-)]
 fn cipher(shared: &[u8; KEY], ephemeral: &[u8; KEY], node: NodeId) -> (XChaCha20Poly1305, XNonce) {
     let mut material = Zeroizing::new([0u8; 3 * KEY]);
-    material[..KEY].copy_from_slice(shared);
-    material[KEY..2 * KEY].copy_from_slice(ephemeral);
-    material[2 * KEY..].copy_from_slice(node.as_bytes());
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the array has 3 * KEY bytes, and the ranges split it at KEY and at 2 * KEY"
+    )]
+    {
+        material[..KEY].copy_from_slice(shared);
+        material[KEY..2 * KEY].copy_from_slice(ephemeral);
+        material[2 * KEY..].copy_from_slice(node.as_bytes());
+    }
     let key = Zeroizing::new(hash(SHARE_SEAL, material.as_slice()));
     let mut nonce = [0u8; NONCE];
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the array has 3 * KEY bytes, and a hash has 32 bytes, more than NONCE"
+    )]
     nonce.copy_from_slice(&hash(SHARE_NONCE, &material[KEY..])[..NONCE]);
     (XChaCha20Poly1305::new((&*key).into()), XNonce::from(nonce))
 }
@@ -194,10 +200,8 @@ impl ShareMessage {
     }
 
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let signature = self.signature.to_canonical_bytes();
         let mut bytes = self.signed();
-        bytes.extend_from_slice(&(signature.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&signature);
+        self.signature.write_framed(&mut bytes);
         bytes
     }
 

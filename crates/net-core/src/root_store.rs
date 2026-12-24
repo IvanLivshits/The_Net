@@ -444,9 +444,8 @@ impl RootStore {
 
         self.refuse_revoked(proof.log(), node)?;
         devices.push(entry);
-        let written = replacing
-            .write(&issued::encode(&devices))
-            .and_then(|()| replacing.commit());
+        let bytes = self.devices_bytes(&devices)?;
+        let written = replacing.write(&bytes).and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
         self.keep_admitted(&root, proof.log());
         Ok(proof)
@@ -523,9 +522,8 @@ impl RootStore {
             cert.issued_at(),
             cert.name().clone(),
         ));
-        let written = replacing
-            .write(&issued::encode(&devices))
-            .and_then(|()| replacing.commit());
+        let bytes = self.devices_bytes(&devices)?;
+        let written = replacing.write(&bytes).and_then(|()| replacing.commit());
         written.map_err(|source| Error::WriteFile { path, source })?;
         self.promote_admitted(&log);
         Ok(true)
@@ -582,6 +580,20 @@ impl RootStore {
     pub fn devices(&self) -> Result<Vec<IssuedDevice>> {
         self.status()?;
         self.read_devices()
+    }
+
+    fn devices_bytes(&self, devices: &[IssuedDevice]) -> Result<Vec<u8>> {
+        issued::encode(devices).map_err(|reason| Error::InvalidDevicesFile {
+            path: self.dir.join(DEVICES),
+            reason,
+        })
+    }
+
+    fn bundle_bytes(&self, bundle: &RotationBundle) -> Result<Vec<u8>> {
+        bundle.encode().map_err(|reason| Error::InvalidBundleFile {
+            path: self.dir.join(BUNDLE),
+            reason,
+        })
     }
 
     fn read_devices(&self) -> Result<Vec<IssuedDevice>> {
