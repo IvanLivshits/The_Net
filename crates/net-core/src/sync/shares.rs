@@ -124,7 +124,8 @@ impl Syncer {
         let exchange = async {
             let (mut send, mut recv) = conn.open_bi().await.map_err(|_| CLOSED)?;
             let mut frame = vec![SHARE];
-            frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            let length = u16::try_from(bytes.len()).map_err(|_| SHARE_TOO_LARGE)?;
+            frame.extend_from_slice(&length.to_be_bytes());
             frame.extend_from_slice(&bytes);
             send.write_all(&frame).await.map_err(|_| CLOSED)?;
             send.finish().map_err(|_| CLOSED)?;

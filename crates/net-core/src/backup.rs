@@ -142,17 +142,20 @@ impl Backup {
             BackupMode::Phrase { test: true } => PHRASE_TEST,
         });
         bytes.extend_from_slice(&sealing.to_bytes());
-        bytes.extend_from_slice(&(log.len() as u32).to_be_bytes());
+        let length = u32::try_from(log.len()).map_err(|_| bad(TOO_LARGE))?;
+        bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(&log);
 
         let mut plain = Zeroizing::new(Vec::new());
         for key in [Some(&self.current), self.next.as_ref()] {
             let secret = key.map(RootKey::to_secret_bytes).unwrap_or_default();
-            plain.extend_from_slice(&(secret.len() as u16).to_be_bytes());
+            let length = u16::try_from(secret.len()).map_err(|_| bad(TOO_LARGE))?;
+            plain.extend_from_slice(&length.to_be_bytes());
             plain.extend_from_slice(&secret);
         }
         let sealed = sealing.seal(passphrase, &plain, &bytes)?;
-        bytes.extend_from_slice(&(sealed.len() as u32).to_be_bytes());
+        let length = u32::try_from(sealed.len()).map_err(|_| bad(TOO_LARGE))?;
+        bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(&sealed);
         let digest = hash(BACKUP_FILE, &bytes);
         bytes.extend_from_slice(&digest);

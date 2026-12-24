@@ -64,7 +64,7 @@ struct Kind {
 
 const LIST: Kind = Kind {
     service: SYNC,
-    limit: MAX_BYTES as usize,
+    limit: crate::fs::in_memory(MAX_BYTES),
     limit_time: PEER_TIMEOUT,
     nothing: NO_LIST,
     unexpected: UNEXPECTED,
@@ -73,7 +73,7 @@ const LIST: Kind = Kind {
 
 const BUNDLES: Kind = Kind {
     service: BUNDLE,
-    limit: bundle::MAX_BYTES as usize,
+    limit: crate::fs::in_memory(bundle::MAX_BYTES),
     limit_time: BUNDLE_TIMEOUT,
     nothing: NO_BUNDLE,
     unexpected: UNEXPECTED_BUNDLE,
@@ -277,7 +277,7 @@ impl Syncer {
     ) -> Outcome<()> {
         let own = self.own.bundle();
         let mine = u64::from(own.as_ref().map_or(0, |bundle| bundle.root_seq()));
-        let bytes = || own.as_ref().map(|bundle| bundle.encode());
+        let bytes = || own.as_ref().and_then(|bundle| bundle.encode().ok());
         let Some(bytes) = talked(&mut send, &mut recv, &BUNDLES, mine, bytes, opener).await? else {
             return Ok(());
         };

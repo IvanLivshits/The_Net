@@ -115,7 +115,12 @@ impl QuorumState {
         bytes.extend_from_slice(&self.root_seq.to_be_bytes());
         bytes.extend_from_slice(&self.set.to_be_bytes());
         bytes.push(self.threshold);
-        bytes.extend_from_slice(&(self.devices.len() as u16).to_be_bytes());
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a state has at most MAX_DEVICES devices, which is 254"
+        )]
+        let count = self.devices.len() as u16;
+        bytes.extend_from_slice(&count.to_be_bytes());
         for (node, x) in &self.devices {
             bytes.extend_from_slice(node.as_bytes());
             bytes.push(*x);
@@ -246,10 +251,8 @@ impl Request {
     }
 
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let signature = self.signature.to_canonical_bytes();
         let mut bytes = self.body().to_vec();
-        bytes.extend_from_slice(&(signature.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&signature);
+        self.signature.write_framed(&mut bytes);
         bytes
     }
 

@@ -5,6 +5,7 @@ use iroh::endpoint::{Connection, ReadError, ReadToEndError, RecvStream, SendStre
 use super::{CLOSED, FILE_POLL, Outcome, Stamp, Syncer, TIMED_OUT};
 use crate::{
     event::NetEvent,
+    fs::in_memory,
     id::NodeId,
     ping::PEER_TIMEOUT,
     relay::{
@@ -16,21 +17,23 @@ use crate::{
 pub(crate) const TOO_LARGE: &str = "the relay list and the address records are too large";
 pub(crate) const MALFORMED: &str = "the relay list or an address record is not well formed";
 
-pub(crate) const LIMIT: usize = 2 + MAX_LIST_BYTES as usize + 1 + MAX_KEYS * (1 + MAX_RECORD_BYTES);
+pub(crate) const LIMIT: usize =
+    2 + in_memory(MAX_LIST_BYTES) + 1 + MAX_KEYS * (1 + MAX_RECORD_BYTES);
 
 type Sent = (Option<RelayList>, Vec<AddressRecord>);
 
-pub(crate) fn encode(list: Option<&RelayList>, records: &[AddressRecord]) -> Vec<u8> {
+pub(crate) fn encode(list: Option<&RelayList>, records: &[AddressRecord]) -> Outcome<Vec<u8>> {
     let list = list.map(RelayList::to_canonical_bytes).unwrap_or_default();
-    let mut bytes = (list.len() as u16).to_be_bytes().to_vec();
+    let length = u16::try_from(list.len()).map_err(|_| TOO_LARGE)?;
+    let mut bytes = length.to_be_bytes().to_vec();
     bytes.extend_from_slice(&list);
-    bytes.push(records.len() as u8);
+    bytes.push(u8::try_from(records.len()).map_err(|_| TOO_LARGE)?);
     for record in records {
         let record = record.to_canonical_bytes();
-        bytes.push(record.len() as u8);
+        bytes.push(u8::try_from(record.len()).map_err(|_| TOO_LARGE)?);
         bytes.extend_from_slice(&record);
     }
-    bytes
+    Ok(bytes)
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Outcome<Sent> {
@@ -118,7 +121,7 @@ impl Syncer {
         opener: bool,
     ) -> Outcome<()> {
         let known = self.relays.known();
-        let mine = encode(known.list(), known.records());
+        let mine = encode(known.list(), known.records())?;
         let talking = async {
             let theirs = if opener {
                 let mut bytes = vec![RELAYS];

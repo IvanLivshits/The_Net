@@ -13,6 +13,7 @@ use crate::{
 const VERSION: u8 = 0x01;
 const MAX_CERT: u64 = 8 * 1024;
 const CUT_SHORT: &str = "the bytes end too early";
+const TOO_MANY: &str = "the bundle holds too many certificates";
 
 pub(crate) const MAX_BYTES: u64 =
     1 + device_proof::MAX_BYTES as u64 + 2 + MAX_DEVICES as u64 * (2 + MAX_CERT);
@@ -83,7 +84,11 @@ impl RotationBundle {
     /// Writes the bundle to `path`. A bundle that is stored there is replaced in one step,
     /// so a crash leaves the old bundle or the new one.
     pub fn store(&self, path: &Path) -> Result<()> {
-        let written = stage(path, &self.encode()).and_then(|tmp| promote(&tmp, path));
+        let bytes = self.encode().map_err(|reason| Error::InvalidBundleFile {
+            path: path.to_path_buf(),
+            reason,
+        })?;
+        let written = stage(path, &bytes).and_then(|tmp| promote(&tmp, path));
         written.map_err(|source| Error::WriteFile {
             path: path.to_path_buf(),
             source,
@@ -94,16 +99,15 @@ impl RotationBundle {
         self.certs.iter().find(|cert| cert.node() == node)
     }
 
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Outcome<Vec<u8>> {
         let mut bytes = vec![VERSION];
         self.log.encode_into(&mut bytes);
-        bytes.extend_from_slice(&(self.certs.len() as u16).to_be_bytes());
+        let count = u16::try_from(self.certs.len()).map_err(|_| TOO_MANY)?;
+        bytes.extend_from_slice(&count.to_be_bytes());
         for cert in &self.certs {
-            let cert = cert.to_canonical_bytes();
-            bytes.extend_from_slice(&(cert.len() as u16).to_be_bytes());
-            bytes.extend_from_slice(&cert);
+            cert.write_framed(&mut bytes);
         }
-        bytes
+        Ok(bytes)
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Outcome<Self> {
@@ -115,7 +119,7 @@ impl RotationBundle {
         let (count, mut rest) = rest.split_first_chunk::<2>().ok_or(CUT_SHORT)?;
         let count = usize::from(u16::from_be_bytes(*count));
         if count > MAX_DEVICES {
-            return Err("the bundle holds too many certificates");
+            return Err(TOO_MANY);
         }
 
         let mut certs = Vec::with_capacity(count);
@@ -185,7 +189,7 @@ mod tests {
         other.store(&path).unwrap();
         bundle.store(&path).unwrap();
 
-        assert_eq!(std::fs::read(&path).unwrap(), bundle.encode());
+        assert_eq!(std::fs::read(&path).unwrap(), bundle.encode().unwrap());
         assert_eq!(RotationBundle::load(&path).unwrap(), Some(bundle));
         assert_eq!(std::fs::read_dir(dir.file("")).unwrap().count(), 1);
     }
@@ -194,7 +198,7 @@ mod tests {
     fn a_file_that_is_not_a_bundle_is_refused_with_its_path() {
         let dir = TempDir::new("bundle-file-broken");
         let path = dir.file("node.bundle");
-        let mut cut = bundle().encode();
+        let mut cut = bundle().encode().unwrap();
         cut.pop();
 
         for (bytes, expected) in [
@@ -244,7 +248,7 @@ mod tests {
     fn the_bytes_round_trip() {
         let bundle = bundle();
 
-        let read = RotationBundle::decode(&bundle.encode()).unwrap();
+        let read = RotationBundle::decode(&bundle.encode().unwrap()).unwrap();
 
         assert_eq!(read, bundle);
         assert_eq!(read.log().root_seq(), 1);
@@ -255,7 +259,10 @@ mod tests {
     fn a_bundle_without_certificates_round_trips() {
         let bundle = RotationBundle::new(rotated().0, Vec::new());
 
-        assert_eq!(RotationBundle::decode(&bundle.encode()), Ok(bundle));
+        assert_eq!(
+            RotationBundle::decode(&bundle.encode().unwrap()),
+            Ok(bundle)
+        );
     }
 
     #[test]
@@ -283,12 +290,12 @@ mod tests {
             expected.extend_from_slice(&cert);
         }
 
-        assert_eq!(bundle.encode(), expected);
+        assert_eq!(bundle.encode().unwrap(), expected);
     }
 
     #[test]
     fn bytes_that_are_cut_or_extended_do_not_parse() {
-        let bytes = bundle().encode();
+        let bytes = bundle().encode().unwrap();
         let mut longer = bytes.clone();
         longer.push(0);
 
@@ -305,7 +312,7 @@ mod tests {
 
     #[test]
     fn an_unknown_version_and_a_broken_log_are_refused() {
-        let mut bytes = bundle().encode();
+        let mut bytes = bundle().encode().unwrap();
         bytes[0] = 0x02;
         assert_eq!(
             RotationBundle::decode(&bytes),
@@ -332,12 +339,14 @@ mod tests {
         )
         .unwrap();
         let stale = RotationBundle::new(log.clone(), vec![old]);
-        let mut changed = RotationBundle::new(log.clone(), vec![cert(&log, &root, 7)]).encode();
+        let mut changed = RotationBundle::new(log.clone(), vec![cert(&log, &root, 7)])
+            .encode()
+            .unwrap();
         let last = changed.len() - 1;
         changed[last] ^= 0x01;
 
         assert_eq!(
-            RotationBundle::decode(&stale.encode()),
+            RotationBundle::decode(&stale.encode().unwrap()),
             Err("a certificate does not verify with the key log")
         );
         assert!(RotationBundle::decode(&changed).is_err());

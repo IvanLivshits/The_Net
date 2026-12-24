@@ -160,18 +160,20 @@ impl RelaySecret {
     /// The new file is readable by its owner only. It holds the key with no passphrase, so
     /// a relay starts with no person at the machine. Someone who reads the file can sign
     /// address records of this relay.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the array has 1 + KEY_LENGTH bytes, and it is split at 1"
-    )]
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if let Some(secret) = Self::load(path)? {
             return Ok(secret);
         }
         let secret = Self::generate()?;
         let mut bytes = Zeroizing::new([0u8; 1 + KEY_LENGTH]);
-        bytes[0] = SECRET_FILE_VERSION;
-        bytes[1..].copy_from_slice(secret.0.as_bytes());
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the array has 1 + KEY_LENGTH bytes, and it is split at 1"
+        )]
+        {
+            bytes[0] = SECRET_FILE_VERSION;
+            bytes[1..].copy_from_slice(secret.0.as_bytes());
+        }
         create(path, bytes.as_slice()).map_err(|source| Error::WriteFile {
             path: path.to_path_buf(),
             source,
@@ -219,7 +221,12 @@ impl ListBody {
         bytes.extend_from_slice(self.person_id.as_bytes());
         bytes.extend_from_slice(&self.root_seq.to_be_bytes());
         bytes.extend_from_slice(&self.version.to_be_bytes());
-        bytes.push(self.keys.len() as u8);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a relay list has at most MAX_KEYS keys, which is 8"
+        )]
+        let count = self.keys.len() as u8;
+        bytes.push(count);
         for key in &self.keys {
             bytes.extend_from_slice(key.as_bytes());
         }
@@ -336,10 +343,8 @@ impl RelayList {
     /// The list in its fixed layout: the signed fields, then the signature behind its
     /// length. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let signature = self.signature.to_canonical_bytes();
         let mut bytes = self.body.to_bytes();
-        bytes.extend_from_slice(&(signature.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&signature);
+        self.signature.write_framed(&mut bytes);
         bytes
     }
 
@@ -407,6 +412,7 @@ impl RelayList {
 }
 
 const CUT_SHORT: &str = "the bytes end too early";
+const TOO_MANY_RECORDS: &str = "the file holds too many records";
 
 /// Where one relay is now: its addresses, signed by the key of the relay.
 ///
@@ -422,11 +428,16 @@ pub struct AddressRecord {
 }
 
 fn record_body(relay: &RelayKey, seq: u64, addresses: &[SocketAddr]) -> Vec<u8> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a record has at most MAX_ADDRESSES addresses, which is 4"
+    )]
+    let count = addresses.len() as u8;
     let mut bytes = Vec::with_capacity(MAX_RECORD_BYTES);
     bytes.push(RECORD_VERSION);
     bytes.extend_from_slice(relay.as_bytes());
     bytes.extend_from_slice(&seq.to_be_bytes());
-    bytes.push(addresses.len() as u8);
+    bytes.push(count);
     for address in addresses {
         match address.ip() {
             IpAddr::V4(ip) => {
@@ -654,7 +665,7 @@ impl OwnRelays {
         if let Some(list) = &self.list {
             written(list_file, &list.to_canonical_bytes())?;
         }
-        written(records_file, &encode_records(&self.records))
+        written(records_file, &encode_records(&self.records)?)
     }
 
     /// The relay list, if the device holds one.
@@ -735,14 +746,17 @@ impl OwnRelays {
     }
 }
 
-fn encode_records(records: &[AddressRecord]) -> Vec<u8> {
-    let mut bytes = vec![BOOK_VERSION, records.len() as u8];
+fn encode_records(records: &[AddressRecord]) -> Result<Vec<u8>> {
+    let invalid = Error::InvalidRelayRecord;
+    let count = u8::try_from(records.len()).map_err(|_| invalid(TOO_MANY_RECORDS))?;
+    let mut bytes = vec![BOOK_VERSION, count];
     for record in records {
         let record = record.to_canonical_bytes();
-        bytes.extend_from_slice(&(record.len() as u16).to_be_bytes());
+        let length = u16::try_from(record.len()).map_err(|_| invalid(TOO_MANY_RECORDS))?;
+        bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(&record);
     }
-    bytes
+    Ok(bytes)
 }
 
 fn decode_records(bytes: &[u8]) -> Result<Vec<AddressRecord>> {
@@ -752,7 +766,7 @@ fn decode_records(bytes: &[u8]) -> Result<Vec<AddressRecord>> {
         return Err(invalid("the version of the file is not known"));
     }
     if usize::from(count) > MAX_KEYS {
-        return Err(invalid("the file holds too many records"));
+        return Err(invalid(TOO_MANY_RECORDS));
     }
     let mut records = Vec::with_capacity(usize::from(count));
     for _ in 0..count {

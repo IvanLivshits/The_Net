@@ -279,7 +279,7 @@ fn the_old_current_key_signs_nothing_through_the_store_after_a_rotation() {
     refused(rotate(&store).unwrap_err());
     assert_eq!(
         read(store.dir.join("devices.list")).unwrap(),
-        crate::issued::encode(&before)
+        crate::issued::encode(&before).unwrap()
     );
 }
 

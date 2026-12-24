@@ -2026,7 +2026,7 @@ fn the_registry_lists_the_issued_devices_in_the_order_of_issue() {
     );
     assert_eq!(
         read(devices_file(&store)).unwrap(),
-        crate::issued::encode(&devices)
+        crate::issued::encode(&devices).unwrap()
     );
     assert!(!names(&store).iter().any(|name| name.ends_with(".tmp")));
     #[cfg(unix)]
@@ -2200,7 +2200,7 @@ fn a_full_registry_takes_no_more_devices() {
     let fill = |count: usize| {
         write(
             devices_file(&store),
-            crate::issued::encode(&vec![entry.clone(); count]),
+            crate::issued::encode(&vec![entry.clone(); count]).unwrap(),
         )
         .unwrap();
     };

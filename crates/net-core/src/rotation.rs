@@ -38,14 +38,11 @@ struct Body {
 
 impl Body {
     fn to_bytes(&self) -> Vec<u8> {
-        let revealed = self.revealed.to_canonical_bytes();
-        let mut bytes = Vec::with_capacity(104 + revealed.len());
-        bytes.push(RECORD_VERSION);
+        let mut bytes = vec![RECORD_VERSION];
         bytes.extend_from_slice(self.person_id.as_bytes());
         bytes.extend_from_slice(&self.seq.to_be_bytes());
         bytes.extend_from_slice(&self.previous);
-        bytes.extend_from_slice(&(revealed.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&revealed);
+        self.revealed.write_framed(&mut bytes);
         bytes.push(SHA256_ID);
         bytes.extend_from_slice(&self.next_digest);
         bytes
@@ -85,11 +82,20 @@ impl RotationRecord {
 
     /// The record in its fixed layout. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let signature = self.signature.to_canonical_bytes();
         let mut bytes = self.body.to_bytes();
-        bytes.extend_from_slice(&(signature.len() as u16).to_be_bytes());
-        bytes.extend_from_slice(&signature);
+        self.signature.write_framed(&mut bytes);
         bytes
+    }
+
+    pub(crate) fn write_framed(&self, bytes: &mut Vec<u8>) {
+        let record = self.to_canonical_bytes();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a rotation record has fixed fields, a public key of at most 1985 bytes and a signature of at most 3374 bytes"
+        )]
+        let length = record.len() as u16;
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&record);
     }
 
     /// Reads a record from the bytes that `to_canonical_bytes` returns.
@@ -178,11 +184,6 @@ impl From<InceptionRecord> for KeyLog {
     }
 }
 
-fn put(bytes: &mut Vec<u8>, part: &[u8]) {
-    bytes.extend_from_slice(&(part.len() as u16).to_be_bytes());
-    bytes.extend_from_slice(part);
-}
-
 fn field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let (length, rest) = bytes.split_first_chunk::<2>()?;
     rest.split_at_checked(usize::from(u16::from_be_bytes(*length)))
@@ -232,12 +233,15 @@ pub struct KeyLog {
 
 impl KeyLog {
     /// Verifies the rotations against the inception record and makes the log.
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the index comes from the enumeration of the same records"
-    )]
     pub fn new(inception: InceptionRecord, rotations: Vec<RotationRecord>) -> Result<Self> {
+        if rotations.len() > MAX_ROTATIONS {
+            return Err(Error::InvalidKeyLog(LOG_TOO_LONG));
+        }
         for (index, record) in rotations.iter().enumerate() {
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "the index comes from the enumeration of the same records"
+            )]
             record.follows(&State::of(&inception, &rotations[..index])?)?;
         }
         Ok(Self {
@@ -273,10 +277,15 @@ impl KeyLog {
     }
 
     pub(crate) fn encode_into(&self, bytes: &mut Vec<u8>) {
-        put(bytes, &self.inception.to_canonical_bytes());
-        bytes.extend_from_slice(&(self.rotations.len() as u16).to_be_bytes());
+        self.inception.write_framed(bytes);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a log has at most MAX_ROTATIONS rotations, which is 16"
+        )]
+        let count = self.rotations.len() as u16;
+        bytes.extend_from_slice(&count.to_be_bytes());
         for record in &self.rotations {
-            put(bytes, &record.to_canonical_bytes());
+            record.write_framed(bytes);
         }
     }
 
@@ -392,6 +401,9 @@ impl KeyLog {
     }
 
     pub(crate) fn rotate_to(&self, revealed: &RootKey, next: &RootPublicKey) -> Result<Self> {
+        if self.rotations.len() >= MAX_ROTATIONS {
+            return Err(Error::InvalidKeyLog(LOG_TOO_LONG));
+        }
         let state = State::of(&self.inception, &self.rotations)?;
         let body = Body {
             person_id: state.person_id,

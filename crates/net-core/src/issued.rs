@@ -55,10 +55,11 @@ impl IssuedDevice {
     }
 }
 
-pub(crate) fn encode(devices: &[IssuedDevice]) -> Vec<u8> {
+pub(crate) fn encode(devices: &[IssuedDevice]) -> Outcome<Vec<u8>> {
+    let count = u32::try_from(devices.len()).map_err(|_| TOO_MANY)?;
     let mut bytes = Vec::with_capacity(5 + devices.len() * 64);
     bytes.push(VERSION);
-    bytes.extend_from_slice(&(devices.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(&count.to_be_bytes());
     for device in devices {
         let name = device.name.as_str().as_bytes();
         bytes.extend_from_slice(device.node.as_bytes());
@@ -67,10 +68,10 @@ pub(crate) fn encode(devices: &[IssuedDevice]) -> Vec<u8> {
             DeviceRole::Limited(_) => LIMITED,
         });
         bytes.extend_from_slice(&device.issued_at.to_be_bytes());
-        bytes.push(name.len() as u8);
+        bytes.push(device.name.length());
         bytes.extend_from_slice(name);
     }
-    bytes
+    Ok(bytes)
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Outcome<Vec<IssuedDevice>> {
@@ -81,7 +82,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Outcome<Vec<IssuedDevice>> {
     let (count, mut rest) = rest.split_first_chunk::<4>().ok_or(CUT_SHORT)?;
     let count = u32::from_be_bytes(*count) as usize;
     if count > MAX_DEVICES {
-        return Err("the file holds too many devices");
+        return Err(TOO_MANY);
     }
 
     let mut devices = Vec::with_capacity(count);
@@ -97,6 +98,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Outcome<Vec<IssuedDevice>> {
 }
 
 const CUT_SHORT: &str = "the bytes end too early";
+const TOO_MANY: &str = "the file holds too many devices";
 
 fn entry(bytes: &[u8]) -> Outcome<(IssuedDevice, &[u8])> {
     let (node, rest) = bytes.split_first_chunk::<32>().ok_or(CUT_SHORT)?;
@@ -164,7 +166,7 @@ mod tests {
 
     #[test]
     fn the_layout_is_the_version_the_count_and_the_entries() {
-        let bytes = encode(&two());
+        let bytes = encode(&two()).unwrap();
 
         let mut expected = vec![0x01, 0, 0, 0, 2];
         expected.extend_from_slice(node(1).as_bytes());
@@ -177,25 +179,25 @@ mod tests {
         expected.extend_from_slice(&1_765_000_002u64.to_be_bytes());
         expected.push(0);
         assert_eq!(bytes, expected);
-        assert_eq!(encode(&[]), [0x01, 0, 0, 0, 0]);
+        assert_eq!(encode(&[]).unwrap(), [0x01, 0, 0, 0, 0]);
     }
 
     #[test]
     fn the_devices_come_back_in_the_order_of_the_file() {
-        assert_eq!(decode(&encode(&two())).unwrap(), two());
-        assert_eq!(decode(&encode(&[])).unwrap(), []);
+        assert_eq!(decode(&encode(&two()).unwrap()).unwrap(), two());
+        assert_eq!(decode(&encode(&[]).unwrap()).unwrap(), []);
     }
 
     #[test]
     fn a_name_of_64_bytes_fits() {
         let long = vec![device(1, &"n".repeat(64), DeviceRole::Full)];
 
-        assert_eq!(decode(&encode(&long)).unwrap(), long);
+        assert_eq!(decode(&encode(&long).unwrap()).unwrap(), long);
     }
 
     #[test]
     fn bytes_that_are_not_a_registry_are_refused_with_a_reason() {
-        let good = encode(&two());
+        let good = encode(&two()).unwrap();
         let changed = |at: usize, value: u8| {
             let mut bytes = good.clone();
             bytes[at] = value;
@@ -237,8 +239,8 @@ mod tests {
             .collect();
 
         assert_eq!(MAX_DEVICES, 4096);
-        assert_eq!(encode(&full).len() as u64, MAX_BYTES);
+        assert_eq!(encode(&full).unwrap().len() as u64, MAX_BYTES);
         assert_eq!(MAX_BYTES, 5 + 4096 * 106);
-        assert_eq!(decode(&encode(&full)).unwrap().len(), MAX_DEVICES);
+        assert_eq!(decode(&encode(&full).unwrap()).unwrap().len(), MAX_DEVICES);
     }
 }

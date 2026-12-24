@@ -6,6 +6,7 @@ use crate::{
     bundle::{self, RotationBundle},
     device_proof::{self, DeviceProof},
     error::{Error, Result},
+    fs::in_memory,
     id::NodeId,
     own::Own,
     registry::Registry,
@@ -21,8 +22,8 @@ const HEADER: u8 = 0x03;
 
 pub(crate) const MAX_KIT: usize = 3 * 4
     + device_proof::MAX_BYTES
-    + revocation::MAX_BYTES as usize
-    + bundle::MAX_BYTES as usize
+    + in_memory(revocation::MAX_BYTES)
+    + in_memory(bundle::MAX_BYTES)
     + 4
     + relays::LIMIT
     + 1
@@ -30,6 +31,7 @@ pub(crate) const MAX_KIT: usize = 3 * 4
 
 pub(crate) const NO_PROOF: &str = "the helper has no device proof";
 pub(crate) const CUT_SHORT: &str = "the bytes of the helper end too early";
+pub(crate) const TOO_LARGE: &str = "the kit is too large";
 pub(crate) const TRAILING: &str = "bytes follow the end";
 pub(crate) const NOT_A_PROOF: &str = "the proof of the helper is not valid";
 pub(crate) const FOREIGN_PROOF: &str = "the proof of the helper is for another node";
@@ -119,10 +121,16 @@ pub(crate) fn make(
 ) -> Result<Vec<u8>> {
     let proof = own.proof().ok_or(invalid(NO_PROOF))?;
     let list = registry.list().map(|list| list.to_canonical_bytes());
-    let bundle = own.bundle().map(|bundle| bundle.encode());
+    let bundle = own
+        .bundle()
+        .map(|bundle| bundle.encode())
+        .transpose()
+        .map_err(|_| invalid(TOO_LARGE))?;
     let share = own_share(own, &proof, key);
     let known = match known.list() {
-        Some(list) => relays::encode(Some(list), known.records()),
+        Some(list) => {
+            relays::encode(Some(list), known.records()).map_err(|_| invalid(TOO_LARGE))?
+        }
         None => Vec::new(),
     };
     encode(
@@ -147,7 +155,8 @@ fn encode(
 ) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for part in [&proof.to_canonical_bytes()[..], list, bundle, known] {
-        bytes.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        let length = u32::try_from(part.len()).map_err(|_| invalid(TOO_LARGE))?;
+        bytes.extend_from_slice(&length.to_be_bytes());
         bytes.extend_from_slice(part);
     }
     match share {
@@ -393,7 +402,7 @@ mod tests {
         let own = list(1, &[7, 9]);
 
         let records = [record(7, 2), record(9, 5), record(7, 3)];
-        let bytes = kit(&relays::encode(Some(&own), &records));
+        let bytes = kit(&relays::encode(Some(&own), &records).unwrap());
         assert!(bytes.len() <= MAX_KIT);
         let opened = open(&bytes, id(1), &key(2), &SESSION).unwrap();
         assert_eq!(opened.relays, Some(own.clone()));
@@ -403,11 +412,17 @@ mod tests {
         assert_eq!((opened.relays, opened.records), (None, Vec::new()));
 
         refused(&kit(b"junk"), BAD_RELAYS);
-        refused(&kit(&relays::encode(None, &[record(7, 2)])), BAD_RELAYS);
-        refused(&kit(&relays::encode(Some(&list(5, &[7])), &[])), BAD_RELAYS);
-        let unlisted = relays::encode(Some(&own), &[record(11, 1)]);
+        refused(
+            &kit(&relays::encode(None, &[record(7, 2)]).unwrap()),
+            BAD_RELAYS,
+        );
+        refused(
+            &kit(&relays::encode(Some(&list(5, &[7])), &[]).unwrap()),
+            BAD_RELAYS,
+        );
+        let unlisted = relays::encode(Some(&own), &[record(11, 1)]).unwrap();
         refused(&kit(&unlisted), BAD_RELAYS);
-        let mut forged = relays::encode(Some(&own), &[record(7, 2)]);
+        let mut forged = relays::encode(Some(&own), &[record(7, 2)]).unwrap();
         let last = forged.len() - 1;
         forged[last] ^= 1;
         refused(&kit(&forged), BAD_RELAYS);

@@ -153,13 +153,17 @@ fn the_frames_of_a_certificate_and_of_records_put_a_length_before_each_part() {
     let (first, second) = (first.to_canonical_bytes(), second.to_canonical_bytes());
 
     let framed = cert_frame(&cert);
-    let records = records_frame(log.rotations());
+    let records = records_frame(log.rotations()).unwrap();
 
     assert_eq!(framed[..2], (bytes.len() as u16).to_be_bytes());
     assert_eq!(framed[2..], bytes);
     assert_eq!(reissued_frame(None), [0x00]);
     assert_eq!(reissued_frame(Some(&cert)), [&[0x01][..], &framed].concat());
-    assert_eq!(records_frame(&[]), [0x00]);
+    assert_eq!(records_frame(&[]).unwrap(), [0x00]);
+    let most = vec![log.rotations()[0].clone(); 255];
+    assert_eq!(records_frame(&most).unwrap()[0], 255);
+    let above = vec![log.rotations()[0].clone(); 256];
+    assert_eq!(records_frame(&above), Err(NOT_RECORDS));
     assert_eq!(
         records,
         [
@@ -1266,7 +1270,7 @@ async fn the_lagging_dialer_gets_the_records_and_its_certificate_and_not_that_of
         got,
         [
             head_frame(Some(&Head::of(bundle.log()))),
-            records_frame(bundle.log().rotations()),
+            records_frame(bundle.log().rotations()).unwrap(),
             reissued_frame(bundle.cert_for(own)),
         ]
         .concat()
@@ -1296,7 +1300,7 @@ async fn the_lagging_acceptor_gets_the_records_and_its_certificate_and_not_that_
         got,
         [
             head_frame(Some(&Head::of(bundle.log()))),
-            records_frame(bundle.log().rotations()),
+            records_frame(bundle.log().rotations()).unwrap(),
             reissued_frame(bundle.cert_for(laptop)),
         ]
         .concat()
@@ -1659,7 +1663,7 @@ fn leading(branch: &[u8], records: Vec<u8>, reissued: Vec<u8>) -> Vec<u8> {
 }
 
 fn records_of(branch: &[u8]) -> Vec<u8> {
-    records_frame(rotated(ALICE, branch).0.rotations())
+    records_frame(rotated(ALICE, branch).0.rotations()).unwrap()
 }
 
 #[tokio::test]
@@ -1699,7 +1703,7 @@ async fn the_lagging_side_refuses_records_that_do_not_continue_its_log() {
     };
     let another_person = |own, _| {
         let cert = cert_with(ALICE, &[ROTATED], own);
-        let records = records_frame(rotated(BOB, &[ROTATED]).0.rotations());
+        let records = records_frame(rotated(BOB, &[ROTATED]).0.rotations()).unwrap();
         leading(&[ROTATED], records, reissued_frame(Some(&cert)))
     };
     let too_few = |_, _| leading(&[ROTATED, SECOND], records_of(&[ROTATED]), vec![0x00]);
@@ -1845,7 +1849,7 @@ async fn a_node_without_a_proof_that_names_an_older_head_gets_the_records_and_no
         got,
         [
             head_frame(Some(&Head::of(bundle.log()))),
-            records_frame(bundle.log().rotations()),
+            records_frame(bundle.log().rotations()).unwrap(),
             reissued_frame(None),
         ]
         .concat()

@@ -51,16 +51,22 @@ impl InceptionRecord {
 
     /// The record in its fixed layout. The bytes are the same on every machine.
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
-        let current = self.current.to_canonical_bytes();
-        let length = current.len() as u16;
-
-        let mut bytes = Vec::with_capacity(1 + 2 + current.len() + 1 + self.next_digest.len());
-        bytes.push(RECORD_VERSION);
-        bytes.extend_from_slice(&length.to_be_bytes());
-        bytes.extend_from_slice(&current);
+        let mut bytes = vec![RECORD_VERSION];
+        self.current.write_framed(&mut bytes);
         bytes.push(SHA256_ID);
         bytes.extend_from_slice(&self.next_digest);
         bytes
+    }
+
+    pub(crate) fn write_framed(&self, bytes: &mut Vec<u8>) {
+        let record = self.to_canonical_bytes();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "an inception record has 35 bytes and a public key of at most 1985 bytes"
+        )]
+        let length = record.len() as u16;
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(&record);
     }
 
     /// Reads a record from the bytes that `to_canonical_bytes` returns.

@@ -19,7 +19,7 @@ use crate::{
         sync_parent, write_new, write_synced,
     },
     id::NodeId,
-    issued::{self, IssuedDevice},
+    issued::IssuedDevice,
     passphrase::Passphrase,
     phrase::RecoveryPhrase,
     quorum::{CollectedShares, MAX_DEVICES, QuorumState},
@@ -420,9 +420,10 @@ impl RootStore {
             files.push((RELAYS, relays.to_canonical_bytes()));
         }
         if !devices.is_empty() {
-            files.push((DEVICES, issued::encode(&devices)));
+            files.push((DEVICES, self.devices_bytes(&devices)?));
         }
-        files.push((BUNDLE, RotationBundle::new(log.clone(), certs).encode()));
+        let bundle = RotationBundle::new(log.clone(), certs);
+        files.push((BUNDLE, self.bundle_bytes(&bundle)?));
 
         let staging = self.dir.join(STAGING);
         create_private_dir(&staging).map_err(|source| not_written(&staging, source))?;

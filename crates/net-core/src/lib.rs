@@ -1,6 +1,14 @@
 //! The core of The Net: nodes that find and reach each other by public key.
 
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::indexing_slicing)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )
+)]
 #![warn(missing_docs)]
 
 mod access;

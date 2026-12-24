@@ -384,7 +384,8 @@ async fn exchange(conn: &Connection, request: &[u8]) -> Outcome<[u8; GIVEN]> {
     let sending = async {
         let (mut send, recv) = conn.open_bi().await.map_err(|_| CLOSED)?;
         let mut frame = vec![SHARE_REQUEST];
-        frame.extend_from_slice(&(request.len() as u16).to_be_bytes());
+        let length = u16::try_from(request.len()).map_err(|_| REQUEST_TOO_LARGE)?;
+        frame.extend_from_slice(&length.to_be_bytes());
         frame.extend_from_slice(request);
         send.write_all(&frame).await.map_err(|_| CLOSED)?;
         send.finish().map_err(|_| CLOSED)?;

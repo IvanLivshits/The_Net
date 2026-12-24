@@ -76,14 +76,16 @@ impl Recipe {
         RootKey::hybrid_from_seeds(&ed25519, &ml_dsa)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the array has SEED + 4 bytes, and the two ranges split it at SEED"
-    )]
     fn share(&self, seed: &[u8; SEED], set: u32) -> Zeroizing<[u8; 32]> {
         let mut bytes = Zeroizing::new([0u8; SEED + 4]);
-        bytes[..SEED].copy_from_slice(seed);
-        bytes[SEED..].copy_from_slice(&set.to_be_bytes());
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "the array has SEED + 4 bytes, and the two ranges split it at SEED"
+        )]
+        {
+            bytes[..SEED].copy_from_slice(seed);
+            bytes[SEED..].copy_from_slice(&set.to_be_bytes());
+        }
         Zeroizing::new(hash(self.share, bytes.as_slice()))
     }
 

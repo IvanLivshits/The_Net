@@ -38,12 +38,18 @@ pub(crate) fn frame(context: &str, payload: &[u8]) -> Result<Vec<u8>> {
     if !valid(context) {
         return Err(Error::InvalidContext);
     }
-    Ok(join(context, payload))
+    let length = u8::try_from(context.len()).map_err(|_| Error::InvalidContext)?;
+    Ok(join(length, context, payload))
 }
 
 pub(crate) fn hash(tag: Tag, bytes: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update((tag.0.len() as u16).to_be_bytes());
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "`Tag::new` takes a text of 1 to 255 bytes"
+    )]
+    let length = tag.0.len() as u16;
+    hasher.update(length.to_be_bytes());
     hasher.update(tag.0);
     hasher.update(bytes);
     hasher.finalize().into()
@@ -53,8 +59,8 @@ const fn valid(context: &str) -> bool {
     !context.is_empty() && context.len() <= MAX_CONTEXT && context.is_ascii()
 }
 
-fn join(context: &str, payload: &[u8]) -> Vec<u8> {
-    let length = context.len() as u16;
+fn join(length: u8, context: &str, payload: &[u8]) -> Vec<u8> {
+    let length = u16::from(length);
 
     let mut message = Vec::with_capacity(2 + context.len() + payload.len());
     message.extend_from_slice(&length.to_be_bytes());

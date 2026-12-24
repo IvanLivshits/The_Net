@@ -411,7 +411,12 @@ async fn a_device_takes_a_newer_list_and_newer_records_from_a_device_of_its_pers
     .await;
 
     let newer = AddressRecord::sign(&secret(7), 4, &["198.51.100.7:443".parse().unwrap()]).unwrap();
-    send_relays(&third, &second, &encode(None, std::slice::from_ref(&newer))).await;
+    send_relays(
+        &third,
+        &second,
+        &encode(None, std::slice::from_ref(&newer)).unwrap(),
+    )
+    .await;
     until("the newer record reached the first device", || {
         first.own_relays().records().contains(&newer)
     })
@@ -440,17 +445,17 @@ async fn a_device_refuses_what_its_person_did_not_sign_and_what_is_not_newer() {
     let older = AddressRecord::sign(&secret(7), 2, &[at("198.51.100.7:443")]).unwrap();
     let same = AddressRecord::sign(&secret(7), 3, &[at("198.51.100.7:443")]).unwrap();
     for quiet in [
-        encode(Some(&old), &[]),
-        encode(None, &[unlisted]),
-        encode(None, &[older]),
-        encode(None, &[same]),
+        encode(Some(&old), &[]).unwrap(),
+        encode(None, &[unlisted]).unwrap(),
+        encode(None, &[older]).unwrap(),
+        encode(None, &[same]).unwrap(),
     ] {
         send_relays(&peer, &node, &quiet).await;
     }
 
     let stranger = World::new("net-sync-stranger");
     let foreign = stranger.list(&[7]);
-    send_relays(&peer, &node, &encode(Some(&foreign), &[])).await;
+    send_relays(&peer, &node, &encode(Some(&foreign), &[]).unwrap()).await;
     let failed = event(&mut events, |event| {
         matches!(event, NetEvent::OwnRelaySyncFailed { .. })
     })
@@ -469,7 +474,7 @@ async fn a_device_refuses_what_its_person_did_not_sign_and_what_is_not_newer() {
     let last = forged.len() - 1;
     forged[last] ^= 1;
     let forged = AddressRecord::from_canonical_bytes(&forged).unwrap();
-    send_relays(&peer, &node, &encode(None, &[forged])).await;
+    send_relays(&peer, &node, &encode(None, &[forged]).unwrap()).await;
     let failed = event(&mut events, |event| {
         matches!(event, NetEvent::OwnRelaySyncFailed { .. })
     })
@@ -542,7 +547,7 @@ async fn a_list_of_an_old_root_key_is_refused_after_a_rotation_also_with_a_highe
     .await
     .unwrap();
 
-    send_relays(&peer, &node, &encode(Some(&by_old_key), &[])).await;
+    send_relays(&peer, &node, &encode(Some(&by_old_key), &[]).unwrap()).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     assert_eq!(node.own_relays(), known);
@@ -598,8 +603,18 @@ async fn a_relay_that_leaves_the_list_is_dropped_by_each_running_device() {
     let files_hold = OwnRelays::load(&files.0, &files.1, &world.store.key_log().unwrap()).unwrap();
     assert_eq!(files_hold.records(), [kept.record(1)]);
 
-    send_relays(&second, &first, &encode(None, &[removed.record(9)])).await;
-    send_relays(&first, &second, &encode(None, &[removed.record(9)])).await;
+    send_relays(
+        &second,
+        &first,
+        &encode(None, &[removed.record(9)]).unwrap(),
+    )
+    .await;
+    send_relays(
+        &first,
+        &second,
+        &encode(None, &[removed.record(9)]).unwrap(),
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     for node in [&first, &second] {
         assert_eq!(node.own_relays().records(), [kept.record(1)]);

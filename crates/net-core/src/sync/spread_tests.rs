@@ -244,7 +244,7 @@ async fn a_node_gives_its_bundle_to_a_peer_that_names_a_lower_number() {
     let nothing = offer(&conn, BUNDLE, 0, &[]).await;
 
     assert_eq!(given.version, 1);
-    assert_eq!(given.rest.unwrap(), bundle.encode());
+    assert_eq!(given.rest.unwrap(), bundle.encode().unwrap());
     assert_eq!(same.version, 1);
     assert_eq!(same.rest.unwrap(), [0u8; 0]);
     assert_eq!(nothing.version, 0);
@@ -255,7 +255,7 @@ async fn a_node_gives_its_bundle_to_a_peer_that_names_a_lower_number() {
 async fn a_bundle_that_a_peer_sends_is_taken_only_if_it_is_good() {
     let world = World::new("bundle-refused");
     let good = bundle();
-    let mut cut = good.encode();
+    let mut cut = good.encode().unwrap();
     cut.pop();
     let own = world.rotated(None).await;
     let peer = world.rotated(None).await;
@@ -268,16 +268,26 @@ async fn a_bundle_that_a_peer_sends_is_taken_only_if_it_is_good() {
 
     for (claimed, bytes, reason) in [
         (1, Vec::new(), NO_BUNDLE),
-        (0, good.encode(), UNEXPECTED_BUNDLE),
+        (0, good.encode().unwrap(), UNEXPECTED_BUNDLE),
         (1, cut, BUNDLE_MALFORMED),
         (1, b"bundle".to_vec(), BUNDLE_MALFORMED),
-        (1, bundle_with(ALICE, &[FORK], &[]).encode(), OTHER_LOG),
         (
-            2,
-            bundle_with(ALICE, &[ROTATED, SECOND], &[]).encode(),
+            1,
+            bundle_with(ALICE, &[FORK], &[]).encode().unwrap(),
             OTHER_LOG,
         ),
-        (1, bundle_with(5, &[ROTATED], &[]).encode(), OTHER_LOG),
+        (
+            2,
+            bundle_with(ALICE, &[ROTATED, SECOND], &[])
+                .encode()
+                .unwrap(),
+            OTHER_LOG,
+        ),
+        (
+            1,
+            bundle_with(5, &[ROTATED], &[]).encode().unwrap(),
+            OTHER_LOG,
+        ),
     ] {
         let reply = offer(&conn, BUNDLE, claimed, &bytes).await;
 
@@ -286,7 +296,7 @@ async fn a_bundle_that_a_peer_sends_is_taken_only_if_it_is_good() {
         assert_eq!(own.rotation_bundle(), None);
     }
 
-    offer(&conn, BUNDLE, 1, &good.encode()).await;
+    offer(&conn, BUNDLE, 1, &good.encode().unwrap()).await;
     assert_eq!(
         rotation_event(&mut events).await,
         NetEvent::RotationBundleUpdated {

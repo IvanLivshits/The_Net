@@ -142,6 +142,16 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     builder.create(dir)
 }
 
+pub(crate) const fn in_memory(limit: u64) -> usize {
+    assert!(limit <= u32::MAX as u64);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the line before refuses a limit over u32::MAX, and the function runs only in the initializer of a constant, at compile time"
+    )]
+    let limit = limit as usize;
+    limit
+}
+
 pub(crate) fn read_secret(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut file = File::open(path)?;
     let length = file.metadata()?.len();
@@ -152,7 +162,13 @@ pub(crate) fn read_secret(path: &Path) -> io::Result<Zeroizing<Vec<u8>>> {
         ));
     }
 
-    let mut bytes = Zeroizing::new(vec![0u8; length as usize]);
+    let length = usize::try_from(length).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the file is too large for a key",
+        )
+    })?;
+    let mut bytes = Zeroizing::new(vec![0u8; length]);
     file.read_exact(&mut bytes)?;
     Ok(bytes)
 }
@@ -167,7 +183,9 @@ pub(crate) fn read_limited(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         ));
     }
 
-    let mut bytes = vec![0u8; length as usize];
+    let length = usize::try_from(length)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the file is too large"))?;
+    let mut bytes = vec![0u8; length];
     file.read_exact(&mut bytes)?;
     Ok(bytes)
 }
