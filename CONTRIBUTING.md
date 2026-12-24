@@ -44,6 +44,7 @@ Before the report or the pull request, one time:
 
 - Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. Run `npm --prefix app/ui run check` only if `app/` or the bridge changed.
 - If the full run fails: fix the cause, run only the failed tests until they pass, then run the full set one more time. A task gets at most two full runs. If a third is necessary, say why.
+- To count the places that a lint finds, run clippy on the whole workspace with all targets, with the feature `relay` on and with it off: `cargo clippy --workspace --all-targets` and `cargo clippy -p net-core --all-targets`. A count from one crate with its default features is not a count: it does not see the code behind the feature.
 
 A test that fails only sometimes: do not repeat the whole workspace and do not repeat its module. Run that one test by its exact name, 20 times, and report the count:
 
@@ -133,6 +134,7 @@ Three notes on the exceptions:
 - A test does not depend on an order of events that the network does not guarantee. It waits for the event or the state that it needs, never for a fixed time. One fixed wait is allowed: to show that nothing happened, because no event can say that. Such a wait is short, it has a fixed limit, and the name or the structure of the test says that the test waits for nothing to happen. It never assumes that a connection that was opened earlier is still open.
 - A test that waits says in one line what it waits for.
 - The tests of the command line derive keys with small Argon2id parameters: they set `NET_TEST_SMALL_RECOVERY=1`, which only a debug build reads. `RootStore::with_small_recovery` exists only in a debug build and is not part of the public API. The tests of the bridge of the app build their store with it, and the app itself reads no test variable. The integration tests of `net-core`, in `crates/net-core/tests`, build their store with it too. They run several nodes in one process, and each step of such a test uses what the step before it made. Nothing else may use it.
+- A shortcut that only the tests need does not exist in a release build: it is behind `#[cfg(test)]` or `#[cfg(debug_assertions)]`.
 - Tests are meaningful. A test that mocks a result and then asserts that same result is not a test.
 
 ## Reliability and security
@@ -141,6 +143,7 @@ Three notes on the exceptions:
 - Every wait for a reply from a peer has a timeout. Waiting for new connections or events may be unbounded.
 - Do not block the async runtime: no synchronous I/O or long computation inside `async` code without `spawn_blocking`.
 - Do not hold a lock across an `.await`.
+- A finding that another machine can cause stops the task: a panic, a wrong signed byte, a check that is skipped. Report it before any fix. It gets its own test, and that test fails before the fix.
 
 ## Dependencies
 
@@ -151,4 +154,11 @@ Three notes on the exceptions:
 
 ## Workflow
 
-- For a change that touches the public API or more than three files, agree on a plan before writing code.
+- Agree on a plan before writing code when one of these is true:
+  - The change touches the public API.
+  - The change touches a wire format, a signed format or a stored format. Such a change then comes with golden bytes.
+  - The change touches a consent of the person, or a server of another party.
+  - The change touches more than three files.
+  - The task says so.
+- Do not delete or move a file that you did not create, tracked or not. If the working tree holds a file that you do not know, leave it and name it in the report.
+- A report says plainly what was not run and what could not be checked.
