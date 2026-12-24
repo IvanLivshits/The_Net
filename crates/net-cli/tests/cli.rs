@@ -5831,6 +5831,25 @@ fn a_device_with_an_issued_proof_and_the_imported_relay_files_listens_and_the_ro
     });
 }
 
+#[cfg(feature = "relay")]
+#[test]
+fn a_command_that_writes_a_log_has_only_its_data_on_standard_output() {
+    let home = Home::with_a_phone("log-to-stderr");
+    let mut invite = home.root();
+    invite.env("RUST_LOG", "trace").args(["pair", "invite"]);
+    let invite = Running::start(invite);
+    invite.until("the invite is shown and the log has lines", |out, err| {
+        out.contains("tni_") && (out.contains("TRACE") || err.contains("TRACE"))
+    });
+
+    let out = invite.out();
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        matches!(lines[..], [line] if line.starts_with("tni_") && !line.contains(' ')),
+        "{out}"
+    );
+}
+
 #[cfg(windows)]
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 

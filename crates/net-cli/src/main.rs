@@ -74,6 +74,7 @@ const LOG_FILTER: &str = "warn,iroh_relay::server::http_server=off";
 async fn run() -> Result<()> {
     fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| LOG_FILTER.into()))
+        .with_writer(std::io::stderr)
         .init();
 
     let cli = Cli::parse();
