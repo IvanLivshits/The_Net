@@ -55,9 +55,15 @@ bridge commands and an event stream.
 - **Storage.** `locations.rs` (every path and file name), `fs.rs` (atomic writes, modes
   0600 and 0700), `open_dir.rs`, `paths.rs`, `running.rs` (the pause marker of a node).
 - **The running node and connections.** `node.rs` (the node, its events),
-  `connection.rs`, `peer.rs`, `hello.rs` (the hello handshake and catch-up), `access.rs`
-  (own devices only), `service.rs` (the service-byte dispatch after hello), `ping.rs`,
-  `probe.rs` (which own devices are online).
+  `connection.rs`, `peer.rs`, `hello.rs` (the hello handshake and catch-up),
+  `hello/friend.rs` (the hello with a device of a friend), `access.rs` (a peer is an own
+  device, a friend or unknown), `service.rs` (the service-byte dispatch after hello, and
+  who may use each service), `ping.rs`, `probe.rs` (which own devices are online).
+- **Friends.** `friend.rs` (the signed entry, the name, the result of a ping),
+  `friend/record.rs` (what a device stores for a friend, and the digest of the sync),
+  `friend/book.rs` (the list in memory and its files), `pair/friend.rs` (the ceremony),
+  `sync/friends.rs` (the sync between own devices), `node/friends.rs` (the API of the
+  node). [ADR 0012](adr/0012-friends.md) has the rules.
 - **Pairing.** `invite.rs` (the `tni_` invite, versions 1 and 2), `pair.rs` (the pairing
   protocol and the 6-digit code).
 - **Revocation.** `revocation.rs` (the append-only list).
@@ -70,7 +76,7 @@ bridge commands and an event stream.
   optional dependencies `iroh-relay` (with its `server` feature), `portmapper` and
   `rcgen`. The rest (the signed lists, the pinned TLS check, the address records, the
   probe, the sending half of the control channel) is always built.
-- **Sync.** `sync.rs` and `sync/{lend,packs,reach,relays,shares}.rs` — what travels
+- **Sync.** `sync.rs` and `sync/{friends,lend,packs,reach,relays,shares}.rs` — what travels
   between own devices after hello.
 - **Cross-cutting.** `config.rs` (`Discovery`: public / own-relay / local / off),
   `event.rs` (`NetEvent`, ~45 variants), `error.rs` (`Error`, the busiest file — every
@@ -106,8 +112,10 @@ All in `crates/net-cli/src`.
 
 Two separate byte namespaces. Do not mix them.
 
-**Hello-stream services** (`service.rs`), on a connection between two admitted own
-devices, after the hello handshake:
+**Hello-stream services** (`service.rs`), on a connection that the hello admitted. Each
+service names its audience in `service::audience`. Only the ping is for everyone that the
+hello admitted, so a friend gets the ping and nothing else. Each other service is for own
+devices only:
 
 | Byte | Name | What it carries |
 | --- | --- | --- |
@@ -118,6 +126,7 @@ devices, after the hello handshake:
 | 0x05 | share request | collecting a quorum share (needs approval on the holder) |
 | 0x06 | relays | the relay list and the address records |
 | 0x08 | reach | a device's report that it reached a relay from outside |
+| 0x0B | friends | the list of friends: one hash first, then digests, then only the records that the other side lacks |
 
 **The relay control channel** (`relay/control.rs`, ALPN `thenet/relay-control/0`), on an
 endpoint keyed by the relay key, for a relay on a machine without the root keys. It
@@ -141,10 +150,13 @@ Replies from the relay:
 | 0x03 | refused | the bytes are not valid, the pack is not accepted, the report does not match, or the request byte is unknown |
 
 The pairing protocol (`pair.rs`, ALPN `thenet/pair/0`) has its own small message bytes,
-separate from both tables above.
+separate from both tables above. The ceremony of two friends (`pair/friend.rs`) runs on
+it with message types of its own (0x08 to 0x0B) and its own proof role (0x04), so an
+invite for a friend pairs no device and an invite for a device makes nobody a friend.
 
 The acceptor never reveals its proof or its `PersonId` to a stranger: on a tie the dialer
-sends first. Hello is version 0x02.
+sends first. Hello is version 0x02. In the hello with a friend the acceptor checks the
+certificate of the dialer before it sends its own certificate, key log or revocation list.
 
 ## Storage
 
@@ -157,7 +169,8 @@ Files **next to the node key** (every device), named in `locations.rs`. Each sha
 node key's stem and has its own extension: `node.proof`, `node.revoked`, `node.bundle`,
 `node.share`, `node.services`, `node.relays`, `node.addresses`, `node.relay-key`,
 `node.relay-trust`, `node.relay-admitted`, `node.relay-revoked`, `node.relay-status`,
-`node.running.<pid>`, `node.guest.<id>`.
+`node.running.<pid>`, `node.guest.<id>`, and the directory `node.friends/` with one file
+`<person id>.friend` for each friend.
 
 Default locations come from `Locations` (`~/.thenet/node.key` and `~/.thenet/root`, with
 `NET_KEY_FILE` and `NET_ROOT_DIR`). Both `net-cli` and the bridge read them from the core,
@@ -171,8 +184,14 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 
 ## Invariants that must not break
 
-- **Access.** A node admits only devices of the same person (`access.rs`, `OwnDevices`).
-  A stranger learns nothing, not even the `PersonId`.
+- **Access.** A node admits only devices of the same person and devices of a friend
+  (`access.rs`). A stranger learns nothing, not even the `PersonId`. A friend gets only
+  the services whose audience is everyone, which is the ping. A new service is for own
+  devices only until `service::audience` says something else.
+- **Friends.** An entry of the list is signed by a device of the person with the full
+  role. The higher version wins, and at one version a removal wins. The revocation of the
+  signer is not checked, so friends stay when a device is revoked. A friend is stored only
+  after both persons confirmed the 6 digits.
 - **root_seq.** Every certificate and signed list is checked against the current root key
   number: a higher number is `UnknownRootSeq`, a lower one is `OutdatedRootSeq`.
 - **Revocation is append-only.** A newer revocation list holds every NodeId of the older
@@ -207,8 +226,9 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 ## Recipes
 
 - **A new hello-stream service.** Add a `const` in `service.rs` with the next unused
-  value (keep every existing one), handle it in the dispatch, write the sender, and keep
-  the test that an unknown service resets only its own stream.
+  value (keep every existing one), give it a line in `service::audience` (own devices
+  only, unless a friend must use it), handle it in the dispatch, write the sender, and
+  keep the test that an unknown service resets only its own stream.
 - **A new signed or stored format.** A `Body` with `to_canonical_bytes` /
   `from_canonical_bytes`, a new tag in `domain.rs`, signing and verifying by the root key
   (a list) or the relay key (an address record), explicit limits, and a golden test that
@@ -228,6 +248,9 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 - **A new bridge command.** Add it in `app/src-tauri`, list it in
   `capabilities/main.json` (the window gets no other permission), call it from the UI. A
   secret crosses once and is zeroized in Rust.
+- **A new screen of the app.** Its texts go to `app/ui/src/wording.ts`, its steps to a
+  reducer in `flow.ts`. A click test renders the whole app in jsdom with the bridge
+  replaced by a fake, as `Friends.test.tsx` does, and checks the screen after each click.
 - **A new file next to the key.** A `Locations::*_file` (the key stem plus a new
   extension), mode 0600, atomic write. `net device reset` removes it. A damaged file is an
   error.
