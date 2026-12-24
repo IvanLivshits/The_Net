@@ -232,6 +232,10 @@ pub struct KeyLog {
 
 impl KeyLog {
     /// Verifies the rotations against the inception record and makes the log.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the index comes from the enumeration of the same records"
+    )]
     pub fn new(inception: InceptionRecord, rotations: Vec<RotationRecord>) -> Result<Self> {
         for (index, record) in rotations.iter().enumerate() {
             record.follows(&State::of(&inception, &rotations[..index])?)?;

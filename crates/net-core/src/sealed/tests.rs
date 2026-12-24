@@ -359,3 +359,10 @@ fn errors_show_no_secret_and_no_passphrase() {
         assert!(!text.contains(&hex(&[1; 32])), "{text}");
     }
 }
+
+#[test]
+fn each_proper_prefix_of_a_sealed_file_is_refused() {
+    crate::short_input::each_proper_prefix_is_refused(&golden(), |prefix| {
+        open(prefix, &passphrase(), &Policy::cheap()).is_err()
+    });
+}

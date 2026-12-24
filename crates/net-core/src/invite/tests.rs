@@ -417,3 +417,20 @@ fn the_guest_token_is_a_tagged_hash_of_the_secret_and_stays_out_of_the_debug_for
     assert!(!debug.contains(token.as_str()));
     assert!(!debug.to_lowercase().contains("secret"));
 }
+
+#[test]
+fn each_proper_prefix_of_an_invite_is_refused() {
+    let forms = [
+        golden(),
+        golden().with_local(lan()),
+        golden().with_relay(&relay_key(), v4()).with_local(lan()),
+        golden().with_relay(&relay_key(), v6()).with_local(lan()),
+    ];
+
+    for invite in forms {
+        crate::short_input::each_proper_prefix_of_the_text_is_refused(
+            &invite.to_text(),
+            |prefix| Invite::parse(prefix).is_err(),
+        );
+    }
+}

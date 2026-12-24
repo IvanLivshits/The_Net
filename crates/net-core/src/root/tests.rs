@@ -776,3 +776,16 @@ fn the_secret_is_zeroized_on_drop() {
     zeroized_on_drop::<SigningKey>();
     zeroized_on_drop::<ml_dsa::SigningKey<MlDsa65>>();
 }
+
+#[test]
+fn each_proper_prefix_of_the_bytes_of_a_key_is_refused() {
+    for key in [RootKey::from_seed([7; 32]), hybrid()] {
+        crate::short_input::each_proper_prefix_is_refused(
+            &key.public().to_canonical_bytes(),
+            |prefix| RootPublicKey::from_canonical_bytes(prefix).is_err(),
+        );
+        crate::short_input::each_proper_prefix_is_refused(&key.to_secret_bytes(), |prefix| {
+            RootKey::from_secret_bytes(prefix).is_err()
+        });
+    }
+}

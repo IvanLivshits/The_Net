@@ -116,7 +116,7 @@ impl Sealing {
 
     pub(crate) fn from_bytes(bytes: &[u8; SEALING], policy: &Policy) -> Option<Self> {
         let [kdf, m0, m1, m2, m3, t0, t1, t2, t3, lanes, random @ ..] = bytes;
-        let (salt, nonce) = random.split_at(SALT);
+        let (salt, nonce) = random.split_at_checked(SALT)?;
         let cost = Cost {
             memory_kib: u32::from_be_bytes([*m0, *m1, *m2, *m3]),
             passes: u32::from_be_bytes([*t0, *t1, *t2, *t3]),
@@ -270,7 +270,7 @@ fn parse(bytes: &[u8]) -> Result<File<'_>> {
             "the passphrase hash is not Argon2id",
         ));
     }
-    let (salt, nonce) = random.split_at(SALT);
+    let (salt, nonce) = random.split_at_checked(SALT).ok_or_else(wrong_length)?;
     let (Ok(salt), Ok(nonce)) = (salt.try_into(), nonce.try_into()) else {
         return Err(wrong_length());
     };
@@ -279,8 +279,10 @@ fn parse(bytes: &[u8]) -> Result<File<'_>> {
     if bytes.len() != length(algorithm) {
         return Err(wrong_length());
     }
-    let (header, sealed) = bytes.split_at(PUBLIC_AT + algorithm.public_length());
-    let public = &header[PUBLIC_AT..];
+    let (header, sealed) = bytes
+        .split_at_checked(PUBLIC_AT + algorithm.public_length())
+        .ok_or_else(wrong_length)?;
+    let public = header.get(PUBLIC_AT..).ok_or_else(wrong_length)?;
 
     Ok(File {
         cost: Cost {

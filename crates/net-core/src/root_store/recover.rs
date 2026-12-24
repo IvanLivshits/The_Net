@@ -116,8 +116,9 @@ fn longest(kits: &[RecoveryKit]) -> Result<KeyLog> {
         if log.person_id() != first.person_id() {
             return Err(invalid(TWO_PERSONS));
         }
-        if kits[..place]
+        if kits
             .iter()
+            .take(place)
             .any(|other| log.conflicts_with(other.proof.log()))
         {
             return Err(invalid(LOGS_CONFLICT));
@@ -361,7 +362,7 @@ impl RootStore {
                 revoked.push(device.node());
             }
         }
-        let members: Vec<NodeId> = devices[1..].iter().map(IssuedDevice::node).collect();
+        let members: Vec<NodeId> = devices.iter().skip(1).map(IssuedDevice::node).collect();
 
         let seq = plan.log.root_seq().saturating_add(1);
         let quorum = plan

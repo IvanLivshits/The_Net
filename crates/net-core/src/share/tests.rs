@@ -354,3 +354,13 @@ fn a_file_that_holds_no_message_is_refused_and_a_missing_file_is_no_share() {
         Some(message)
     );
 }
+
+#[test]
+fn each_proper_prefix_of_a_message_is_refused() {
+    let (quorum, _) = Quorum::new(2, 1, 4);
+    let bytes = message(&quorum, 4, &device(3)).to_bytes();
+
+    crate::short_input::each_proper_prefix_is_refused(&bytes, |prefix| {
+        ShareMessage::from_bytes(prefix).is_err()
+    });
+}

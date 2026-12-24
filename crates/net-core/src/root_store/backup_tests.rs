@@ -549,3 +549,13 @@ fn a_backup_goes_to_a_new_file_and_comes_back_from_it() {
     assert_eq!(person, *info.person_id());
     assert_eq!(copy.key_log().unwrap().root_seq(), 1);
 }
+
+#[test]
+fn each_proper_prefix_of_a_backup_file_is_refused() {
+    crate::short_input::each_proper_prefix_is_refused(&encoded(&small()), |prefix| {
+        matches!(
+            Head::read(prefix, &Policy::cheap()),
+            Err(Error::InvalidBackupFile(_))
+        )
+    });
+}

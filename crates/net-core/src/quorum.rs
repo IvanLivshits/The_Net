@@ -71,8 +71,9 @@ impl QuorumState {
 
     fn checked(self) -> Result<Self> {
         let twice = |(place, (node, x)): (usize, &(NodeId, u8))| {
-            self.devices[..place]
+            self.devices
                 .iter()
+                .take(place)
                 .any(|(other, taken)| other == node || taken == x)
         };
         let bad = self.threshold < 2
@@ -124,8 +125,8 @@ impl QuorumState {
 
     pub(crate) fn encode_for(&self, test: bool) -> Vec<u8> {
         let mut bytes = self.encode();
-        if test {
-            bytes[0] = TEST_VERSION;
+        if test && let Some(first) = bytes.first_mut() {
+            *first = TEST_VERSION;
         }
         bytes
     }
@@ -174,8 +175,8 @@ impl QuorumState {
             }
         };
         let test = bytes.first() == Some(&TEST_VERSION);
-        if test {
-            bytes[0] = VERSION;
+        if test && let Some(first) = bytes.first_mut() {
+            *first = VERSION;
         }
         Ok(Some((Self::decode(&bytes)?, test)))
     }
@@ -547,6 +548,20 @@ mod tests {
         );
         std::fs::write(&path, state.encode_for(true)).unwrap();
         assert_eq!(QuorumState::load(&path).unwrap(), Some((state, true)));
+    }
+
+    #[test]
+    fn each_proper_prefix_of_a_state_file_is_refused() {
+        let state = QuorumState::new(2, 5, 3, &[node(3), node(4), node(5)]).unwrap();
+        let dir = TempDir::new("quorum-state-short");
+        let path = dir.file("quorum.state");
+
+        for bytes in [state.encode(), state.encode_for(true)] {
+            crate::short_input::each_proper_prefix_is_refused(&bytes, |prefix| {
+                std::fs::write(&path, prefix).unwrap();
+                matches!(QuorumState::load(&path), Err(Error::InvalidQuorumFile(_)))
+            });
+        }
     }
 
     #[test]
