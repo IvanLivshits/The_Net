@@ -7,13 +7,15 @@ use iroh::{
 
 use super::{CLOSED, Outcome, Syncer, TIMED_OUT};
 use crate::{
+    device_cert::DeviceCert,
     device_proof::DeviceProof,
     error::{Error, Result},
     event::NetEvent,
     friend::{
         Friend, FriendName,
-        book::{Change, MAX_FRIENDS},
+        book::{Change, MAX_RECORDS},
         record::{DIGEST_LENGTH, Digest, FriendRecord, MAX_RECORD},
+        signers::MAX_CERT,
     },
     hello::friend::now,
     id::NodeId,
@@ -54,6 +56,15 @@ pub(crate) fn records_frame(records: &[FriendRecord]) -> Outcome<Vec<u8>> {
     Ok(bytes)
 }
 
+pub(crate) fn certs_frame(certs: &[DeviceCert]) -> Outcome<Vec<u8>> {
+    let count = u16::try_from(certs.len()).map_err(|_| TOO_MANY)?;
+    let mut bytes = count.to_be_bytes().to_vec();
+    for cert in certs {
+        cert.write_framed(&mut bytes);
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn news(mine: &[Digest], theirs: &[Digest]) -> Vec<[u8; 32]> {
     let theirs: HashMap<[u8; 32], &Digest> = theirs
         .iter()
@@ -82,7 +93,7 @@ async fn array<const N: usize>(recv: &mut RecvStream) -> Outcome<[u8; N]> {
 
 async fn count(recv: &mut RecvStream) -> Outcome<usize> {
     let count = usize::from(u16::from_be_bytes(array(recv).await?));
-    match count > MAX_FRIENDS {
+    match count > MAX_RECORDS {
         true => Err(TOO_MANY),
         false => Ok(count),
     }
@@ -110,6 +121,16 @@ async fn record(recv: &mut RecvStream) -> Outcome<Vec<u8>> {
     let length = usize::try_from(u32::from_be_bytes(array(recv).await?));
     let length = length.ok().filter(|length| *length <= MAX_RECORD);
     let mut bytes = vec![0u8; length.ok_or(MALFORMED)?];
+    recv.read_exact(&mut bytes).await.map_err(|_| CLOSED)?;
+    Ok(bytes)
+}
+
+async fn cert(recv: &mut RecvStream) -> Outcome<Vec<u8>> {
+    let length = usize::from(u16::from_be_bytes(array(recv).await?));
+    if length > MAX_CERT {
+        return Err(MALFORMED);
+    }
+    let mut bytes = vec![0u8; length];
     recv.read_exact(&mut bytes).await.map_err(|_| CLOSED)?;
     Ok(bytes)
 }
@@ -170,7 +191,8 @@ impl Syncer {
         opener: bool,
     ) -> Outcome<()> {
         let mut taken = Taken::default();
-        let talking = self.talk_friends(&mut send, &mut recv, opener, &mut taken);
+        let trusted = self.registry.has_full_role(&peer);
+        let talking = self.talk_friends(&mut send, &mut recv, opener, (trusted, &mut taken));
         let talked = tokio::time::timeout(EXCHANGE_TIMEOUT, talking).await;
         if !matches!(talked, Ok(Ok(()))) {
             let _ = send.reset(CLOSED_STREAM.into());
@@ -191,7 +213,7 @@ impl Syncer {
         send: &mut SendStream,
         recv: &mut RecvStream,
         opener: bool,
-        taken: &mut Taken,
+        (trusted, taken): (bool, &mut Taken),
     ) -> Outcome<()> {
         let mine = self.friends.root();
         let theirs = if opener {
@@ -212,37 +234,54 @@ impl Syncer {
             let theirs = digests(recv).await?;
             write(send, &self.records_for(&held, &theirs)?).await?;
             send.finish().map_err(|_| CLOSED)?;
-            self.take_friends(recv, taken).await
+            self.take_friends(recv, trusted, taken).await
         } else {
             let theirs = digests(recv).await?;
             write(send, &digests_frame(&held)?).await?;
-            self.take_friends(recv, taken).await?;
+            self.take_friends(recv, trusted, taken).await?;
             write(send, &self.records_for(&held, &theirs)?).await?;
             send.finish().map_err(|_| CLOSED)
         }
     }
 
     fn records_for(&self, mine: &[Digest], theirs: &[Digest]) -> Outcome<Vec<u8>> {
-        let records: Vec<FriendRecord> = news(mine, theirs)
+        let friends = news(mine, theirs);
+        let records: Vec<FriendRecord> = friends
             .iter()
             .filter_map(|friend| self.friends.record(friend))
             .collect();
-        records_frame(&records)
+        let certs = certs_frame(&self.friends.signers_of(&friends))?;
+        Ok([certs, records_frame(&records)?].concat())
     }
 
-    async fn take_friends(&self, recv: &mut RecvStream, taken: &mut Taken) -> Outcome<()> {
-        let count = count(recv).await?;
-        if count == 0 {
-            return Ok(());
+    async fn take_signers(&self, recv: &mut RecvStream, own: &Arc<DeviceProof>) -> Outcome<()> {
+        for _ in 0..count(recv).await? {
+            let bytes = cert(recv).await?;
+            let (friends, own) = (self.friends.clone(), own.clone());
+            let learning = tokio::task::spawn_blocking(move || {
+                let cert = DeviceCert::from_canonical_bytes(&bytes).map_err(|_| MALFORMED)?;
+                friends.learn(cert, own.log())
+            });
+            learning.await.map_err(|_| NOT_CHECKED)??;
         }
+        Ok(())
+    }
+
+    async fn take_friends(
+        &self,
+        recv: &mut RecvStream,
+        trusted: bool,
+        taken: &mut Taken,
+    ) -> Outcome<()> {
         let proof = self.own.proof().ok_or(NOT_CHECKED)?;
-        for _ in 0..count {
+        self.take_signers(recv, &proof).await?;
+        for _ in 0..count(recv).await? {
             let bytes = record(recv).await?;
             let (friends, proof) = (self.friends.clone(), proof.clone());
             let taking = tokio::task::spawn_blocking(move || {
                 let record = FriendRecord::from_bytes(&bytes)?;
                 let friend = record.entry.friend();
-                let change = friends.take(record, proof.log())?;
+                let change = friends.take(record, proof.log(), trusted)?;
                 Ok::<_, &'static str>((friend, change))
             });
             match taking.await.map_err(|_| NOT_CHECKED)? {
@@ -306,16 +345,17 @@ impl Syncer {
 mod tests {
     use iroh::SecretKey;
 
-    use super::{digests_frame, news, records_frame, root_frame};
+    use super::{certs_frame, digests_frame, news, records_frame, root_frame};
     use crate::{
         device_proof::testing::proof_of,
         friend::{
             FriendEntry,
-            book::FriendBook,
+            book::{FriendBook, MAX_RECORDS},
             record::{DIGEST_LENGTH, FriendRecord, State},
         },
         id::NodeId,
         person::PersonId,
+        rotation::Tip,
     };
 
     const GOLDEN_ROOT_OF_NO_FRIENDS: &str =
@@ -337,22 +377,30 @@ mod tests {
         proof_of(1, NodeId::new(secret().public()))
     }
 
-    fn removed(friend: u8, version: u32) -> FriendRecord {
-        let own = own();
-        let friend = PersonId::from_bytes([friend; 32]);
+    fn book() -> FriendBook {
+        let book = FriendBook::default();
+        book.learn(own().cert().clone(), own().log()).unwrap();
+        book
+    }
+
+    fn removed_of(friend: [u8; 32], version: u32) -> FriendRecord {
+        let (own, friend) = (own(), PersonId::from_bytes(friend));
         FriendRecord {
             entry: FriendEntry::sign(&secret(), own.log().person_id(), friend, version, None, 7)
                 .unwrap(),
-            signer: own.cert().clone(),
             state: None,
         }
+    }
+
+    fn removed(friend: u8, version: u32) -> FriendRecord {
+        removed_of([friend; 32], version)
     }
 
     fn added(version: u32) -> FriendRecord {
         let own = own();
         let theirs = proof_of(5, NodeId::new(SecretKey::from_bytes(&[11; 32]).public()));
-        let mut state = State::new(theirs.log().clone());
-        state.see(theirs.cert().clone(), 7);
+        let mut state = State::new(&Tip::of(theirs.log()));
+        state.see(theirs.cert().node(), 7);
         FriendRecord {
             entry: FriendEntry::sign(
                 &secret(),
@@ -363,7 +411,6 @@ mod tests {
                 7,
             )
             .unwrap(),
-            signer: own.cert().clone(),
             state: Some(state),
         }
     }
@@ -373,10 +420,12 @@ mod tests {
         let book = FriendBook::default();
         let digests = [removed(0x22, 1).digest(), removed(0x33, 2).digest()];
         let records = [removed(0x22, 1), removed(0x33, 2)];
+        let cert = own().cert().clone();
 
         let root = root_frame(&book.root());
         let listed = digests_frame(&digests).unwrap();
         let sent = records_frame(&records).unwrap();
+        let signers = certs_frame(std::slice::from_ref(&cert)).unwrap();
 
         assert_eq!(hex(&root), GOLDEN_ROOT_OF_NO_FRIENDS);
         assert_eq!(root.len(), 33);
@@ -396,50 +445,68 @@ mod tests {
             ]
             .concat()
         );
+        let cert = cert.to_canonical_bytes();
+        let framed = u16::try_from(cert.len()).unwrap().to_be_bytes();
+        assert_eq!(signers, [&[0, 1][..], &framed, &cert].concat());
         assert_eq!(digests_frame(&[]).unwrap(), [0, 0]);
         assert_eq!(records_frame(&[]).unwrap(), [0, 0]);
+        assert_eq!(certs_frame(&[]).unwrap(), [0, 0]);
     }
 
     #[test]
-    fn two_devices_in_step_exchange_34_and_33_bytes_with_1024_friends() {
-        let (one, other) = (FriendBook::default(), FriendBook::default());
-        let own = own();
-        for index in 0..1024u32 {
-            let mut friend = [0xEE; 32];
-            friend[..4].copy_from_slice(&index.to_be_bytes());
-            let record = FriendRecord {
-                entry: FriendEntry::sign(
-                    &secret(),
-                    own.log().person_id(),
-                    PersonId::from_bytes(friend),
-                    1,
-                    None,
-                    7,
-                )
-                .unwrap(),
-                signer: own.cert().clone(),
-                state: None,
-            };
-            one.take(record.clone(), own.log()).unwrap();
-            other.take(record, own.log()).unwrap();
+    fn two_devices_in_step_exchange_34_and_33_bytes() {
+        let (one, other) = (book(), book());
+        for record in [removed(0x22, 1), removed(0x33, 2), added(1)] {
+            one.take(record.clone(), own().log(), true).unwrap();
+            other.take(record, own().log(), true).unwrap();
         }
 
         assert_eq!(one.root(), other.root());
+        assert_ne!(one.root(), book().root());
         assert_eq!(1 + root_frame(&one.root()).len(), 34);
         assert_eq!(root_frame(&other.root()).len(), 33);
-        assert_eq!(digests_frame(&one.digests()).unwrap().len(), 66_562);
         assert!(news(&one.digests(), &other.digests()).is_empty());
     }
 
     #[test]
+    fn the_digests_of_8192_records_take_532_482_bytes_and_one_more_is_too_many() {
+        let one = added(1).digest();
+
+        assert_eq!(MAX_RECORDS, 8192);
+        assert_eq!(
+            digests_frame(&vec![one; MAX_RECORDS]).unwrap().len(),
+            532_482
+        );
+        assert!(digests_frame(&vec![one; 65_536]).is_err());
+    }
+
+    #[test]
+    fn a_device_that_starts_with_no_friends_gets_one_certificate_and_small_records() {
+        let (full, empty) = (book(), book());
+        full.take(added(1), own().log(), true).unwrap();
+        full.take(removed(0x33, 2), own().log(), true).unwrap();
+
+        let friends = news(&full.digests(), &empty.digests());
+        let records: Vec<FriendRecord> = friends
+            .iter()
+            .filter_map(|friend| full.record(friend))
+            .collect();
+        let certs = certs_frame(&full.signers_of(&friends)).unwrap();
+        let sent = records_frame(&records).unwrap();
+
+        assert_eq!(certs.len(), 2 + 2 + own().cert().to_canonical_bytes().len());
+        assert_eq!(sent.len(), 2 + (4 + 270) + (4 + 180));
+    }
+
+    #[test]
     fn a_device_sends_only_the_friends_that_the_other_lacks_or_holds_older() {
-        let (ahead, behind) = (FriendBook::default(), FriendBook::default());
+        let (ahead, behind) = (book(), book());
         let own = own();
         for record in [removed(0x22, 1), removed(0x33, 2), added(1)] {
-            ahead.take(record, own.log()).unwrap();
+            ahead.take(record, own.log(), true).unwrap();
         }
         for record in [removed(0x22, 1), removed(0x33, 1), removed(0x44, 1)] {
-            behind.take(record, own.log()).unwrap();
+            behind.take(record, own.log(), true).unwrap();
         }
         let bob = *added(1).entry.friend().as_bytes();
 

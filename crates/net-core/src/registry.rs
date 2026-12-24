@@ -37,6 +37,7 @@ pub(crate) struct Open {
     pub(crate) person: Option<PersonId>,
     pub(crate) direction: Direction,
     friend: bool,
+    full: bool,
     conn: Connection,
 }
 
@@ -86,6 +87,7 @@ impl Registry {
         person: Option<PersonId>,
         direction: Direction,
         friend: bool,
+        full: bool,
     ) -> Option<Entry> {
         let mut state = self.state();
         if state.list.as_ref().is_some_and(|list| list.contains(&peer)) {
@@ -100,6 +102,7 @@ impl Registry {
                 person,
                 direction,
                 friend,
+                full,
                 conn: conn.clone(),
             },
         );
@@ -142,6 +145,14 @@ impl Registry {
             .filter(|open| !open.friend)
             .map(|open| (open.peer, open.conn.clone()))
             .collect()
+    }
+
+    pub(crate) fn has_full_role(&self, peer: &NodeId) -> bool {
+        let state = self.state();
+        state
+            .open
+            .values()
+            .any(|open| open.peer == *peer && open.full && !open.friend)
     }
 
     pub(crate) fn close_friend(&self, person: PersonId, keep: impl Fn(&NodeId) -> bool) {

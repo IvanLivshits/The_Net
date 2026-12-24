@@ -13,7 +13,7 @@ use crate::{
 pub struct Peer {
     node: NodeId,
     proof: Option<DeviceProof>,
-    friend: Option<FriendLevel>,
+    friend: Option<(PersonId, FriendLevel)>,
 }
 
 impl Peer {
@@ -25,17 +25,17 @@ impl Peer {
         }
     }
 
-    pub(crate) fn friend(node: NodeId, proof: DeviceProof, level: FriendLevel) -> Self {
+    pub(crate) fn friend(node: NodeId, person: PersonId, level: FriendLevel) -> Self {
         Self {
             node,
-            proof: Some(proof),
-            friend: Some(level),
+            proof: None,
+            friend: Some((person, level)),
         }
     }
 
     pub(crate) fn kin(&self) -> Kin {
         match (self.friend, &self.proof) {
-            (Some(level), _) => Kin::Friend(level),
+            (Some((_, level)), _) => Kin::Friend(level),
             (None, Some(_)) => Kin::Own,
             (None, None) => Kin::Open,
         }
@@ -44,7 +44,7 @@ impl Peer {
     /// The level of the friend, if the node is a device of a friend of the person and not
     /// a device of the person.
     pub fn friend_level(&self) -> Option<FriendLevel> {
-        self.friend
+        self.friend.map(|(_, level)| level)
     }
 
     /// The key of the node.
@@ -52,14 +52,16 @@ impl Peer {
         self.node
     }
 
-    /// The device proof of the node, if it sent one.
+    /// The device proof of the node, if it sent one. A device of a friend has none: the
+    /// node checks its certificate against the key log of the friend and keeps neither.
     pub fn proof(&self) -> Option<&DeviceProof> {
         self.proof.as_ref()
     }
 
-    /// The person that the node belongs to, if it sent a proof.
+    /// The person that the node belongs to, if it sent a proof or is a device of a friend.
     pub fn person(&self) -> Option<PersonId> {
-        self.proof.as_ref().map(|proof| proof.cert().person_id())
+        let own = self.proof.as_ref().map(|proof| proof.cert().person_id());
+        own.or(self.friend.map(|(person, _)| person))
     }
 }
 
@@ -93,7 +95,7 @@ mod tests {
         let proof = proof_for(node());
 
         let own = Peer::new(node(), Some(proof.clone()));
-        let friend = Peer::friend(node(), proof.clone(), FriendLevel::Guest);
+        let friend = Peer::friend(node(), proof.log().person_id(), FriendLevel::Guest);
 
         assert_eq!((own.kin(), own.friend_level()), (Kin::Own, None));
         assert_eq!(friend.kin(), Kin::Friend(FriendLevel::Guest));

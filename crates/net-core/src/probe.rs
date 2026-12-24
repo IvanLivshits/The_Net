@@ -167,10 +167,10 @@ pub(crate) async fn probe_one(
         .unwrap_or(Err(NO_ANSWER));
     match checked {
         Ok((status, own)) => {
-            if let Some(conn) = own {
+            if let Some((conn, entry)) = own {
                 tokio::spawn(async move {
                     syncer.offer_friends(conn.0.clone(), id).await;
-                    drop(conn);
+                    drop((entry, conn));
                 });
             }
             status
@@ -192,8 +192,8 @@ async fn check(
     relays: &Relays,
     hello: &Hello,
     id: NodeId,
-) -> Result<(ProbeStatus, Option<Closing>), &'static str> {
-    let (conn, _entry, own) = match greeted(endpoint, relays, hello, id).await? {
+) -> Result<(ProbeStatus, Option<(Closing, Entry)>), &'static str> {
+    let (conn, entry, own) = match greeted(endpoint, relays, hello, id).await? {
         Err(refusal) if refusal.is_catch_up() => greeted(endpoint, relays, hello, id).await?,
         outcome => outcome,
     }
@@ -210,7 +210,7 @@ async fn check(
         route: current_route(&conn.0),
         rtt,
     };
-    Ok((status, own.then_some(conn)))
+    Ok((status, own.then_some((conn, entry))))
 }
 
 pub(crate) async fn greeted(

@@ -14,6 +14,7 @@ use crate::{
 
 pub(crate) mod book;
 pub(crate) mod record;
+pub(crate) mod signers;
 
 pub use book::Friend;
 
@@ -242,9 +243,6 @@ impl FriendEntry {
     /// key of the log: an entry stays valid after a rotation. The check does not ask if
     /// the signer is revoked.
     pub fn verify(&self, cert: &DeviceCert, log: &KeyLog) -> Result<()> {
-        if self.owner != log.person_id() {
-            return Err(invalid(ANOTHER_OWNER));
-        }
         if cert.node() != self.signer {
             return Err(invalid(SIGNER_FOREIGN));
         }
@@ -253,6 +251,13 @@ impl FriendEntry {
             .map_err(|_| invalid(SIGNER_NOT_OWN))?;
         if *cert.role() != DeviceRole::Full {
             return Err(invalid(SIGNER_LIMITED));
+        }
+        self.signed_for(log.person_id())
+    }
+
+    pub(crate) fn signed_for(&self, owner: PersonId) -> Result<()> {
+        if self.owner != owner {
+            return Err(invalid(ANOTHER_OWNER));
         }
         let key: PublicKey = self.signer.endpoint_id();
         key.verify(

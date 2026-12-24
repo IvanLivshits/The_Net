@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 
-use super::{Body, CONTEXT, KeyLog, LOG_TOO_LONG, RotationRecord, State};
+use super::{Body, CONTEXT, KeyLog, LOG_TOO_LONG, RotationRecord, Tip};
 use crate::{
     domain::{ROTATION_PREV, hash},
     error::Error,
@@ -57,7 +57,7 @@ fn past_the_limit(log: &KeyLog, revealed: &RootKey, next: &RootKey) -> KeyLog {
 }
 
 fn body_after(log: &KeyLog, revealed: &RootKey, next: &RootKey) -> Body {
-    let state = State::of(&log.inception, &log.rotations).unwrap();
+    let state = Tip::of(log);
     Body {
         person_id: state.person_id,
         seq: state.seq + 1,

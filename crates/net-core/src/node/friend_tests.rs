@@ -8,7 +8,7 @@ use crate::{
     device_cert::{DeviceActions, DeviceCert, DeviceRole},
     device_proof::{
         DeviceProof,
-        testing::{list_with, proof_of},
+        testing::{ROTATED, list_with, proof_of, proof_with},
     },
     error::Error,
     event::{Events, NetEvent},
@@ -706,4 +706,87 @@ async fn a_check_of_the_own_devices_brings_the_friends_in_step_in_both_direction
     );
     has_friends(&laptop, &["Bob", "Carol"]).await;
     has_friends(&alice, &["Bob", "Carol"]).await;
+}
+
+fn copy_of(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for file in std::fs::read_dir(from).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_friend_that_rotated_its_root_key_is_accepted_and_a_device_with_the_old_log_is_refused() {
+    let world = World::new("friend-rotated");
+    let alice = world.device(ALICE).await;
+    let key = world.dir.file("bob.key");
+    let identity = Identity::load_or_create(&key).unwrap();
+    let id = identity.id();
+    let setup = |proof, dir: &str| Setup {
+        proof: Some(proof),
+        list: None,
+        friends_dir: Some(world.dir.file(dir)),
+    };
+    let bob = world
+        .node(identity, setup(proof_of(BOB, id), "friends"))
+        .await;
+    befriend(&alice, &bob, "Bob", "Alice").await;
+    bob.close().await;
+    copy_of(&world.dir.file("friends"), &world.dir.file("old"));
+    let held = |node: &Node| node.syncer.friends.state_of(person(BOB)).unwrap();
+    let before = held(&alice);
+
+    let identity = Identity::load_or_create(&key).unwrap();
+    let rotated = proof_with(BOB, &[ROTATED], id);
+    let bob = world
+        .node(identity, setup(rotated.clone(), "friends"))
+        .await;
+    assert!(answers(&bob, ALICE).await);
+
+    assert_eq!(
+        (before.root_seq, before.tip),
+        (0, proof_of(BOB, id).log().tip())
+    );
+    assert_eq!(
+        (held(&alice).root_seq, held(&alice).tip),
+        (1, rotated.log().tip())
+    );
+    assert!(answers(&alice, BOB).await);
+    let stale = Identity::generate();
+    let proof = proof_of(BOB, stale.id());
+    let stale = world.node(stale, setup(proof, "old")).await;
+    assert_eq!(names(&stale), ["Alice"]);
+    assert!(!answers(&stale, ALICE).await);
+    assert_eq!(held(&alice).root_seq, 1);
+}
+
+#[tokio::test]
+async fn an_own_device_takes_a_removal_and_no_friend_from_a_device_with_the_limited_role() {
+    const NOTHING_MORE: Duration = Duration::from_millis(300);
+    let world = World::new("friend-from-limited");
+    let (alice, bob) = (world.device(ALICE).await, world.device(BOB).await);
+    let carol = world.device(CAROL).await;
+    befriend(&alice, &bob, "Bob", "Alice").await;
+    befriend(&alice, &carol, "Carol", "Alice").await;
+    alice.remove_friend(person(CAROL)).await.unwrap();
+    let identity = Identity::generate();
+    let proof = Some(limited(ALICE, &identity));
+    let tablet = world.node(identity, Setup::with(proof)).await;
+    let own = within(tablet.dial(alice.id())).await.unwrap();
+    has_friends(&tablet, &["Bob"]).await;
+    drop(own);
+    let laptop = world.device(ALICE).await;
+
+    let _limited = within(laptop.dial(tablet.id())).await.unwrap();
+    eventually("the laptop did not take the removal", || {
+        laptop.syncer.friends.digests().len() == 1
+    })
+    .await;
+    tokio::time::sleep(NOTHING_MORE).await;
+
+    assert!(laptop.friends().is_empty());
+    let _full = within(laptop.dial(alice.id())).await.unwrap();
+    has_friends(&laptop, &["Bob"]).await;
+    assert!(answers(&laptop, BOB).await);
 }

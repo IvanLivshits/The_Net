@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     access::{Kin, NO_PROOF, admit},
-    device_cert::DeviceCert,
+    device_cert::{DeviceCert, DeviceRole},
     device_proof::DeviceProof,
     event::Direction,
     friend::book::FriendBook,
@@ -210,6 +210,8 @@ impl Hello {
                 person,
                 streams.direction,
                 peer.friend_level().is_some(),
+                peer.proof()
+                    .is_some_and(|proof| *proof.cert().role() == DeviceRole::Full),
             )
             .ok_or(Refusal::Rejected {
                 person,
