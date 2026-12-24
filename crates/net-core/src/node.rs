@@ -441,6 +441,7 @@ impl Node {
                 self.endpoint.clone(),
                 self.relays.clone(),
                 self.hello.clone(),
+                self.syncer.clone(),
                 id,
             )
         })

@@ -372,7 +372,7 @@ async fn ask(
             outcome => Ok(outcome),
         }
     };
-    let (conn, _entry) = tokio::time::timeout(crate::probe::ONE_LIMIT, connecting)
+    let (conn, _entry, _own) = tokio::time::timeout(crate::probe::ONE_LIMIT, connecting)
         .await
         .unwrap_or(Err(NO_ANSWER))?
         .map_err(|refusal| refusal_reason(&refusal))?;

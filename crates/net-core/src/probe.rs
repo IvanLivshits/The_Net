@@ -15,6 +15,7 @@ use crate::{
     ping::ping,
     registry::Entry,
     relay::net::Relays,
+    sync::Syncer,
 };
 
 pub(crate) const AT_ONCE: usize = 8;
@@ -158,12 +159,24 @@ pub(crate) async fn probe_one(
     endpoint: Endpoint,
     relays: Arc<Relays>,
     hello: Arc<Hello>,
+    syncer: Arc<Syncer>,
     id: NodeId,
 ) -> ProbeStatus {
-    tokio::time::timeout(ONE_LIMIT, check(&endpoint, &relays, &hello, id))
+    let checked = tokio::time::timeout(ONE_LIMIT, check(&endpoint, &relays, &hello, id))
         .await
-        .unwrap_or(Err(NO_ANSWER))
-        .unwrap_or_else(ProbeStatus::Offline)
+        .unwrap_or(Err(NO_ANSWER));
+    match checked {
+        Ok((status, own)) => {
+            if let Some(conn) = own {
+                tokio::spawn(async move {
+                    syncer.offer_friends(conn.0.clone(), id).await;
+                    drop(conn);
+                });
+            }
+            status
+        }
+        Err(reason) => ProbeStatus::Offline(reason),
+    }
 }
 
 pub(crate) struct Closing(pub(crate) Connection);
@@ -179,8 +192,8 @@ async fn check(
     relays: &Relays,
     hello: &Hello,
     id: NodeId,
-) -> Result<ProbeStatus, &'static str> {
-    let (conn, _entry) = match greeted(endpoint, relays, hello, id).await? {
+) -> Result<(ProbeStatus, Option<Closing>), &'static str> {
+    let (conn, _entry, own) = match greeted(endpoint, relays, hello, id).await? {
         Err(refusal) if refusal.is_catch_up() => greeted(endpoint, relays, hello, id).await?,
         outcome => outcome,
     }
@@ -193,10 +206,11 @@ async fn check(
             rtt = second;
         }
     }
-    Ok(ProbeStatus::Online {
+    let status = ProbeStatus::Online {
         route: current_route(&conn.0),
         rtt,
-    })
+    };
+    Ok((status, own.then_some(conn)))
 }
 
 pub(crate) async fn greeted(
@@ -204,14 +218,16 @@ pub(crate) async fn greeted(
     relays: &Relays,
     hello: &Hello,
     id: NodeId,
-) -> Result<Result<(Closing, Entry), Refusal>, &'static str> {
+) -> Result<Result<(Closing, Entry, bool), Refusal>, &'static str> {
     let address = relays.dial_address(id).await.map_err(|_| NO_ANSWER)?;
     let conn = endpoint
         .connect(address, ALPN)
         .await
         .map_err(|_| NO_ANSWER)?;
     let conn = Closing(conn);
-    Ok(greet(&conn.0, hello).await.map(|(_, entry)| (conn, entry)))
+    Ok(greet(&conn.0, hello)
+        .await
+        .map(|(peer, entry)| (conn, entry, peer.friend_level().is_none())))
 }
 
 async fn timed_ping(conn: &Connection, seq: u32) -> Result<Duration, &'static str> {

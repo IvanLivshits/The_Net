@@ -20,6 +20,7 @@ use crate::{
     pair::{LIFETIME, PairFailure, friend::FriendHosting},
     person::PersonId,
     ping::ping,
+    probe::ProbeStatus,
     revocation::RevocationList,
     root::RootKey,
     service::{BUNDLE, FRIENDS, REACH, RELAYS, SHARE, SHARE_REQUEST, SYNC, UNKNOWN_SERVICE},
@@ -684,4 +685,25 @@ async fn a_stranger_that_names_a_friend_gets_no_certificate_no_key_log_and_no_li
     assert!(rest.is_empty(), "{} bytes", rest.len());
     within(conn.closed()).await;
     assert!(ping(&conn, 1).await.is_err());
+}
+
+#[tokio::test]
+async fn a_check_of_the_own_devices_brings_the_friends_in_step_in_both_directions() {
+    let world = World::new("friend-probe");
+    let (alice, bob) = (world.device(ALICE).await, world.device(BOB).await);
+    let (laptop, carol) = (world.device(ALICE).await, world.device(CAROL).await);
+    befriend(&alice, &bob, "Bob", "Alice").await;
+    befriend(&carol, &laptop, "Alice", "Carol").await;
+    assert_eq!(names(&alice), ["Bob"]);
+    assert_eq!(names(&laptop), ["Carol"]);
+
+    let probes = within(alice.probe(&[laptop.id()], LIMIT)).await;
+
+    assert!(
+        matches!(probes[0].status(), ProbeStatus::Online { .. }),
+        "{:?}",
+        probes[0].status()
+    );
+    has_friends(&laptop, &["Bob", "Carol"]).await;
+    has_friends(&alice, &["Bob", "Carol"]).await;
 }
