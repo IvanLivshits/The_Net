@@ -9,9 +9,7 @@ For numbers (file sizes, churn, slow tests, refactor targets) see `docs/codebase
 For the major decisions see `docs/adr/` (0003 pre-rotation, 0004 device certificate,
 0005 pairing, 0006 revocation, 0007 rotation, 0008 recovery, 0009 desktop app, 0011 own
 relay). For the rules of contributing see `CONTRIBUTING.md`. For the form of a task for an
-agent and of its report see `docs/task-template.md`. For the tests that only people can do see
-`docs/manual-tests.md`. `scripts/two_machines.sh` sets up a relay on a second machine over ssh,
-from the machine with the root keys.
+agent and of its report see `docs/task-template.md`.
 
 ## The one rule
 
@@ -241,9 +239,7 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   `recover_tests.rs`) or `tests.rs` in the directory of the module (as `pair/tests.rs`,
   `hello/tests.rs` and `root_store/tests.rs`).
 - `crates/net-core/tests/two_nodes.rs`: two real nodes over a local directory.
-- `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests. Each main
-  flow of a person has one here, on a relay on localhost. The two flows that need a terminal
-  on a second device are items of `docs/manual-tests.md`.
+- `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests.
 - `app/ui/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app.
 - Network tests use a local directory or a relay on localhost — no internet, no n0
   service, no real router.

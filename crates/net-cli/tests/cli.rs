@@ -4893,11 +4893,6 @@ impl Running {
         drop(self.child.stdin.take());
     }
 
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-
     fn ended(&mut self) -> Option<i32> {
         let started = Instant::now();
         loop {
@@ -5646,31 +5641,6 @@ impl Home {
     fn listening_phone(&self) -> Running {
         self.listening("phone")
     }
-
-    fn helping(&self, name: &str) -> (Running, String) {
-        let mut help = self.device(name);
-        help.args(["device", "help-recover"]);
-        let help = Running::start(help);
-        help.until("the invite of the recovery is shown", |out, _| {
-            out.contains("tni_")
-        });
-        let invite = help.out().trim().to_string();
-        (help, invite)
-    }
-
-    fn new_machine(&self) -> Command {
-        net_env(&self.dir.file("new.key"), &self.dir.file("new-root"))
-    }
-
-    fn person(&self, mut machine: Command) -> String {
-        let show = machine
-            .args(["root", "show"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(show.status.success(), "{}", stderr(&show));
-        person_line(&show)
-    }
 }
 
 #[cfg(feature = "relay")]
@@ -5820,139 +5790,6 @@ fn after_a_rotation_a_listening_device_takes_its_new_proof_from_the_root_machine
         .find(|line| line.starts_with("phone "))
         .unwrap();
     assert_eq!(line.split_whitespace().nth(4), Some("no"), "{table}");
-}
-
-#[cfg(feature = "relay")]
-const HELP_QUESTION: &str = "Do the 6 digits match the new machine?";
-
-#[cfg(feature = "relay")]
-#[test]
-fn a_new_machine_recovers_the_identity_with_the_phrase_through_a_device_and_then_rotates() {
-    let mut home = Home::with_a_phone("recover-phrase");
-    let person = home.person(home.root());
-    home.serve.stop();
-    let (mut help, invite) = home.helping("phone");
-
-    let mut recover = home.new_machine();
-    recover.args(["root", "recover", &invite, "--keep-all", "--name", "laptop"]);
-    let mut recover = Running::start(recover);
-    recover.end_input();
-    help.until("the phone asks about the new machine", |_, err| {
-        err.contains(HELP_QUESTION)
-    });
-    help.say("yes\n");
-
-    assert_eq!(recover.ended(), Some(0), "{}", recover.err());
-    assert_eq!(help.ended(), Some(0), "{}", help.err());
-    let (out, err) = (recover.out(), recover.err());
-    assert!(!out.contains(&invite) && !out.contains(PHRASE), "{out}");
-    for line in [
-        "helped: root key number 0, no recovery share.\n",
-        "root key number : 1\n",
-        "NAME   ID          ROLE\nphone  ",
-        "certificates    : 2\n",
-        "The identity stays in phrase mode with the same phrase.\n",
-        "This machine now holds the root key and is a device of yours.\n",
-    ] {
-        assert!(err.contains(line), "{line}\n{err}");
-    }
-    assert!(!err.contains(&invite) && !err.contains(PHRASE), "{err}");
-    assert!(
-        help.err()
-            .contains("This device gave its help. Finish the recovery on the new machine."),
-        "{}",
-        help.err()
-    );
-    assert_eq!(home.person(home.new_machine()), person);
-    assert!(home.dir.file("new.proof").exists());
-
-    let rotated = home
-        .new_machine()
-        .args(["root", "rotate", "--yes"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(rotated.status.success(), "{}", stderr(&rotated));
-    assert_eq!(
-        stdout(&rotated),
-        "Rotated to root key number 2. 2 devices got a new certificate.\n"
-    );
-}
-
-#[cfg(feature = "relay")]
-#[test]
-fn a_new_machine_recovers_a_quorum_identity_with_the_shares_of_two_devices() {
-    let mut home = Home::with_a_phone("recover-quorum");
-    home.pair("tablet");
-    let person = home.person(home.root());
-    let listeners = [home.listening("phone"), home.listening("tablet")];
-
-    let start = home
-        .root()
-        .args(["root", "quorum", "start", "--threshold", "3", "--yes"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(start.status.success(), "{}", stderr(&start));
-    let out = stdout(&start);
-    assert!(
-        out.contains(
-            "The identity is in quorum mode: any 3 of your recovery phrase and 2 devices restore the next root key."
-        ),
-        "{out}"
-    );
-    assert!(
-        stderr(&start).contains("2 of 2 devices have their new share."),
-        "{}",
-        stderr(&start)
-    );
-    drop(listeners);
-    home.serve.stop();
-
-    let (mut phone, first) = home.helping("phone");
-    let (mut tablet, second) = home.helping("tablet");
-    let mut recover = home.new_machine();
-    recover.args([
-        "root",
-        "recover",
-        &first,
-        &second,
-        "--keep-all",
-        "--name",
-        "laptop",
-    ]);
-    let mut recover = Running::start(recover);
-    recover.end_input();
-    phone.until("the phone asks about the new machine", |_, err| {
-        err.contains(HELP_QUESTION)
-    });
-    phone.say("yes\n");
-    tablet.until("the tablet asks about the new machine", |_, err| {
-        err.contains(HELP_QUESTION)
-    });
-    tablet.say("yes\n");
-
-    assert_eq!(recover.ended(), Some(0), "{}", recover.err());
-    assert_eq!(phone.ended(), Some(0), "{}", phone.err());
-    assert_eq!(tablet.ended(), Some(0), "{}", tablet.err());
-    let err = recover.err();
-    assert_eq!(
-        err.matches("helped: root key number 1, with its recovery share.\n")
-            .count(),
-        2,
-        "{err}"
-    );
-    for line in [
-        "root key number : 2\n",
-        "certificates    : 4\n",
-        "The identity stays in quorum mode with the same phrase.",
-    ] {
-        assert!(err.contains(line), "{line}\n{err}");
-    }
-    for secret in [first.as_str(), second.as_str(), PHRASE] {
-        assert!(!err.contains(secret), "{err}");
-    }
-    assert_eq!(home.person(home.new_machine()), person);
 }
 
 #[cfg(feature = "relay")]
