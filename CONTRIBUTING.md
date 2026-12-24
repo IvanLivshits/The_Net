@@ -115,10 +115,9 @@ The lints of clippy are set one time for each workspace, in `[workspace.lints.cl
 | Every wait for a reply from a peer has a timeout. | A peer that is silent must not hold a node. | By review. |
 | Do not add `.clone()` just to satisfy the borrow checker. Try borrowing first. | A clone hides who owns the data. | By review. |
 
-Three notes on the exceptions:
+Two notes on the exceptions:
 
 - The settings of clippy allow `unwrap()`, `expect()`, `panic!` and `dbg!` in tests. They do not cover a helper outside a test function in a file under `tests/`, so each such file has one `#![expect]` at its top.
-- `tauri::command` makes an item with `unreachable!()` next to each async command that takes a reference. Only an attribute on the crate covers that item, so the bridge has one `#![expect(clippy::unreachable)]` in `main.rs`. In the bridge this one lint finds nothing, and the rule is by review there.
 - When a function passes 100 lines, split it. Add an `#[expect]` only when a split makes the code worse, for example one `match` with an arm for each command.
 
 ## Testing
