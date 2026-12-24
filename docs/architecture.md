@@ -329,7 +329,7 @@ A node checks a certificate that it receives in three steps. The bytes parse. Th
 The access policy follows the proof of the node:
 
 - A node with a proof admits the devices of its person and the devices of its friends. The head of the peer must name the `PersonId` of the node or of a friend, and the peer must then show a valid certificate. [ADR 0012](adr/0012-friends.md) gives the rules of a friend.
-- In the hello with a friend, each side says which key log number and which revocation list version of the other person it holds. The dialer then sends the records that the acceptor lacks, its certificate and its newer revocation list. The acceptor checks them and only then sends its own.
+- In the hello with a friend, each side says which key log number and which revocation list version of the other person it holds. The dialer then sends the key log record with that number, the records after it, its certificate and its newer revocation list. The acceptor holds only the hash of that record. It checks the record against the hash, each later record against the one before it, and the certificate and the list with the key of the last record. Only then it sends its own.
 - A node accepts only a certificate of the current root key of its own key log. A device that missed a rotation has another head, so it does not reach this check: it catches up first.
 - A node without a proof is open and admits every peer.
 - A node applies the policy to the head first and checks the certificate second. A peer that names another person is rejected with the code 2 before it shows a certificate. The `PersonId` in the event `PeerRejected` is then the one that the peer named, and the node did not check it.

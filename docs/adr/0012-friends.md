@@ -12,7 +12,7 @@ The shared relay of two persons (task 4.2.1) is not done. A friend with a relay 
 
 - A friend is a person: a `PersonId`, with a name that I give. Each device of that person with a valid certificate is accepted. A second device of a friend needs no new ceremony.
 - A friend has a level of access, one byte. This version has one level, the guest (`0x01`). A guest gets an answer to a ping and nothing more.
-- A person has at most 1024 friends. A removed friend keeps its place in the count, because its removal is an entry. A place never becomes free.
+- A person has at most 4096 friends. A removal is an entry too, and it does not count toward the 4096. A device holds at most 8192 records, friends and removals together, and it takes at most 4096 removals of persons that it does not hold. A removal of a friend that the device holds is always taken. A record never goes away.
 
 ### The rule of access
 
@@ -31,7 +31,7 @@ The shared relay of two persons (task 4.2.1) is not done. A friend with a relay 
   - the time of the signature (8)
   - the `NodeId` of the signer (32) and the signature (64)
 - The device that makes the entry signs it with its node key (Ed25519), over the bytes before the signature with the tag `thenet/friend-entry/v1`.
-- A device takes an entry only if three things are true. The owner is its own person. The signer shows a certificate of that person with the full role. The signature is good. The device checks the certificate against the key log at the root key number that the certificate names. So an entry stays valid after a rotation of the root key.
+- A device takes an entry only if three things are true. The owner is its own person. The device holds a certificate of the signer, of that person and with the full role. The signature is good. The device checks the certificate one time, when it first gets it, against the key log at the root key number that the certificate names. So an entry stays valid after a rotation of the root key.
 - A device with the limited role adds no friend and removes no friend. It takes the entries of the other devices, and it can ping.
 - The entry with the higher version wins. At one version a removal wins. Two entries of one version and one state: the smaller bytes win, so each device keeps the same one.
 - An addition uses the version after the one that the device holds. There is no upper limit below the largest number of 4 bytes. At that number a removal is still possible, and it is final.
@@ -39,23 +39,45 @@ The shared relay of two persons (task 4.2.1) is not done. A friend with a relay 
 
 ### What a device stores for a friend
 
-- One file for each friend, in a directory next to the node key (`node.friends/<person id>.friend`). The file holds the entry and the certificate of its signer. For a friend that is not removed it also holds the state: the key log of the friend, at most 8 certificates of devices of the friend, and the newest revocation list of the friend that the device knows. Each certificate has the time when the device last saw it.
-- When a ninth certificate comes, the device keeps the 8 that connected last. A certificate that the friend revoked, or that is not valid under the key log of the friend, is dropped first, before the count.
-- A record with hybrid root keys and one device is about 9.3 kB. With 8 devices it is about 34 kB. With 16 rotations, 8 devices and a revocation list of 1024 devices it is about 158 kB. The format allows 246,144 bytes.
+A device holds only what a device of the friend cannot show again. The device of a friend shows its key log record, its certificate and its revocation list at each hello.
+
+- One file for each friend, in a directory next to the node key (`node.friends/<person id>.friend`). Its bytes are, in this order:
+  - the version of the format, `0x01`
+  - the length of the entry (2) and the entry
+  - `0x00` for a removal, and the file ends here. `0x01` for a friend.
+  - the number of the root key of the friend (4) and the hash of the newest record of its key log (32)
+  - the count of devices (1, at most 8), and for each the `NodeId` (32) and the time when a device of mine last saw it (8)
+  - the version of the revocation list that this device checked itself (8)
+  - the count of revoked `NodeId`s (2, at most 1024) and the `NodeId`s (32 each), sorted, each one time
+- The device holds no key log, no certificate and no signed revocation list of the friend.
+- The certificate of the signer of an entry is a certificate of an own device. The device holds each such certificate one time, in `node.friends/<node id>.signer`, and the entry names it by the `NodeId` of the signer. A file of a friend whose signer has no such file is refused when the node starts.
+- When a ninth device comes, the device keeps the 8 that connected last. A device that the friend revoked is dropped first, before the count.
+- A friend with one device takes 270 bytes with the name "Bob", and at most 331 with the longest name. With 8 devices it takes 550 bytes. A removal takes 180 bytes. Each revoked device of the friend adds 32 bytes, so the largest record is 33,379 bytes. A certificate of a signer with hybrid root keys is about 3.5 kB, one time for each own device that signed.
 
 ### The sync between own devices
 
-- Service `0x0B`, for own devices only. Each side sends one hash over its whole list (the tag is `thenet/friend-digest/v1`). When the two are equal, the exchange ends: 34 bytes one way and 33 the other, also with 1024 friends.
-- When they differ, each side sends one digest of 65 bytes for each friend. A digest holds the friend, a hash of the entry, its version and state, the number of the key log, the version of the revocation list and a hash of the certificates. That is 66,562 bytes for 1024 friends. Then each side sends only the records that the other side lacks or holds older.
-- A device takes each record alone, with the same checks as above. A change goes on to the other own devices that are connected. A device that learns of a removal closes its connections to the devices of that person.
+- Service `0x0B`, for own devices only. Each side sends one hash over its whole list (the tag is `thenet/friend-digest/v1`). When the two are equal, the exchange ends: 34 bytes one way and 33 the other, with any number of friends.
+- When they differ, each side sends one digest of 65 bytes for each record. A digest holds the friend, a hash of the entry, its version and state, the number of the root key of the friend, a hash of the revoked `NodeId`s and a hash of the `NodeId`s of the devices. That is 532,482 bytes for 8192 records. Then each side sends the certificates of the signers of the records that it is about to send, each one time, and then only the records that the other side lacks or holds older.
+- A device takes each certificate and each record alone. A certificate must be valid under its own key log and have the full role. An entry is checked as above.
+- Nothing in a record proves what it says about the friend: the hash of the key log, the devices and the revoked `NodeId`s have no signature of the friend. So a device takes these only from an own device with the full role. From a device with the limited role it takes a removal, and a newer entry of a friend that it holds already. It takes no new friend from such a device.
+- What a device takes about a friend from an own device:
+  - A higher number of the root key with its hash replaces the held one, and the revoked `NodeId`s start again. A lower number changes nothing. The same number with another hash changes nothing.
+  - The revoked `NodeId`s of the same number of the root key are added to the held ones. A revoked `NodeId` is never taken away, except when the root key of the friend changes: a certificate of an older root key is not valid then.
+  - The devices are joined, each with its latest time.
+  - The version of the revocation list is not taken. Each device holds the version that it checked itself by the signature, so a wrong version from another device cannot keep the real list out.
+- A change goes on to the other own devices that are connected. A device that learns of a removal closes its connections to the devices of that person.
 - The exchange starts after each hello of a dial between own devices, and after each probe of an own device. The app connects own devices only with the probe of the device list, on the root machine. So a change reaches another device of the person when the root machine next checks its devices: when its main screen opens, or with "Check again". Nothing pushes a change to a device that is not connected.
+- One exchange has 120 seconds. A device that starts with nothing gets at most 8192 digests and 4096 friends: about 0.5 MB of digests and 1.2 MB of records with one device each.
 
 ### The hello with a friend
 
 - The two heads go first, as between own devices. The acceptor sends its head only if the dialer named its own person or a friend.
-- Then each side says which key log number and which revocation list version of the other person it holds.
-- The dialer then sends the records of its key log that the acceptor lacks, its certificate and its revocation list if the acceptor holds an older one. The acceptor checks them: the log must continue the log that it holds, the certificate must name the TLS peer and be valid, and the list must not name that device. Only then the acceptor sends the same three things of its own.
-- A device that a friend revoked is refused when the list is known. A device of a friend learns the list from each device of the friend that it meets.
+- Then each side says which number of the root key and which revocation list version of the other person it holds. A side that sees in the head that the friend rotated says version 0, because its revoked `NodeId`s start again.
+- The dialer then sends four things. The record of its key log with the number that the acceptor holds: the inception record for number 0, a rotation record for a later number. The records after it, if it rotated. Its certificate. Its revocation list, if the acceptor holds an older version.
+- The acceptor checks them in this order. The first record must have the hash that the acceptor holds. Each later record must follow the one before it: the next number, the hash of the record before it, the key that the record before it committed to, and the signature of that key. The last record must have the hash that the head named. The certificate must name the TLS peer and the person, and the key of the last record must have signed it. The list must have the signature of the same key. Only then the acceptor holds the new hash and the revoked `NodeId`s, and sends the same four things of its own.
+- A device whose key log is older than the held number is refused. A device with another record at the held number is refused. Nothing that a refused hello showed is stored.
+- A device that a friend revoked is refused when its `NodeId` is among the held ones. A device of a friend brings the list at each hello where the other side holds an older version.
+- With hybrid root keys one side shows 5,493 bytes when the friend never rotated: 2,024 more than with a full key log on the other side. It shows 8,937 bytes after a rotation that the other side knows, and 10,960 with one rotation that the other side does not know.
 
 ### The ceremony
 
@@ -81,6 +103,8 @@ The shared relay of two persons (task 4.2.1) is not done. A friend with a relay 
 
 - On real networks a ping of a friend works only while both persons use the public services and neither has a relay of their own. A node on own relays dials only its own relays, and a friend is on none of them. Task 4.2.1 changes this.
 - An entry is signed with a node key, which is Ed25519 only. The root key is a hybrid. The [threat model](../threat-model.md) says what follows.
-- The version of an entry has no limit that a stolen device cannot reach, and the count of 1024 has no way back. The threat model says what one stolen device with the full role can do with them.
+- The version of an entry has no limit that a stolen device cannot reach, and the count of records has no way back. The threat model says what one stolen device with the full role can do with them.
+- A device takes the hash of the key log of a friend from another own device with the full role and does not check it. The threat model says what a stolen device with the full role can do with that, and what closes it.
+- The peer of a connection to a friend has no device proof: `Peer::proof` gives nothing for it, and `Peer::person` gives the person.
 - A person who lost every device and recovers on a new machine gets the list of friends back only from a device that still holds it. The recovery kit does not carry it.
 - The tests of the screens need a document to click in. `jsdom` is a new development dependency of `app/ui`. It is not in the app that a person installs.

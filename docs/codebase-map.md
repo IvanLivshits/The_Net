@@ -61,7 +61,9 @@ bridge commands and an event stream.
   who may use each service), `ping.rs`, `probe.rs` (which own devices are online).
 - **Friends.** `friend.rs` (the signed entry, the name, the result of a ping),
   `friend/record.rs` (what a device stores for a friend, and the digest of the sync),
-  `friend/book.rs` (the list in memory and its files), `pair/friend.rs` (the ceremony),
+  `friend/book.rs` (the list in memory and its files), `friend/signers.rs` (the
+  certificates of the own devices that signed an entry, each held one time),
+  `pair/friend.rs` (the ceremony),
   `sync/friends.rs` (the sync between own devices), `node/friends.rs` (the API of the
   node). [ADR 0012](adr/0012-friends.md) has the rules.
 - **Pairing.** `invite.rs` (the `tni_` invite, versions 1 and 2), `pair.rs` (the pairing
@@ -126,7 +128,7 @@ devices only:
 | 0x05 | share request | collecting a quorum share (needs approval on the holder) |
 | 0x06 | relays | the relay list and the address records |
 | 0x08 | reach | a device's report that it reached a relay from outside |
-| 0x0B | friends | the list of friends: one hash first, then digests, then only the records that the other side lacks. A dial and a probe of an own device both start it |
+| 0x0B | friends | the list of friends: one hash first, then digests, then the certificates of the signers and only the records that the other side lacks. What a record says about the friend is taken only from a device with the full role. A dial and a probe of an own device both start it |
 
 **The relay control channel** (`relay/control.rs`, ALPN `thenet/relay-control/0`), on an
 endpoint keyed by the relay key, for a relay on a machine without the root keys. It
@@ -156,7 +158,9 @@ invite for a friend pairs no device and an invite for a device makes nobody a fr
 
 The acceptor never reveals its proof or its `PersonId` to a stranger: on a tie the dialer
 sends first. Hello is version 0x02. In the hello with a friend the acceptor checks the
-certificate of the dialer before it sends its own certificate, key log or revocation list.
+certificate of the dialer before it sends its own certificate, key log record or revocation
+list. A node holds no key log of a friend: it holds the hash of the newest record, and the
+device of the friend shows that record and each later one (`rotation::Tip`).
 
 ## Storage
 
@@ -170,7 +174,8 @@ node key's stem and has its own extension: `node.proof`, `node.revoked`, `node.b
 `node.share`, `node.services`, `node.relays`, `node.addresses`, `node.relay-key`,
 `node.relay-trust`, `node.relay-admitted`, `node.relay-revoked`, `node.relay-status`,
 `node.running.<pid>`, `node.guest.<id>`, and the directory `node.friends/` with one file
-`<person id>.friend` for each friend.
+`<person id>.friend` for each friend and one file `<node id>.signer` for each own device
+that signed an entry.
 
 Default locations come from `Locations` (`~/.thenet/node.key` and `~/.thenet/root`, with
 `NET_KEY_FILE` and `NET_ROOT_DIR`). Both `net-cli` and the bridge read them from the core,
@@ -191,7 +196,10 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 - **Friends.** An entry of the list is signed by a device of the person with the full
   role. The higher version wins, and at one version a removal wins. The revocation of the
   signer is not checked, so friends stay when a device is revoked. A friend is stored only
-  after both persons confirmed the 6 digits.
+  after both persons confirmed the 6 digits. A record holds no key log, no certificate and
+  no signature of the friend: the hash of the newest key log record, the `NodeId`s of the
+  devices and the revoked `NodeId`s. A person has at most 4096 friends, and a removal does
+  not count toward them.
 - **root_seq.** Every certificate and signed list is checked against the current root key
   number: a higher number is `UnknownRootSeq`, a lower one is `OutdatedRootSeq`.
 - **Revocation is append-only.** A newer revocation list holds every NodeId of the older
