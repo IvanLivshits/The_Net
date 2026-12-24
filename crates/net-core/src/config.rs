@@ -79,6 +79,11 @@ pub struct NodeConfig {
     /// reads the friends from it and stores there each change that it makes or takes.
     /// Without it, the node keeps its friends only in memory.
     pub friends_dir: Option<PathBuf>,
+    /// The file where the node remembers the keys of the devices of its own person that it
+    /// met in a hello. After a change of the friends the node dials each of them one time,
+    /// gives them the change and closes. Without the file the node remembers no device and
+    /// dials none by itself.
+    pub devices_file: Option<PathBuf>,
 }
 
 /// The service that turns a node key into a way to reach that node.

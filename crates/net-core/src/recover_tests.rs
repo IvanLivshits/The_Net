@@ -163,6 +163,7 @@ impl World {
             running_file: None,
             own_relay: None,
             friends_dir: None,
+            devices_file: None,
         })
         .await
         .unwrap()
@@ -831,6 +832,7 @@ async fn a_recovered_machine_runs_on_the_relay_that_the_helper_gave() {
             running_file: None,
             own_relay: None,
             friends_dir: None,
+            devices_file: None,
         }
     };
     let helper = Node::bind(helper_config(Discovery::Local(world.directory.clone())))

@@ -3,15 +3,16 @@ use std::time::Duration;
 use iroh::SecretKey;
 
 use super::{
-    ANOTHER_OWNER, BAD_SIGNATURE, FriendEntry, FriendName, FriendPing, MAX_ENTRY, SIGNER_FOREIGN,
-    SIGNER_LIMITED, SIGNER_NOT_OWN, VERSIONS_SPENT,
+    ANOTHER_OWNER, BAD_SIGNATURE, FriendEntry, FriendName, FriendPing, FriendTrust, MAX_ENTRY,
+    SIGNER_FOREIGN, SIGNER_LIMITED, SIGNER_NOT_OWN, VERSIONS_SPENT,
     book::{
         Change, FULL, FriendBook, MAX_FRIENDS, MAX_RECORDS, MAX_REMOVALS, NO_TIP, NOT_A_FRIEND,
-        NOT_CONTINUED, REMOVALS_FULL, REVOKED as REVOKED_NODE, SIGNER_UNKNOWN, Shown,
+        NOT_CONTINUED, OLDER_KEY, REMOVALS_FULL, REVOKED as REVOKED_NODE, SIGNER_UNKNOWN, Shown,
+        Source,
     },
     record::{
-        DIGEST_LENGTH, Digest, FriendRecord, MALFORMED, MAX_DEVICES, MAX_RECORD, STATE_MISMATCH,
-        State,
+        DIGEST_LENGTH, Digest, FriendRecord, MALFORMED, MAX_DEVICES, MAX_RECORD, Mark,
+        STATE_MISMATCH, State,
     },
     signers::NOT_A_SIGNER,
 };
@@ -54,17 +55,17 @@ const GOLDEN_REMOVAL: &str = concat!(
 );
 const GOLDEN_DIGEST: &str = concat!(
     "47c872a1c57253aeae46c32a7c9727bd7545b781529e97acd38d8fa3446c979951c7500ce191bbc1",
-    "0000000100000000002bbc3b88a6c82efe6ab7fb77311ea322",
+    "00000001006ab7fb77311ea322",
 );
 const GOLDEN_RECORD: &str = concat!(
     "0100b3012efa001de0221c039eafd8a1b572bddd6bfbc3f53a3043fa149b97826af91e2647c872a1",
     "c57253aeae46c32a7c9727bd7545b781529e97acd38d8fa3446c979900000001010103426f620000",
     "00006a18a50043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c0412",
     "6ba4558636d00c5da6676fb84fdc4cf8834f2fbf5ea12af836cfe866df9d1a031285dbe6553988a5",
-    "eb467e70c31f04a9e0584b60a000c36517e501bb46000100000000b478c64904f4c8e8aca84e1880",
-    "6c7dd51f32ff9f340fccc5ae73750814b895580166be7e332c7a453332bd9d0a7f7db055f5c5ef1a",
-    "06ada66d98b39fb6810c473a000000006a18a5000000000000000004000162a611b472d89b0e5fc9",
-    "3c069b9f700b4c552d55bc0e87b56008ef17b6b2bebe",
+    "eb467e70c31f04a9e0584b60a000c36517e501bb4600010000000000b478c64904f4c8e8aca84e18",
+    "806c7dd51f32ff9f340fccc5ae73750814b895580166be7e332c7a453332bd9d0a7f7db055f5c5ef",
+    "1a06ada66d98b39fb6810c473a000000006a18a5000000000000000004000162a611b472d89b0e5f",
+    "c93c069b9f700b4c552d55bc0e87b56008ef17b6b2bebe010000",
 );
 const GOLDEN_REMOVED_RECORD: &str = concat!(
     "0100b0012efa001de0221c039eafd8a1b572bddd6bfbc3f53a3043fa149b97826af91e2647c872a1",
@@ -354,7 +355,17 @@ fn book() -> FriendBook {
 }
 
 fn take(book: &FriendBook, record: FriendRecord) -> Result<Change, &'static str> {
-    book.take(record, own().log(), true)
+    book.take(record, own().log(), Source::Own)
+}
+
+fn grow(state: &mut State, tip: &Tip) -> bool {
+    let before = state.root_seq;
+    state.meet(tip, None);
+    state.root_seq != before
+}
+
+fn from_full(book: &FriendBook, record: FriendRecord) -> Result<Change, &'static str> {
+    book.take(record, own().log(), Source::FullRole)
 }
 
 fn state_of_bob() -> State {
@@ -386,7 +397,7 @@ fn the_bytes_of_a_record_are_pinned() {
     assert_eq!(hex(&bytes), GOLDEN_RECORD);
     assert_eq!(hex(&gone), GOLDEN_REMOVED_RECORD);
     assert_eq!(hex(&record.digest().to_bytes()), GOLDEN_DIGEST);
-    assert_eq!(DIGEST_LENGTH, 65);
+    assert_eq!(DIGEST_LENGTH, 53);
 }
 
 #[test]
@@ -402,13 +413,13 @@ fn a_friend_takes_a_few_hundred_bytes_and_a_removal_less() {
         state.revoked.insert(key);
     }
 
-    assert_eq!(one.len(), 270);
-    assert_eq!(eight.len(), 550);
+    assert_eq!(one.len(), 274);
+    assert_eq!(eight.len(), 554);
     assert_eq!(gone.len(), 180);
-    assert_eq!(worst.to_bytes().unwrap().len(), 550 + 1024 * 32);
+    assert_eq!(worst.to_bytes().unwrap().len(), 554 + 1024 * 32);
     assert_eq!(
         MAX_RECORD,
-        1 + 2 + MAX_ENTRY + 1 + 36 + 1 + 8 * 40 + 10 + 1024 * 32
+        1 + 2 + MAX_ENTRY + 2 + 36 + 1 + 8 * 40 + 10 + 1024 * 32 + 3 + 1024 * 32
     );
 }
 
@@ -553,9 +564,12 @@ fn a_rotation_of_a_friend_moves_the_tip_and_starts_the_revoked_keys_again() {
     let old = state.tip;
     let longer = Tip::of(&rotated(BOB, &[ROTATED]).0);
 
-    assert!(state.grow(&longer));
-    assert!(!state.grow(&Tip::of(proof_of(BOB, node(PHONE)).log())));
-    assert!(!state.grow(&longer));
+    assert!(grow(&mut state, &longer));
+    assert!(!grow(
+        &mut state,
+        &Tip::of(proof_of(BOB, node(PHONE)).log())
+    ));
+    assert!(!grow(&mut state, &longer));
 
     assert_eq!((state.root_seq, state.tip), (1, longer.link()));
     assert_ne!(state.tip, old);
@@ -564,42 +578,35 @@ fn a_rotation_of_a_friend_moves_the_tip_and_starts_the_revoked_keys_again() {
 }
 
 #[test]
-fn a_digest_has_news_when_its_entry_wins_or_its_state_is_ahead() {
+fn a_digest_has_news_when_its_entry_wins_or_its_devices_differ() {
     let base = added(1);
     let renamed = FriendRecord {
         entry: entry(LAPTOP, 2, Some("Rob")),
         ..added(1)
     };
-    let mut with_list = added(1);
-    assert!(listed(
-        with_list.state.as_mut().unwrap(),
-        &[],
-        1,
-        &[node(77)]
-    ));
     let mut with_device = added(1);
     with_device.state.as_mut().unwrap().see(node(30), 9);
-    let mut rotated_log = added(1);
-    let longer = Tip::of(&rotated(BOB, &[ROTATED]).0);
-    assert!(rotated_log.state.as_mut().unwrap().grow(&longer));
 
     assert!(!base.digest().has_news_for(&base.digest()));
-    for ahead in [&renamed, &removed(1), &rotated_log] {
+    for ahead in [&renamed, &removed(1)] {
         assert!(ahead.digest().has_news_for(&base.digest()));
         assert!(!base.digest().has_news_for(&ahead.digest()));
     }
-    for other in [&with_list, &with_device] {
-        assert!(other.digest().has_news_for(&base.digest()));
-        assert!(base.digest().has_news_for(&other.digest()));
-    }
+    assert!(with_device.digest().has_news_for(&base.digest()));
+    assert!(base.digest().has_news_for(&with_device.digest()));
 }
 
 #[test]
-fn the_version_of_the_list_that_a_device_checked_is_not_in_the_digest() {
-    let mut checked = added(1);
-    checked.state.as_mut().unwrap().list = 7;
+fn what_only_this_device_knows_about_a_friend_is_not_in_the_digest() {
+    let mut local = added(1);
+    let state = local.state.as_mut().unwrap();
+    assert!(listed(state, &[], 7, &[node(77)]));
+    assert!(grow(state, &Tip::of(&rotated(BOB, &[ROTATED]).0)));
+    state.mark = Mark::Corrected;
+    state.unconfirmed = None;
 
-    assert_eq!(checked.digest(), added(1).digest());
+    assert_eq!(local.digest(), added(1).digest());
+    assert_eq!(DIGEST_LENGTH, 53);
 }
 
 #[test]
@@ -648,21 +655,22 @@ fn in_a_book_an_add_of_a_higher_version_brings_a_removed_friend_back() {
 }
 
 #[test]
-fn a_book_takes_the_devices_and_the_revoked_keys_that_another_own_device_holds() {
-    let book = book();
-    take(&book, added(1)).unwrap();
+fn a_book_takes_the_devices_of_another_own_device_and_its_revoked_keys_on_trust() {
+    let book = with_bob();
     let mut seen_more = added(1);
     let state = seen_more.state.as_mut().unwrap();
     state.see(node(30), SIGNED_AT + 5);
     state.see(node(31), SIGNED_AT + 6);
     assert!(listed(state, &[], 4, &[node(31)]));
 
-    assert_eq!(take(&book, seen_more), Ok(Change::State));
+    assert_eq!(from_full(&book, seen_more), Ok(Change::State));
 
     assert_eq!(book.friends()[0].devices(), [node(30), node(PHONE)]);
     let held = book.state_of(person(BOB)).unwrap();
     assert!(held.revokes(&node(31)));
-    assert_eq!(held.list, 0);
+    assert_eq!((held.list, held.revoked.len()), (0, 0));
+    assert_eq!(held.unconfirmed, Some([*node(31).as_bytes()].into()));
+    assert_eq!(held.mark, Mark::Checked);
 }
 
 #[test]
@@ -677,24 +685,38 @@ fn a_revoked_key_that_a_book_holds_is_not_dropped_by_a_record_without_it() {
     ));
     take(&book, with_list).unwrap();
 
-    assert_eq!(take(&book, added(1)), Ok(Change::Nothing));
+    assert_eq!(from_full(&book, added(1)), Ok(Change::Nothing));
 
     assert!(book.state_of(person(BOB)).unwrap().revokes(&node(31)));
 }
 
 #[test]
-fn a_book_takes_the_tip_of_a_rotation_from_an_own_device_and_no_older_tip() {
+fn a_tip_that_this_device_checked_is_not_replaced_by_a_tip_of_another_own_device() {
+    let book = with_bob();
+    let mut ahead = added(1);
+    let longer = Tip::of(&rotated(BOB, &[ROTATED]).0);
+    assert!(grow(ahead.state.as_mut().unwrap(), &longer));
+
+    assert_eq!(from_full(&book, ahead), Ok(Change::Nothing));
+
+    assert_eq!(book.record(person(BOB).as_bytes()), Some(added(1)));
+}
+
+#[test]
+fn a_friend_from_another_own_device_is_on_trust_and_takes_a_higher_tip_and_no_lower_one() {
     let book = book();
     let mut ahead = added(1);
     let longer = Tip::of(&rotated(BOB, &[ROTATED]).0);
-    assert!(ahead.state.as_mut().unwrap().grow(&longer));
-    take(&book, added(1)).unwrap();
+    assert!(grow(ahead.state.as_mut().unwrap(), &longer));
 
-    assert_eq!(take(&book, ahead), Ok(Change::State));
-    assert_eq!(take(&book, added(1)), Ok(Change::Nothing));
+    assert_eq!(from_full(&book, added(1)), Ok(Change::Entry));
+    assert_eq!(book.friends()[0].trust(), FriendTrust::OnTrust);
+    assert_eq!(from_full(&book, ahead), Ok(Change::State));
+    assert_eq!(from_full(&book, added(1)), Ok(Change::Nothing));
 
     let held = book.state_of(person(BOB)).unwrap();
     assert_eq!((held.root_seq, held.tip), (1, longer.link()));
+    assert_eq!(held.mark, Mark::OnTrust);
 }
 
 #[test]
@@ -706,13 +728,22 @@ fn a_book_takes_nothing_about_a_friend_from_a_device_without_the_full_role() {
         ..added(1)
     };
     let state = ahead.state.as_mut().unwrap();
-    assert!(state.grow(&Tip::of(&rotated(BOB, &[ROTATED]).0)));
+    assert!(grow(state, &Tip::of(&rotated(BOB, &[ROTATED]).0)));
     state.see(node(66), SIGNED_AT + 9);
     state.revoked.insert(*node(PHONE).as_bytes());
 
-    assert_eq!(new.take(added(1), own().log(), false), Ok(Change::Nothing));
-    assert_eq!(held.take(ahead, own().log(), false), Ok(Change::Entry));
-    assert_eq!(new.take(removed(5), own().log(), false), Ok(Change::Entry));
+    assert_eq!(
+        new.take(added(1), own().log(), Source::LimitedRole),
+        Ok(Change::Nothing)
+    );
+    assert_eq!(
+        held.take(ahead, own().log(), Source::LimitedRole),
+        Ok(Change::Entry)
+    );
+    assert_eq!(
+        new.take(removed(5), own().log(), Source::LimitedRole),
+        Ok(Change::Entry)
+    );
 
     assert!(new.friends().is_empty());
     assert_eq!(held.friends()[0].name().as_str(), "Rob");
@@ -734,7 +765,7 @@ fn a_book_refuses_a_record_that_does_not_verify() {
     );
     assert_eq!(take(&book, by_limited), Err(SIGNER_UNKNOWN));
     assert!(
-        book.take(added(1), proof_of(9, node(LAPTOP)).log(), true)
+        book.take(added(1), proof_of(9, node(LAPTOP)).log(), Source::Own)
             .is_err()
     );
     assert!(book.friends().is_empty());
@@ -979,7 +1010,8 @@ fn a_node_without_a_proof_has_an_empty_book() {
 }
 
 fn shown_by(book: &FriendBook, proof: &DeviceProof, list: &[u8]) -> Shown {
-    let held = book.state_of(person(BOB)).map_or(0, |state| state.root_seq);
+    let state = book.state_of(person(BOB));
+    let held = state.map_or(0, |state| state.known(proof.log().root_seq()).0);
     Shown {
         tip: proof.log().tip_record(held),
         records: proof.log().after(held).to_vec(),
@@ -1111,7 +1143,7 @@ fn a_device_on_the_held_revoked_keys_is_refused_with_no_signature_kept() {
     }
     let file = dir.file("friends").join(format!("{}.friend", person(BOB)));
     let stored = std::fs::read(file).unwrap();
-    assert_eq!(stored.len(), 270 + 32);
+    assert_eq!(stored.len(), 272 + 32);
 }
 
 #[test]
@@ -1196,4 +1228,267 @@ fn a_rotation_record_that_does_not_follow_the_held_tip_is_refused() {
     );
     met(&book, &twice, &[], node(30)).unwrap();
     assert_eq!(book.state_of(person(BOB)).unwrap().root_seq, 2);
+}
+
+fn on_trust_at(branch: &[u8]) -> FriendRecord {
+    let mut named = added(1);
+    let state = named.state.as_mut().unwrap();
+    if !branch.is_empty() {
+        assert!(grow(state, &Tip::of(&rotated(BOB, branch).0)));
+    }
+    named
+}
+
+fn with_bob_on_trust(named: FriendRecord) -> FriendBook {
+    let book = book();
+    assert_eq!(from_full(&book, named), Ok(Change::Entry));
+    assert_eq!(book.friends()[0].trust(), FriendTrust::OnTrust);
+    book
+}
+
+fn false_tip(root_seq: u32) -> FriendRecord {
+    let mut named = added(1);
+    let state = named.state.as_mut().unwrap();
+    (state.root_seq, state.tip) = (root_seq, [0xFA; 32]);
+    named
+}
+
+fn mark_of(book: &FriendBook) -> Mark {
+    book.state_of(person(BOB)).unwrap().mark
+}
+
+#[test]
+fn a_friend_that_the_ceremony_added_is_checked_at_once() {
+    let book = FriendBook::default();
+    let theirs = proof_of(BOB, node(PHONE));
+
+    let friend = book
+        .add(&secret(LAPTOP), &own(), &theirs, name("Bob"), SIGNED_AT)
+        .unwrap();
+
+    assert_eq!(friend.trust(), FriendTrust::Checked);
+    assert_eq!(friend.trust().explain(), None);
+}
+
+#[test]
+fn a_friend_on_trust_is_checked_after_a_device_shows_its_key_log_from_the_first_record() {
+    for branch in [&[][..], &[ROTATED][..], &[ROTATED, ROTATED + 1][..]] {
+        let book = with_bob_on_trust(on_trust_at(branch));
+        let device = proof_with(BOB, branch, node(30));
+        let given = shown_by(&book, &device, &[]);
+        assert_eq!(given.tip, device.log().tip_record(0));
+        assert_eq!(given.records.len(), branch.len());
+
+        book.meet(person(BOB), given, node(30), SIGNED_AT).unwrap();
+
+        let held = book.state_of(person(BOB)).unwrap();
+        assert_eq!(held.mark, Mark::Checked);
+        assert_eq!(held.tip, device.log().tip());
+        assert_eq!(book.friends()[0].trust(), FriendTrust::Checked);
+        let later = shown_by(&book, &device, &[]);
+        assert_eq!(later.records.len(), 0);
+        book.meet(person(BOB), later, node(30), SIGNED_AT).unwrap();
+    }
+}
+
+#[test]
+fn a_friend_on_trust_whose_device_shows_a_longer_key_log_is_checked_at_the_longer_one() {
+    let book = with_bob_on_trust(on_trust_at(&[]));
+    let device = proof_with(BOB, &[ROTATED], node(30));
+
+    met(&book, &device, &[], node(30)).unwrap();
+
+    let held = book.state_of(person(BOB)).unwrap();
+    assert_eq!((held.mark, held.root_seq), (Mark::Checked, 1));
+    assert_eq!(held.tip, device.log().tip());
+}
+
+#[test]
+fn a_false_tip_from_an_own_device_goes_when_the_real_friend_shows_its_key_log() {
+    for (named, branch) in [
+        (0, &[][..]),
+        (1, &[ROTATED][..]),
+        (1, &[ROTATED, ROTATED + 1][..]),
+    ] {
+        let book = with_bob_on_trust(false_tip(named));
+        let real = proof_with(BOB, branch, node(30));
+
+        met(&book, &real, &[], node(30)).unwrap();
+
+        let held = book.state_of(person(BOB)).unwrap();
+        assert_eq!(held.mark, Mark::Corrected);
+        assert_eq!(held.tip, real.log().tip());
+        assert_ne!(held.tip, [0xFA; 32]);
+        assert_eq!(book.friends()[0].trust(), FriendTrust::Corrected);
+        met(&book, &real, &[], node(30)).unwrap();
+    }
+}
+
+#[test]
+fn an_attacker_that_holds_the_key_of_a_false_tip_is_refused() {
+    let attacker = proof_with(9, &[ROTATED], node(66));
+    let mut named = added(1);
+    let state = named.state.as_mut().unwrap();
+    (state.root_seq, state.tip) = (1, attacker.log().tip());
+    let book = with_bob_on_trust(named.clone());
+    let from_the_held_number = Shown {
+        tip: attacker.log().tip_record(1),
+        records: Vec::new(),
+        ..shown_by(&book, &attacker, &[])
+    };
+
+    assert_eq!(met(&book, &attacker, &[], node(66)), Err(NOT_CONTINUED));
+    assert_eq!(
+        book.meet(person(BOB), from_the_held_number, node(66), SIGNED_AT),
+        Err(NOT_CONTINUED)
+    );
+
+    let held = book.state_of(person(BOB)).unwrap();
+    assert_eq!((held.mark, held.tip), (Mark::OnTrust, attacker.log().tip()));
+    assert!(held.devices.iter().all(|known| known.node != node(66)));
+}
+
+#[test]
+fn a_holder_of_an_old_root_key_is_refused_by_a_device_that_holds_a_newer_tip_on_trust() {
+    let book = with_bob_on_trust(on_trust_at(&[ROTATED]));
+    let before = book.state_of(person(BOB)).unwrap();
+    let thief = proof_of(BOB, node(66));
+
+    assert_eq!(met(&book, &thief, &[], node(66)), Err(OLDER_KEY));
+
+    let held = book.state_of(person(BOB)).unwrap();
+    assert_eq!(held.mark, Mark::OlderShown);
+    assert_eq!(
+        held,
+        State {
+            mark: Mark::OlderShown,
+            ..before
+        }
+    );
+    let trust = book.friends()[0].trust();
+    assert_eq!(trust, FriendTrust::OlderKeyShown);
+    assert!(trust.explain().unwrap().contains("older key"));
+
+    met(&book, &proof_with(BOB, &[ROTATED], node(30)), &[], node(30)).unwrap();
+    assert_eq!(mark_of(&book), Mark::Checked);
+    assert_eq!(met(&book, &thief, &[], node(66)), Err(NO_TIP));
+}
+
+#[test]
+fn a_false_higher_tip_refuses_the_real_friend_until_a_new_ceremony_repairs_it() {
+    let book = with_bob_on_trust(false_tip(5));
+    let real = proof_of(BOB, node(PHONE));
+
+    assert_eq!(met(&book, &real, &[], node(PHONE)), Err(OLDER_KEY));
+    assert_eq!(
+        book.friends()[0].trust().explain(),
+        Some(
+            "A device of this friend showed an older key than another device of yours named. Remove the friend and add them again to settle it."
+        )
+    );
+    assert_eq!(from_full(&book, false_tip(5)), Ok(Change::Nothing));
+
+    book.add(&secret(LAPTOP), &own(), &real, name("Bob"), SIGNED_AT)
+        .unwrap();
+
+    let held = book.state_of(person(BOB)).unwrap();
+    assert_eq!((held.mark, held.root_seq), (Mark::Checked, 0));
+    assert_eq!(held.tip, real.log().tip());
+    met(&book, &real, &[], node(PHONE)).unwrap();
+    assert_eq!(from_full(&book, false_tip(5)), Ok(Change::Nothing));
+    assert_eq!(mark_of(&book), Mark::Checked);
+}
+
+fn naming(revoked: &[NodeId]) -> FriendRecord {
+    let mut named = added(1);
+    let state = named.state.as_mut().unwrap();
+    state.see(node(30), SIGNED_AT);
+    state.revoked = revoked.iter().map(|node| *node.as_bytes()).collect();
+    named
+}
+
+#[test]
+fn revoked_keys_on_trust_do_not_survive_a_signed_list_that_does_not_name_them() {
+    let book = with_bob_on_trust(naming(&[node(40)]));
+    assert!(book.state_of(person(BOB)).unwrap().revokes(&node(40)));
+    let list = list_with(BOB, &[], 2, &[node(41)]).to_canonical_bytes();
+
+    met(&book, &proof_of(BOB, node(30)), &list, node(30)).unwrap();
+
+    let held = book.state_of(person(BOB)).unwrap();
+    assert!(!held.revokes(&node(40)));
+    assert!(held.revokes(&node(41)));
+    assert_eq!((held.list, held.unconfirmed.clone()), (2, None));
+    met(&book, &proof_of(BOB, node(40)), &[], node(40)).unwrap();
+    assert_eq!(from_full(&book, naming(&[node(40)])), Ok(Change::Nothing));
+    assert!(!book.state_of(person(BOB)).unwrap().revokes(&node(40)));
+}
+
+#[test]
+fn a_device_among_the_revoked_keys_on_trust_is_refused_until_another_device_is_met() {
+    let book = with_bob_on_trust(naming(&[node(40)]));
+    let named = proof_of(BOB, node(40));
+
+    assert_eq!(met(&book, &named, &[], node(40)), Err(REVOKED_NODE));
+    assert_eq!(mark_of(&book), Mark::Checked);
+    assert!(book.state_of(person(BOB)).unwrap().revokes(&node(40)));
+
+    met(&book, &proof_of(BOB, node(30)), &[], node(30)).unwrap();
+    met(&book, &named, &[], node(40)).unwrap();
+    assert_eq!(book.state_of(person(BOB)).unwrap().unconfirmed, None);
+}
+
+#[test]
+fn a_device_names_number_0_while_the_tip_is_on_trust_and_version_0_while_keys_are_on_trust() {
+    let mut state = on_trust_at(&[ROTATED]).state.unwrap();
+    state.list = 7;
+
+    assert_eq!(state.known(1), (1, 0));
+    state.unconfirmed = None;
+    assert_eq!(state.known(1), (1, 7));
+    assert_eq!(state.known(2), (1, 0));
+    state.mark = Mark::OnTrust;
+    assert_eq!(state.known(1), (0, 7));
+    state.mark = Mark::OlderShown;
+    assert_eq!(state.known(1), (0, 7));
+}
+
+#[test]
+fn each_mark_comes_back_from_the_bytes_of_a_record_and_an_unknown_mark_is_refused() {
+    for mark in [
+        Mark::Checked,
+        Mark::OnTrust,
+        Mark::Corrected,
+        Mark::OlderShown,
+    ] {
+        let mut record = naming(&[node(40)]);
+        let state = record.state.as_mut().unwrap();
+        state.mark = mark;
+        state.unconfirmed = Some([[7; 32], [9; 32]].into());
+
+        let bytes = record.to_bytes().unwrap();
+
+        assert_eq!(FriendRecord::from_bytes(&bytes).unwrap(), record);
+        each_proper_prefix_is_refused(&bytes, |prefix| FriendRecord::from_bytes(prefix).is_err());
+    }
+    let mut bytes = added(1).to_bytes().unwrap();
+    let mark = 1 + 2 + entry(LAPTOP, 1, Some("Bob")).to_canonical_bytes().len() + 1;
+    assert_eq!(bytes[mark], 0);
+    bytes[mark] = 4;
+    assert_eq!(FriendRecord::from_bytes(&bytes), Err(MALFORMED));
+}
+
+#[test]
+fn the_sentence_of_each_trust_is_pinned() {
+    assert_eq!(FriendTrust::Checked.explain(), None);
+    assert_eq!(
+        FriendTrust::OnTrust.explain(),
+        Some("This device has not checked this friend yet. A ping checks it.")
+    );
+    assert_eq!(
+        FriendTrust::Corrected.explain(),
+        Some(
+            "Another device of yours gave a wrong key for this friend. This device corrected it. Check your devices."
+        )
+    );
 }

@@ -106,6 +106,7 @@ async fn node(directory: &LocalDirectory, person: Option<u8>) -> Node {
         running_file: None,
         own_relay: None,
         friends_dir: None,
+        devices_file: None,
     })
     .await
     .unwrap()
@@ -679,6 +680,7 @@ async fn node_with_proof_file(directory: &LocalDirectory, file: std::path::PathB
         running_file: None,
         own_relay: None,
         friends_dir: None,
+        devices_file: None,
     })
     .await
     .unwrap()

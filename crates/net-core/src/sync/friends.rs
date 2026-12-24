@@ -1,4 +1,12 @@
-use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
+
+use tokio::task::JoinSet;
 
 use iroh::{
     SecretKey,
@@ -13,14 +21,17 @@ use crate::{
     event::NetEvent,
     friend::{
         Friend, FriendName,
-        book::{Change, MAX_RECORDS},
+        book::{Change, MAX_RECORDS, Source},
         record::{DIGEST_LENGTH, Digest, FriendRecord, MAX_RECORD},
         signers::MAX_CERT,
     },
-    hello::friend::now,
+    hello::{Refusal, friend::now},
     id::NodeId,
+    issued::IssuedDevice,
     person::PersonId,
     ping::PEER_TIMEOUT,
+    probe::{ONE_LIMIT, greeted},
+    root_store::RootStore,
     service::{CLOSED_STREAM, FRIENDS},
 };
 
@@ -191,8 +202,11 @@ impl Syncer {
         opener: bool,
     ) -> Outcome<()> {
         let mut taken = Taken::default();
-        let trusted = self.registry.has_full_role(&peer);
-        let talking = self.talk_friends(&mut send, &mut recv, opener, (trusted, &mut taken));
+        let source = match self.registry.has_full_role(&peer) {
+            true => Source::FullRole,
+            false => Source::LimitedRole,
+        };
+        let talking = self.talk_friends(&mut send, &mut recv, opener, (source, &mut taken));
         let talked = tokio::time::timeout(EXCHANGE_TIMEOUT, talking).await;
         if !matches!(talked, Ok(Ok(()))) {
             let _ = send.reset(CLOSED_STREAM.into());
@@ -213,7 +227,7 @@ impl Syncer {
         send: &mut SendStream,
         recv: &mut RecvStream,
         opener: bool,
-        (trusted, taken): (bool, &mut Taken),
+        (source, taken): (Source, &mut Taken),
     ) -> Outcome<()> {
         let mine = self.friends.root();
         let theirs = if opener {
@@ -234,11 +248,11 @@ impl Syncer {
             let theirs = digests(recv).await?;
             write(send, &self.records_for(&held, &theirs)?).await?;
             send.finish().map_err(|_| CLOSED)?;
-            self.take_friends(recv, trusted, taken).await
+            self.take_friends(recv, source, taken).await
         } else {
             let theirs = digests(recv).await?;
             write(send, &digests_frame(&held)?).await?;
-            self.take_friends(recv, trusted, taken).await?;
+            self.take_friends(recv, source, taken).await?;
             write(send, &self.records_for(&held, &theirs)?).await?;
             send.finish().map_err(|_| CLOSED)
         }
@@ -270,7 +284,7 @@ impl Syncer {
     async fn take_friends(
         &self,
         recv: &mut RecvStream,
-        trusted: bool,
+        source: Source,
         taken: &mut Taken,
     ) -> Outcome<()> {
         let proof = self.own.proof().ok_or(NOT_CHECKED)?;
@@ -281,7 +295,7 @@ impl Syncer {
             let taking = tokio::task::spawn_blocking(move || {
                 let record = FriendRecord::from_bytes(&bytes)?;
                 let friend = record.entry.friend();
-                let change = friends.take(record, proof.log(), trusted)?;
+                let change = friends.take(record, proof.log(), source)?;
                 Ok::<_, &'static str>((friend, change))
             });
             match taking.await.map_err(|_| NOT_CHECKED)? {
@@ -304,13 +318,74 @@ impl Syncer {
                 state.as_ref().is_some_and(|state| !state.revokes(node))
             });
         }
-        if changed.iter().any(|(_, change)| *change == Change::Entry) {
+        let news = changed.iter().any(|(_, change)| *change == Change::Entry);
+        if news {
             let _ = self.events.send(NetEvent::FriendsChanged { from });
         }
         for (peer, conn) in self.registry.connections() {
             if Some(peer) != from {
                 tokio::spawn(self.clone().offer_friends(conn, peer));
             }
+        }
+        if news {
+            self.spread_friends(from);
+        }
+    }
+
+    /// Dials each device of the own person that this node remembers and has no connection
+    /// to, one time, gives it the friends and closes. A device that does not answer gets
+    /// no second dial: it takes the change at its next hello with a device that holds it.
+    pub(crate) fn spread_friends(self: &Arc<Self>, from: Option<NodeId>) {
+        let devices = self.registry.devices().clone();
+        if !devices.remembers() || self.own.person().is_none() {
+            return;
+        }
+        self.spreading.fetch_add(1, Ordering::SeqCst);
+        let syncer = self.clone();
+        tokio::spawn(async move {
+            let mut targets = devices.nodes();
+            if let Some(dir) = syncer.own.files().registry.clone() {
+                let issued = tokio::task::spawn_blocking(move || RootStore::new(&dir).devices());
+                let issued = issued.await.ok().and_then(Result::ok).unwrap_or_default();
+                targets.extend(issued.iter().map(IssuedDevice::node));
+            }
+            let open = syncer.registry.connections();
+            let open: Vec<NodeId> = open.into_iter().map(|(peer, _)| peer).collect();
+            let own = NodeId::new(syncer.endpoint.id());
+            targets.sort_by_key(|node| *node.as_bytes());
+            targets.dedup();
+            targets.retain(|node| {
+                *node != own
+                    && Some(*node) != from
+                    && !open.contains(node)
+                    && !syncer.registry.revokes(node)
+            });
+            let mut dials = JoinSet::new();
+            for node in targets {
+                dials.spawn(syncer.clone().bring_friends(node));
+            }
+            while dials.join_next().await.is_some() {}
+            syncer.spreading.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+
+    async fn bring_friends(self: Arc<Self>, node: NodeId) {
+        if self.paused.load(Ordering::SeqCst) {
+            return;
+        }
+        let greeting = greeted(&self.endpoint, &self.relays, &self.hello, node);
+        match tokio::time::timeout(ONE_LIMIT, greeting).await {
+            Ok(Ok(Ok((conn, entry, true)))) => {
+                self.clone().offer_friends(conn.0.clone(), node).await;
+                drop((entry, conn));
+            }
+            Ok(Ok(Err(Refusal::Rejected { .. } | Refusal::RejectedByPeer))) => {
+                let devices = self.registry.devices().clone();
+                if devices.forget(|gone| *gone == node) {
+                    let _ = tokio::task::spawn_blocking(move || devices.store()).await;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -350,7 +425,7 @@ mod tests {
         device_proof::testing::proof_of,
         friend::{
             FriendEntry,
-            book::{FriendBook, MAX_RECORDS},
+            book::{FriendBook, MAX_RECORDS, Source},
             record::{DIGEST_LENGTH, FriendRecord, State},
         },
         id::NodeId,
@@ -362,7 +437,7 @@ mod tests {
         "017ad6418c5e5731e8dcd5f1123aeb399ebdf28b4cf0cc891322ab95fcd214a5f7";
     const GOLDEN_DIGESTS_START: &str = concat!(
         "00022222222222222222222222222222222222222222222222222222222222222222",
-        "43e45261f6ffb2360000000101ffffffff00000000000000000000000000000000",
+        "43e45261f6ffb23600000001010000000000000000",
     );
 
     fn hex(bytes: &[u8]) -> String {
@@ -430,7 +505,7 @@ mod tests {
         assert_eq!(hex(&root), GOLDEN_ROOT_OF_NO_FRIENDS);
         assert_eq!(root.len(), 33);
         assert_eq!(listed.len(), 2 + 2 * DIGEST_LENGTH);
-        assert_eq!(hex(&listed[..67]), GOLDEN_DIGESTS_START);
+        assert_eq!(hex(&listed[..55]), GOLDEN_DIGESTS_START);
         let first = records[0].to_bytes().unwrap();
         let second = records[1].to_bytes().unwrap();
         let length = |bytes: &[u8]| u32::try_from(bytes.len()).unwrap().to_be_bytes();
@@ -457,8 +532,8 @@ mod tests {
     fn two_devices_in_step_exchange_34_and_33_bytes() {
         let (one, other) = (book(), book());
         for record in [removed(0x22, 1), removed(0x33, 2), added(1)] {
-            one.take(record.clone(), own().log(), true).unwrap();
-            other.take(record, own().log(), true).unwrap();
+            one.take(record.clone(), own().log(), Source::Own).unwrap();
+            other.take(record, own().log(), Source::Own).unwrap();
         }
 
         assert_eq!(one.root(), other.root());
@@ -469,13 +544,13 @@ mod tests {
     }
 
     #[test]
-    fn the_digests_of_8192_records_take_532_482_bytes_and_one_more_is_too_many() {
+    fn the_digests_of_8192_records_take_434_178_bytes_and_65_536_are_too_many() {
         let one = added(1).digest();
 
         assert_eq!(MAX_RECORDS, 8192);
         assert_eq!(
             digests_frame(&vec![one; MAX_RECORDS]).unwrap().len(),
-            532_482
+            434_178
         );
         assert!(digests_frame(&vec![one; 65_536]).is_err());
     }
@@ -483,8 +558,9 @@ mod tests {
     #[test]
     fn a_device_that_starts_with_no_friends_gets_one_certificate_and_small_records() {
         let (full, empty) = (book(), book());
-        full.take(added(1), own().log(), true).unwrap();
-        full.take(removed(0x33, 2), own().log(), true).unwrap();
+        full.take(added(1), own().log(), Source::Own).unwrap();
+        full.take(removed(0x33, 2), own().log(), Source::Own)
+            .unwrap();
 
         let friends = news(&full.digests(), &empty.digests());
         let records: Vec<FriendRecord> = friends
@@ -495,7 +571,7 @@ mod tests {
         let sent = records_frame(&records).unwrap();
 
         assert_eq!(certs.len(), 2 + 2 + own().cert().to_canonical_bytes().len());
-        assert_eq!(sent.len(), 2 + (4 + 270) + (4 + 180));
+        assert_eq!(sent.len(), 2 + (4 + 274) + (4 + 180));
     }
 
     #[test]
@@ -503,10 +579,10 @@ mod tests {
         let (ahead, behind) = (book(), book());
         let own = own();
         for record in [removed(0x22, 1), removed(0x33, 2), added(1)] {
-            ahead.take(record, own.log(), true).unwrap();
+            ahead.take(record, own.log(), Source::Own).unwrap();
         }
         for record in [removed(0x22, 1), removed(0x33, 1), removed(0x44, 1)] {
-            behind.take(record, own.log(), true).unwrap();
+            behind.take(record, own.log(), Source::Own).unwrap();
         }
         let bob = *added(1).entry.friend().as_bytes();
 

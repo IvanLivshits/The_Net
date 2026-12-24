@@ -131,7 +131,12 @@ impl Node {
             None => OwnRelays::default(),
         };
         let relays = Relays::new(known, config.relays_files, own_mode, config.places);
-        let registry = Arc::new(Registry::new(config.revocation));
+        let (list, devices_file) = (config.revocation, config.devices_file);
+        let registry =
+            tokio::task::spawn_blocking(move || Registry::new(list).remembering(devices_file))
+                .await
+                .map_err(Error::bind)?;
+        let registry = Arc::new(registry);
         let files = Files {
             proof: config.proof_file,
             bundle: config.bundle_file,
@@ -213,7 +218,11 @@ impl Node {
             relays: relays.clone(),
             own_relay: config.own_relay.clone(),
             friends: friends.clone(),
+            hello: hello.clone(),
+            paused: paused.clone(),
+            spreading: Default::default(),
         });
+        syncer.spread_friends(None);
         let managing = own_mode.then(|| {
             tokio::spawn(
                 relays
@@ -1075,6 +1084,7 @@ mod tests {
             running_file: None,
             own_relay: None,
             friends_dir: None,
+            devices_file: None,
         }
     }
 

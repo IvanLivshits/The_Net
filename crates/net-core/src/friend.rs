@@ -16,7 +16,7 @@ pub(crate) mod book;
 pub(crate) mod record;
 pub(crate) mod signers;
 
-pub use book::Friend;
+pub use book::{Friend, FriendTrust};
 
 const CONTEXT: &str = "thenet/friend-entry/v1";
 const VERSION: u8 = 0x01;

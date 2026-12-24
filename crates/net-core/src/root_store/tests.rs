@@ -1687,7 +1687,11 @@ fn a_reset_leaves_a_new_key_and_none_of_the_files_of_the_device() {
             Some(&pass()),
         )
         .unwrap();
-    for file in [locations.bundle_file(), locations.share_file()] {
+    for file in [
+        locations.bundle_file(),
+        locations.share_file(),
+        locations.devices_file(),
+    ] {
         std::fs::write(file, b"left over").unwrap();
     }
 
@@ -1702,6 +1706,7 @@ fn a_reset_leaves_a_new_key_and_none_of_the_files_of_the_device() {
         locations.revocation_file(),
         locations.bundle_file(),
         locations.share_file(),
+        locations.devices_file(),
     ] {
         assert!(!file.exists(), "{}", file.display());
     }

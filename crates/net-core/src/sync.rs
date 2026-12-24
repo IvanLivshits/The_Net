@@ -3,7 +3,10 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -20,7 +23,7 @@ use crate::{
     error::{Error, Result},
     event::NetEvent,
     friend::book::FriendBook,
-    hello::Handed,
+    hello::{Handed, Hello},
     id::NodeId,
     own::{Origin, Own},
     pair::Pairing,
@@ -116,6 +119,9 @@ pub(crate) struct Syncer {
     pub(crate) relays: Arc<Relays>,
     pub(crate) own_relay: Option<(RelayKey, PathBuf)>,
     pub(crate) friends: Arc<FriendBook>,
+    pub(crate) hello: Arc<Hello>,
+    pub(crate) paused: Arc<AtomicBool>,
+    pub(crate) spreading: AtomicUsize,
 }
 
 impl Syncer {
