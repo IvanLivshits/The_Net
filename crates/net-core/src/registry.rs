@@ -36,6 +36,7 @@ pub(crate) struct Open {
     pub(crate) peer: NodeId,
     pub(crate) person: Option<PersonId>,
     pub(crate) direction: Direction,
+    friend: bool,
     conn: Connection,
 }
 
@@ -84,6 +85,7 @@ impl Registry {
         peer: NodeId,
         person: Option<PersonId>,
         direction: Direction,
+        friend: bool,
     ) -> Option<Entry> {
         let mut state = self.state();
         if state.list.as_ref().is_some_and(|list| list.contains(&peer)) {
@@ -97,6 +99,7 @@ impl Registry {
                 peer,
                 person,
                 direction,
+                friend,
                 conn: conn.clone(),
             },
         );
@@ -132,6 +135,16 @@ impl Registry {
     }
 
     pub(crate) fn connections(&self) -> Vec<(NodeId, Connection)> {
+        let state = self.state();
+        state
+            .open
+            .values()
+            .filter(|open| !open.friend)
+            .map(|open| (open.peer, open.conn.clone()))
+            .collect()
+    }
+
+    pub(crate) fn all_connections(&self) -> Vec<(NodeId, Connection)> {
         let state = self.state();
         state
             .open

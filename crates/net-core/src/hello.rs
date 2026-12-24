@@ -197,7 +197,13 @@ impl Hello {
     fn admitted(&self, streams: &Streams<'_>, peer: &Peer) -> Result<Entry, Refusal> {
         let person = peer.person();
         self.registry
-            .enter(streams.conn, peer.node(), person, streams.direction)
+            .enter(
+                streams.conn,
+                peer.node(),
+                person,
+                streams.direction,
+                peer.friend_level().is_some(),
+            )
             .ok_or(Refusal::Rejected {
                 person,
                 reason: REVOKED,
@@ -243,7 +249,7 @@ impl Hello {
         };
 
         let mine = Head::of(proof.log());
-        admit(Some(mine.person), Some(theirs.person)).map_err(rejected)?;
+        admit(Some(mine.person), Some(theirs.person), |_| None).map_err(rejected)?;
         if mine.root_seq > theirs.root_seq {
             self.lead(streams, &proof, theirs).await
         } else if mine.root_seq < theirs.root_seq {
@@ -454,7 +460,7 @@ pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Admitted, R
         let theirs = head(&mut recv).await?;
         let person = theirs.map(|head| head.person);
         let rejected = |reason| Refusal::Rejected { person, reason };
-        admit(own.own.person(), person).map_err(rejected)?;
+        admit(own.own.person(), person, |_| None).map_err(rejected)?;
         let proof = own.own.proof();
         let mine = proof.as_deref().map(|proof| Head::of(proof.log()));
         let remote = NodeId::new(conn.remote_id());

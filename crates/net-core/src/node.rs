@@ -15,7 +15,7 @@ use iroh::{
 use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
-    access::Access,
+    access::{Access, Kin},
     bundle::RotationBundle,
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
@@ -381,11 +381,14 @@ impl Node {
                     person: peer.person(),
                     direction,
                 });
-                record_peer(&self.own, &peer, events);
-                tokio::spawn(self.syncer.clone().greeted(conn.clone(), id));
+                if peer.friend_level().is_none() {
+                    record_peer(&self.own, &peer, events);
+                    tokio::spawn(self.syncer.clone().greeted(conn.clone(), id));
+                }
                 tokio::spawn(watch_close(
                     conn.clone(),
                     id,
+                    peer.kin(),
                     entry,
                     self.syncer.clone(),
                     events.clone(),
@@ -946,9 +949,12 @@ async fn welcome(
                 person: identified.person(),
                 direction,
             });
-            record_peer(&syncer.own, &identified, &events);
-            tokio::spawn(syncer.clone().offer_share(conn.clone(), peer));
-            serve(&conn, peer, syncer, &events).await;
+            let kin = identified.kin();
+            if identified.friend_level().is_none() {
+                record_peer(&syncer.own, &identified, &events);
+                tokio::spawn(syncer.clone().offer_share(conn.clone(), peer));
+            }
+            serve(&conn, peer, kin, syncer, &events).await;
             drop(entry);
             if rejected_by_peer(&conn) {
                 let _ = events.send(NetEvent::RejectedByPeer { peer, direction });
@@ -979,12 +985,13 @@ fn record_peer(own: &Own, peer: &Peer, events: &broadcast::Sender<NetEvent>) {
 async fn watch_close(
     conn: iroh::endpoint::Connection,
     peer: NodeId,
+    kin: Kin,
     entry: Entry,
     syncer: Arc<Syncer>,
     events: broadcast::Sender<NetEvent>,
 ) {
     let direction = Direction::Outgoing;
-    serve(&conn, peer, &syncer, &events).await;
+    serve(&conn, peer, kin, &syncer, &events).await;
     conn.closed().await;
     drop(entry);
     if rejected_by_peer(&conn) {

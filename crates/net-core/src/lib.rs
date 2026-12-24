@@ -62,7 +62,7 @@ mod share;
 mod short_input;
 mod sync;
 
-pub use access::Access;
+pub use access::{Access, FriendLevel};
 pub use backup::RootSlot;
 pub use bundle::RotationBundle;
 pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
