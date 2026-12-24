@@ -296,11 +296,11 @@ An own relay does not find a device. Today `bind_public` in `net-core` uses `pre
 
 ### 6. Fallback and consent
 
-- The relay map of a device holds only own relays. The public relays come in only when the person turns them on (task 4.1.3).
+- The relay map of a device that holds a relay list has only own relays, also when the person turned the public services on. The public relays serve only a device without a relay list, and only after the person turned them on (task 4.1.3a).
 - Task 4.1.3a made this choice. It is one setting for each device, in the file `node.services` next to the node key. Without the file, or with `public: off`, a node binds with no relay, no lookup service and no port mapping. It makes no connection and no DNS query to a server of n0. Until 4.1.2a, such a node reaches no other device, also on the same local network. It says so with `NetEvent::PublicServicesOff`, and a dial fails at once with `Error::PublicServicesOff`.
 - The person answers one time for each device: in the app before the node starts, and with `net services on` on the command line. `PublicServices::notice` in `net-core` holds what the person reads before the answer. It is a short form of the section of the [threat model](../threat-model.md) on the servers of n0.
 - The flag `--relay` did not change its meaning. It replaces the public relays and keeps the lookup service of n0, so it works only while the choice is on. Task 4.1.2a decides if the flag stays, because an own relay then comes from the relay list.
-- One relay map cannot express "own first". `RelayConfig` has no priority, and the home relay is the one with the lowest latency (`net_report.rs`, `add_report_history_and_set_preferred_relay`). So with consent the software adds the public relays only while no own relay answers, with `Endpoint::insert_relay`, and removes them with `Endpoint::remove_relay`.
+- One relay map cannot express "own first". `RelayConfig` has no priority, and the home relay is the one with the lowest latency (`net_report.rs`, `add_report_history_and_set_preferred_relay`). So the plan was to add the public relays with consent only while no own relay answers, with `Endpoint::insert_relay`, and to remove them with `Endpoint::remove_relay`. That was task 4.1.3b, and it is deferred: point 8 says why.
 - When the own relay is down (`socket/transports/relay/actor.rs`):
   - A device dials it again and again, with a pause that grows to 16 seconds (`build_backoff`).
   - `Endpoint::online` does not return. `net-core` reports `NetEvent::RelayUnreachable` after 10 seconds.
@@ -321,16 +321,47 @@ An own relay does not find a device. Today `bind_public` in `net-core` uses `pre
 
 A home address can change each day. The new address record must reach the devices, and the relay was their meeting point.
 
+The assumption of the first version: an own relay runs on a machine with a static address. When the address changes all the same, the new record reaches each device that is connected at that time, through the sync of the address records. A device that was away at that time does not learn the new address by itself.
+
 - A device on the same local network: iroh 1.5.0 has no local discovery of its own. Its lookups are `MemoryLookup`, `DnsAddressLookup` and the pkarr ones (`address_lookup.rs`). mDNS is a separate crate, `iroh-mdns-address-lookup`, and it is not in the lock file. The first version writes the local address of the relay into the address record. That address changes less often. A new local address stays unsolved without mDNS, and mDNS is a new dependency to decide later.
 - A device that holds a connection to another own device: the record travels over that connection, as a revocation list does. This helps only while a connection is open. The Net keeps no permanent connections today.
 - A relay with several addresses: the record lists all of them. A device uses one of them at a time for each relay key, because of the rule of point 5. It probes all addresses of the record at the same time with a request that runs the pinned TLS check, and it takes the first that answers with the right key. It probes again when that address stops answering and when its network changes. Part 2 of task 4.1.2a writes this. One address that still works carries the new record.
 - Two relays, at home and on a VPS: the home machine is also a device. It reaches the VPS relay and sends its new record through it. This is the answer that works without another party.
-- Public relays with consent: the devices meet on a public relay only to pass the new record. This needs the n0 lookup too, and n0 then sees what the threat model lists. It belongs to task 4.1.3.
-- By hand: the record is public and signed. The person can carry it as a text or a QR code. Not decided here.
-- One case stays unsolved until part 2. The person has one relay, at home, and gave no consent. The address changes while a device is away. That device finds nothing until it is at home again.
+- Public relays with consent: deferred. This was task 4.1.3b. "Considered and deferred" below gives the design and the reasons.
+- By hand: the record is public and signed. `net relay record FILE` writes it on the relay machine, and `net relay import` stores it on a device. A record as a text or a QR code is not decided here.
+- One case stays unsolved until part 2. The person has one relay, at home. The address changes while a device is away. That device does not find the relay by itself.
 - The first version works with a static address, a VPS or a domain name of the person. It works with IPv6 and a stable prefix. It works with a home relay and a second relay together.
 - It does not work behind carrier NAT without IPv6. It does not work with a single home relay whose address changes while devices are away.
 - Changed in task 4.1.2a: an address record holds no domain name. The person, or the relay of 4.1.2b, resolves the name and signs a record with the IP address.
+
+What a person does today when the address changed while a device was away:
+
+- A second own relay on the list. The home machine reaches it and sends the new record through it, and the device that was away gets the record there.
+- By hand. The person carries the new record to the device as a file, and `net relay import` stores it. A node that runs takes it within 2 seconds.
+- The device comes back to the local network of the relay. The record holds the local address of the relay machine, so the device reaches the relay there and gets the new record. The local network of another own device is not enough: without the relay, two devices on one local network do not find each other.
+
+#### Considered and deferred: task 4.1.3b
+
+The task was the order "own first", and the delivery of a new address record through the public relays, with the consent of the person. It is deferred. No code of it exists.
+
+The design of the plan was symmetric: two devices meet on a public relay. It cannot work. A device at home reaches its own relay, at the local address of the record. So it never goes to a public relay, and the device that is away meets nobody there.
+
+A design that works is asymmetric. Both devices need the consent of the person.
+
+- The device that waits. Its own relays were silent for 60 seconds. It adds the four public relays to its relay map. It publishes its node key with its public home relay to the lookup service of n0, with no IP address. It dials nobody.
+- When an own relay answers again, the device that waits stops the publisher, removes the public relays and closes each connection through them. It adds them again only after 60 more seconds of silence, so the two states do not flap.
+- The device that searches. Its own relay answers. It knows the node keys of the other devices from the rotation bundle or from the registry of the root machine. For some days after it took a record with new addresses, it asks the lookup service for each device that did not connect since then.
+- The lookup is the pkarr one over HTTPS. The DNS one sends the node key in plain text through the resolver of the provider. A lookup of ours wraps the pkarr one and drops each relay address that is not in the list of public relays.
+- The device that searches dials through the public relay of the answer. After the hello, the usual sync carries the revocation list, the rotation bundle, the relay list and the address records. Then the device closes the connection. It adds no public relay to its own relay map, and it does not publish itself.
+- No other traffic goes this way. A dial of the person on the device that waits still fails with `Error::OwnRelayUnreachable`.
+- What iroh 1.5.0 gives for it, from its source: `Endpoint::insert_relay` and `remove_relay` change the relay map of a running node. A pkarr publisher and a pkarr resolver can start after the bind, and the publisher stops when it is dropped. The record at n0 cannot be deleted and stays for its time to live. `CaTlsConfig::embedded().server_cert_verifier` gives the usual check against the root certificates, so the design needs no new dependency.
+- Three things are not checked by a run. A dial to an address with a relay that is not in the relay map. The home relay of the device that searches, while it holds a connection to a public relay. A dial to a node that has only public relays in its map.
+
+Why it is deferred:
+
+- It opens the own-relays mode to another party. Today a node on own relays trusts only the keys of the relay list, resolves no name and has no lookup service. The design adds three things: the root certificates of the web, the names of the public relays and of `dns.iroh.link`, and the lookup service of n0. Each of the three then needs its own guard.
+- It shows n0 more than the person may expect. Each time the own relays of a device are silent for a minute, the four public relays see the IP address of that device. The lookup service gets its node key and its public relay, and anyone who knows the node key can ask for that record. A relay that is down for a short time has the same effect as an address that changed.
+- The case is narrow: one relay, at home, with an address that changes while a device is away. The assumption of the first version is a static address, and the three ways above serve the rest.
 
 ### 9. A relay address from outside our lists
 
@@ -350,7 +381,7 @@ The fix is in our code, in two layers:
 
 - With own relays the node has no lookup service. Our code builds each address from valid address records.
 - A hook, `EndpointHooks::before_connect`, refuses an address with a relay that is not in the list. The spike shows it. The hook sees only the address that our code passes, and not the answer of a lookup. So it guards against our own mistakes, and the first layer is the real one.
-- With consent for the n0 lookup (task 4.1.3), a lookup of ours wraps it and drops each relay address that is not in the list of public relays.
+- A lookup of ours that wraps the n0 lookup and drops each relay address that is not in the list of public relays was part of task 4.1.3b. That task is deferred (point 8), so a node on own relays has no lookup service at all.
 
 ### 10. Pairing through an own relay
 
@@ -417,7 +448,7 @@ The task list is not in the repository, so this is a proposal.
 | 4.1.2a, part 3 | Version 2 of the invite, the join and the recovery through the relay or over the local address, the guest token on the side of the device, the pairing message with the relay list | done |
 | 4.1.2b | The relay in `net-core` behind a feature, the access check, the relay side of the guest token, the UDP port with QUIC address discovery, the port mapping, the status texts, the command of `net` and the button of the app | large |
 | 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | done |
-| 4.1.3b | The order "own first", and the delivery of an address record through a public relay | medium |
+| 4.1.3b | The order "own first", and the delivery of an address record through a public relay | deferred, see point 8 |
 
 A relay serves only the devices of its person, and grants to other people come with part 5. So a tester cannot use the relay of another tester. For a live test, each tester needs a reachable relay of their own, or consent to the public relays. A tester behind carrier NAT without IPv6 has only the second way, or a VPS.
 
@@ -425,7 +456,7 @@ What this means for the order:
 
 - If the goal is a live test with friends soon, task 4.1.3a comes first. It is small. Each tester turns the public relays on and knows what n0 then sees ([threat model](../threat-model.md)). The test runs on the path that works today, and the default is honest: nothing of another party without consent.
 - Tasks 4.1.2a and 4.1.2b follow. The relay of the spike is enough to test the first. After them, a tester with a reachable machine moves to an own relay and turns the consent off.
-- Task 4.1.3b is last. It needs both the own relays and the consent.
+- Task 4.1.3b was last, because it needs both the own relays and the consent. It is deferred: point 8 gives the design and the reasons.
 - A live test with no server of another party waits for 4.1.2a and 4.1.2b. Each tester then needs a VPS or a home line that others can reach.
 
 ## Consequences
