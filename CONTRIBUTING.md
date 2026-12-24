@@ -158,7 +158,7 @@ Three notes on the exceptions:
   - The change touches the public API.
   - The change touches a wire format, a signed format or a stored format. Such a change then comes with golden bytes.
   - The change touches a consent of the person, or a server of another party.
-  - The change touches more than three files.
+  - The change touches more than three files of code. A change of documents only needs a plan when it changes the meaning of an existing rule.
   - The task says so.
 - Do not delete or move a file that you did not create, tracked or not. If the working tree holds a file that you do not know, leave it and name it in the report.
 - A report says plainly what was not run and what could not be checked.
