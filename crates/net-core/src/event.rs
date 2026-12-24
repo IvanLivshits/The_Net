@@ -89,6 +89,18 @@ pub enum NetEvent {
         /// The peer that gave them. `None`: the node read them from its files.
         from: Option<NodeId>,
     },
+    /// The list of friends of the person changed: a friend was added or removed.
+    FriendsChanged {
+        /// The device of the person that gave the change. `None`: this node made it.
+        from: Option<NodeId>,
+    },
+    /// The exchange of the list of friends with a device of the person failed.
+    FriendSyncFailed {
+        /// The peer of the exchange.
+        peer: NodeId,
+        /// What went wrong. The text holds nothing that the peer sent.
+        reason: &'static str,
+    },
     /// The node did not take a relay list or an address record that a peer sent.
     OwnRelaySyncFailed {
         /// The peer of the exchange.

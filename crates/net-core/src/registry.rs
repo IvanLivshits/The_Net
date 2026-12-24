@@ -144,6 +144,15 @@ impl Registry {
             .collect()
     }
 
+    pub(crate) fn close_friend(&self, person: PersonId, keep: impl Fn(&NodeId) -> bool) {
+        let state = self.state();
+        for open in state.open.values() {
+            if open.friend && open.person == Some(person) && !keep(&open.peer) {
+                open.reject();
+            }
+        }
+    }
+
     pub(crate) fn all_connections(&self) -> Vec<(NodeId, Connection)> {
         let state = self.state();
         state

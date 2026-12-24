@@ -7,10 +7,11 @@ use iroh::endpoint::{
 use tokio::sync::mpsc;
 
 use crate::{
-    access::{NO_PROOF, admit},
+    access::{Kin, NO_PROOF, admit},
     device_cert::DeviceCert,
     device_proof::DeviceProof,
     event::Direction,
+    friend::book::FriendBook,
     id::NodeId,
     own::{Origin, Own},
     peer::Peer,
@@ -65,6 +66,7 @@ type Outcome<T> = Result<T, &'static str>;
 pub(crate) struct Hello {
     own: Arc<Own>,
     registry: Arc<Registry>,
+    friends: Arc<FriendBook>,
     handed: mpsc::Sender<(NodeId, Vec<u8>)>,
 }
 
@@ -172,11 +174,16 @@ struct Streams<'a> {
 }
 
 impl Hello {
-    pub(crate) fn new(own: Arc<Own>, registry: Arc<Registry>) -> (Self, Handed) {
+    pub(crate) fn new(
+        own: Arc<Own>,
+        registry: Arc<Registry>,
+        friends: Arc<FriendBook>,
+    ) -> (Self, Handed) {
         let (handed, lists) = mpsc::channel(HANDED_BUFFER);
         let hello = Self {
             own,
             registry,
+            friends,
             handed,
         };
         (hello, lists)
@@ -191,7 +198,7 @@ impl Hello {
     #[cfg(test)]
     pub(crate) fn of(node: NodeId, proof: Option<DeviceProof>) -> Self {
         let own = Own::new(node, proof, None, crate::own::Files::default());
-        Self::new(Arc::new(own), Arc::default()).0
+        Self::new(Arc::new(own), Arc::default(), Arc::default()).0
     }
 
     fn admitted(&self, streams: &Streams<'_>, peer: &Peer) -> Result<Entry, Refusal> {
@@ -249,7 +256,13 @@ impl Hello {
         };
 
         let mine = Head::of(proof.log());
-        admit(Some(mine.person), Some(theirs.person), |_| None).map_err(rejected)?;
+        let kin = admit(Some(mine.person), Some(theirs.person), |person| {
+            self.friends.level_of(person)
+        })
+        .map_err(rejected)?;
+        if let Kin::Friend(level) = kin {
+            return self.meet(streams, &proof, theirs, level).await;
+        }
         if mine.root_seq > theirs.root_seq {
             self.lead(streams, &proof, theirs).await
         } else if mine.root_seq < theirs.root_seq {
@@ -460,7 +473,10 @@ pub(crate) async fn answer(conn: &Connection, own: &Hello) -> Result<Admitted, R
         let theirs = head(&mut recv).await?;
         let person = theirs.map(|head| head.person);
         let rejected = |reason| Refusal::Rejected { person, reason };
-        admit(own.own.person(), person, |_| None).map_err(rejected)?;
+        admit(own.own.person(), person, |person| {
+            own.friends.level_of(person)
+        })
+        .map_err(rejected)?;
         let proof = own.own.proof();
         let mine = proof.as_deref().map(|proof| Head::of(proof.log()));
         let remote = NodeId::new(conn.remote_id());
@@ -620,6 +636,8 @@ fn check(bytes: &[u8], node: NodeId, log: &KeyLog) -> Outcome<DeviceCert> {
     cert.verify(log).map_err(|_| NOT_VALID)?;
     Ok(cert)
 }
+
+pub(crate) mod friend;
 
 #[cfg(test)]
 mod tests;

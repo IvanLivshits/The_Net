@@ -120,7 +120,7 @@ impl fmt::Display for DeviceName {
     }
 }
 
-fn check_name(text: &str) -> std::result::Result<(), &'static str> {
+pub(crate) fn check_name(text: &str) -> std::result::Result<(), &'static str> {
     if text.len() > MAX_NAME {
         return Err("the name is longer than 64 bytes");
     }

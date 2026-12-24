@@ -25,13 +25,6 @@ impl Peer {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the hello of a friend makes this peer, and it comes with the list of friends"
-        )
-    )]
     pub(crate) fn friend(node: NodeId, proof: DeviceProof, level: FriendLevel) -> Self {
         Self {
             node,

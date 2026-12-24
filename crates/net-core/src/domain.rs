@@ -6,6 +6,8 @@ const MAX_CONTEXT: usize = 255;
 
 pub(crate) const BACKUP: Tag = Tag::new("thenet/backup/v1");
 pub(crate) const BACKUP_FILE: Tag = Tag::new("thenet/backup-file/v1");
+pub(crate) const FRIEND_CODE: Tag = Tag::new("thenet/friend-code/v1");
+pub(crate) const FRIEND_DIGEST: Tag = Tag::new("thenet/friend-digest/v1");
 pub(crate) const INVITE: Tag = Tag::new("thenet/invite/v1");
 pub(crate) const NEXT_ROOT: Tag = Tag::new("thenet/next-root/v1");
 pub(crate) const PAIR_CODE: Tag = Tag::new("thenet/pair-code/v1");

@@ -19,13 +19,16 @@ pub(crate) const SHARE: u8 = 0x04;
 pub(crate) const SHARE_REQUEST: u8 = 0x05;
 pub(crate) const RELAYS: u8 = 0x06;
 pub(crate) const REACH: u8 = 0x08;
+pub(crate) const FRIENDS: u8 = 0x0B;
 pub(crate) const CLOSED_STREAM: u32 = 1;
 pub(crate) const UNKNOWN_SERVICE: u32 = 2;
 
 pub(crate) fn audience(service: u8) -> Option<Audience> {
     match service {
         PING => Some(Audience::Everyone),
-        SYNC | BUNDLE | SHARE | SHARE_REQUEST | RELAYS | REACH => Some(Audience::OwnDevices),
+        SYNC | BUNDLE | SHARE | SHARE_REQUEST | RELAYS | REACH | FRIENDS => {
+            Some(Audience::OwnDevices)
+        }
         _ => None,
     }
 }
@@ -79,6 +82,7 @@ async fn dispatch(
         SHARE_REQUEST => syncer.answer_share_request(send, recv, peer).await,
         RELAYS => syncer.answer_relays(send, recv, peer).await,
         REACH => syncer.answer_reach(send, recv, peer).await,
+        FRIENDS => syncer.answer_friends(send, recv, peer).await,
         _ => {}
     }
     Ok(())
@@ -86,7 +90,7 @@ async fn dispatch(
 
 #[cfg(test)]
 mod tests {
-    use super::{BUNDLE, PING, REACH, RELAYS, SHARE, SHARE_REQUEST, SYNC, audience};
+    use super::{BUNDLE, FRIENDS, PING, REACH, RELAYS, SHARE, SHARE_REQUEST, SYNC, audience};
     use crate::access::Audience;
 
     #[test]
@@ -100,14 +104,14 @@ mod tests {
 
     #[test]
     fn each_sync_between_own_devices_is_for_own_devices_only() {
-        for service in [SYNC, BUNDLE, SHARE, SHARE_REQUEST, RELAYS, REACH] {
+        for service in [SYNC, BUNDLE, SHARE, SHARE_REQUEST, RELAYS, REACH, FRIENDS] {
             assert_eq!(audience(service), Some(Audience::OwnDevices), "{service}");
         }
     }
 
     #[test]
     fn a_number_that_no_service_has_is_open_to_nobody() {
-        for service in [0x00, 0x07, 0x09, 0x0A, 0xFF] {
+        for service in [0x00, 0x07, 0x09, 0x0A, 0x0C, 0xFF] {
             assert_eq!(audience(service), None, "{service}");
         }
     }

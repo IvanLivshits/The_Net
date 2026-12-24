@@ -60,6 +60,7 @@ pub(super) fn new_device(world: &World, name: &str, invites: &[Invite]) -> NodeC
         places: InvitePlaces::of(invites),
         running_file: None,
         own_relay: None,
+        friends_dir: None,
     }
 }
 

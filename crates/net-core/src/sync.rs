@@ -19,6 +19,7 @@ use crate::{
     device_proof::DeviceProof,
     error::{Error, Result},
     event::NetEvent,
+    friend::book::FriendBook,
     hello::Handed,
     id::NodeId,
     own::{Origin, Own},
@@ -114,6 +115,7 @@ pub(crate) struct Syncer {
     pub(crate) approver: lend::Approver,
     pub(crate) relays: Arc<Relays>,
     pub(crate) own_relay: Option<(RelayKey, PathBuf)>,
+    pub(crate) friends: Arc<FriendBook>,
 }
 
 impl Syncer {
@@ -246,6 +248,7 @@ impl Syncer {
         self.clone().offer(conn.clone(), peer).await;
         self.clone().offer_bundle(conn.clone(), peer).await;
         self.clone().offer_relays(conn.clone(), peer).await;
+        self.clone().offer_friends(conn.clone(), peer).await;
         tokio::spawn(self.clone().offer_reach(conn.clone()));
         self.offer_share(conn, peer).await;
     }
@@ -558,6 +561,7 @@ async fn version(recv: &mut RecvStream) -> Outcome<u64> {
     Ok(u64::from_be_bytes(bytes))
 }
 
+pub(crate) mod friends;
 pub(crate) mod lend;
 pub(crate) mod packs;
 pub(crate) mod reach;
