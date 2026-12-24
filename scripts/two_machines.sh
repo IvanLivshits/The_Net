@@ -75,7 +75,7 @@ REMOTE_PID="thenet-relay.pid"
 RUNS_NOT="The relay of this machine does not run now."
 REACHED="A device of yours reached this relay from outside your network."
 
-step "find the binary of this machine"
+step "find the binary of this machine and its device proof"
 if [ -z "$LOCAL_BIN" ]; then
     LOCAL_BIN="target/release/net"
     if [ ! -x "$LOCAL_BIN" ]; then
@@ -87,6 +87,11 @@ home() {
     "$LOCAL_BIN" "$@"
 }
 home --help >/dev/null
+if ! home device show >/dev/null 2>&1; then
+    echo "This machine has no device proof, so it cannot store the address record of the relay." >&2
+    echo "Issue a proof for it and install it: net device issue --node \$(net id) --name NAME, then net device install PROOF." >&2
+    false
+fi
 finished
 
 step "reach the relay machine with ssh"
@@ -136,9 +141,13 @@ step "import the pack on the relay machine"
 remote "$REMOTE_BIN relay import thenet-relay.pack"
 finished
 
+runs() {
+    grep -q '^relay on : ' <<<"$1" && ! grep -qF "$RUNS_NOT" <<<"$1"
+}
+
 step "start the relay on the relay machine"
 STATUS="$(remote "$REMOTE_BIN relay status" 2>/dev/null || true)"
-if [ -n "$STATUS" ] && ! grep -qF "$RUNS_NOT" <<<"$STATUS"; then
+if runs "$STATUS"; then
     if grep -qF "relay    : $KEY" <<<"$STATUS" && grep -qF "$ADDRESS" <<<"$STATUS"; then
         echo "A relay with this key already runs at $ADDRESS. No second relay was started."
     else
@@ -152,7 +161,7 @@ else
     STARTED=""
     for _ in $(seq 1 30); do
         STATUS="$(remote "$REMOTE_BIN relay status" 2>/dev/null || true)"
-        if [ -n "$STATUS" ] && ! grep -qF "$RUNS_NOT" <<<"$STATUS" && grep -qF "$ADDRESS" <<<"$STATUS"; then
+        if runs "$STATUS" && grep -qF "$ADDRESS" <<<"$STATUS"; then
             STARTED="yes"
             break
         fi
@@ -176,7 +185,15 @@ scp -q "$HOST:thenet-relay.record" "$WORK/relay.record"
 finished
 
 step "import the address record on this machine"
-home relay import "$WORK/relay.record"
+if IMPORTED="$(home relay import "$WORK/relay.record" 2>&1)"; then
+    printf '%s\n' "$IMPORTED"
+else
+    case "$IMPORTED" in
+        *"this device took no record"*"already holds this record or a newer one"*)
+            echo "This machine already holds this record or a newer one. Not imported again." ;;
+        *) printf '%s\n' "$IMPORTED" >&2; false ;;
+    esac
+fi
 finished
 
 step "check that this machine reaches the relay from outside"
