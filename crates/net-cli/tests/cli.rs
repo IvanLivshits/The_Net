@@ -5577,52 +5577,69 @@ impl Home {
             out.contains("own relay: ") && out.contains("waiting for connections")
         });
         let home = Self { dir, serve };
+        home.pair("phone");
+        home
+    }
 
-        let mut invite = home.root();
+    fn pair(&self, name: &str) {
+        let pauses = self.serve.out().matches(PAUSED).count();
+        let mut invite = self.root();
         invite.args(["pair", "invite"]);
         let mut invite = Running::start(invite);
         invite.until("the invite is shown", |out, _| out.contains("tni_"));
         let text = invite.out().trim().to_string();
-        home.serve
+        self.serve
             .until("the node of the relay is paused", |out, _| {
-                out.contains(PAUSED)
+                out.matches(PAUSED).count() > pauses
             });
-        let mut join = home.phone();
-        join.args(["pair", "join", "-", "--name", "phone"]);
+        let mut join = self.device(name);
+        join.args(["pair", "join", "-", "--name", name]);
         let mut join = Running::start(join);
         join.say(&format!("{text}\n"));
         join.end_input();
         invite.until("the root machine asks", |_, err| {
-            err.contains("Do the 6 digits match the new device? Name: phone")
+            err.contains(&format!(
+                "Do the 6 digits match the new device? Name: {name}"
+            ))
         });
         invite.say("yes\n");
         assert_eq!(join.ended(), Some(0), "{}", join.err());
         assert_eq!(invite.ended(), Some(0), "{}", invite.err());
-        home.serve
+        self.serve
             .until("the node of the relay works again", |out, _| {
-                out.contains(RESUMED)
+                out.matches(RESUMED).count() > pauses
             });
-        home
     }
 
     fn root(&self) -> Command {
         net_env(&self.dir.file("node.key"), &self.dir.file("root"))
     }
 
-    fn phone(&self) -> Command {
-        let mut phone = net_env(&self.dir.file("phone.key"), &self.dir.file("phone-root"));
-        phone.env_remove("NET_ROOT_PASSPHRASE");
-        phone
+    fn device(&self, name: &str) -> Command {
+        let mut device = net_env(
+            &self.dir.file(&format!("{name}.key")),
+            &self.dir.file(&format!("{name}-root")),
+        );
+        device.env_remove("NET_ROOT_PASSPHRASE");
+        device
     }
 
-    fn listening_phone(&self) -> Running {
-        let mut listen = self.phone();
+    fn phone(&self) -> Command {
+        self.device("phone")
+    }
+
+    fn listening(&self, name: &str) -> Running {
+        let mut listen = self.device(name);
         listen.arg("listen");
         let listen = Running::start(listen);
-        listen.until("the phone listens", |out, _| {
+        listen.until("the device listens", |out, _| {
             out.contains("own relay: ") && out.contains("waiting for connections")
         });
         listen
+    }
+
+    fn listening_phone(&self) -> Running {
+        self.listening("phone")
     }
 }
 
@@ -5640,6 +5657,19 @@ fn a_listening_device_that_is_revoked_says_so_and_ends_when_the_root_machine_dia
             .unwrap()
     };
 
+    let devices = run(&["devices"]);
+    assert!(devices.status.success(), "{}", stderr(&devices));
+    let table = stdout(&devices);
+    let cells = |start: &str| -> Vec<String> {
+        let line = table.lines().find(|line| line.starts_with(start)).unwrap();
+        line.split_whitespace().map(str::to_string).collect()
+    };
+    assert_eq!(
+        cells("NAME ")[4..],
+        ["ONLINE", "ROUTE", "RTT", "STATUS"],
+        "{table}"
+    );
+    assert_eq!(cells("phone ")[4], "yes", "{table}");
     let revoked = run(&["device", "revoke", "phone"]);
     assert!(revoked.status.success(), "{}", stderr(&revoked));
     assert_eq!(stdout(&revoked), "phone is revoked (list version 1)\n");
@@ -5751,6 +5781,54 @@ fn after_a_rotation_a_listening_device_takes_its_new_proof_from_the_root_machine
     );
     assert!(stdout(&dial).contains("connected in"), "{}", stdout(&dial));
     assert!(!stdout(&dial).contains("caught up"), "{}", stdout(&dial));
+
+    let devices = run(&["devices"]);
+    assert!(devices.status.success(), "{}", stderr(&devices));
+    let table = stdout(&devices);
+    let line = table
+        .lines()
+        .find(|line| line.starts_with("phone "))
+        .unwrap();
+    assert_eq!(line.split_whitespace().nth(4), Some("no"), "{table}");
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn a_device_with_an_issued_proof_and_the_imported_relay_files_listens_and_the_root_machine_dials_it()
+ {
+    let home = Home::with_a_phone("issued-device");
+    let tablet = node_id(&home.dir.file("tablet.key"));
+    let run = |mut command: Command, args: &[&str]| {
+        let output = command.args(args).stdin(Stdio::null()).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        stdout(&output)
+    };
+
+    let proof = run(
+        home.root(),
+        &["device", "issue", "--node", &tablet, "--name", "tablet"],
+    );
+    run(home.device("tablet"), &["device", "install", proof.trim()]);
+    let record = home.dir.file("relay.record");
+    let record = record.to_str().unwrap();
+    run(home.root(), &["relay", "record", record]);
+    let list = home.dir.file("root").join("relays.list");
+    let imported = run(
+        home.device("tablet"),
+        &["relay", "import", list.to_str().unwrap(), record],
+    );
+    assert!(
+        imported.contains("relay list: version 1, 1 relay"),
+        "{imported}"
+    );
+    assert!(!home.dir.file("tablet.services").exists());
+
+    let listen = home.listening("tablet");
+    let dial = run(home.root(), &["dial", &tablet, "--count", "1"]);
+    assert!(dial.contains("connected in"), "{dial}");
+    listen.until("the tablet sees the root machine", |out, _| {
+        out.contains(&node_id(&home.dir.file("node.key"))[..10])
+    });
 }
 
 #[cfg(windows)]
