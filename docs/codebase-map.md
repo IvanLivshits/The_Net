@@ -8,7 +8,8 @@ fix the line in the same change.
 For numbers (file sizes, churn, slow tests, refactor targets) see `docs/codebase-metrics.md`.
 For the major decisions see `docs/adr/` (0003 pre-rotation, 0004 device certificate,
 0005 pairing, 0006 revocation, 0007 rotation, 0008 recovery, 0009 desktop app, 0011 own
-relay). For the rules of contributing see `CONTRIBUTING.md`.
+relay). For the rules of contributing see `CONTRIBUTING.md`. For the form of a task for an
+agent and of its report see `docs/task-template.md`.
 
 ## The one rule
 
