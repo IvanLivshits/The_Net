@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use net_core::{DeviceProof, Discovery, LocalDirectory, Passphrase, RevocationList};
 
-use super::{PASSPHRASE, names, of_a_running_node, only_the_key_is_left, pairing::Machine, secret};
+use super::{
+    PASSPHRASE, a_running_node_that_met_a_device_holds, names, only_the_key_is_left,
+    pairing::Machine, secret,
+};
 use crate::{
     bridge::IdentityState,
     session::{AppEvent, NodeState, Session},
@@ -232,7 +235,8 @@ async fn a_healthy_device_resets_to_a_first_run_and_the_root_machine_does_not() 
     let mut desk = Machine::root("devices-reset-desk", &directory).await;
     let tablet = paired(&mut desk, "tablet", &directory).await;
     let old = tablet.node();
-    assert_eq!(of_a_running_node(&tablet.dir.0), ["node.key", "node.proof"]);
+    let held = ["node.devices", "node.key", "node.proof"];
+    a_running_node_that_met_a_device_holds(&tablet.dir.0, &held).await;
 
     assert_eq!(tablet.session.device_reset().await, Ok(IdentityState::None));
 

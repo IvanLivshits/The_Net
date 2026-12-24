@@ -79,6 +79,20 @@ pub(super) async fn only_the_key_is_left(dir: &Path) {
     );
 }
 
+pub(super) async fn a_running_node_that_met_a_device_holds(dir: &Path, wanted: &[&str]) {
+    let waiting = async {
+        while of_a_running_node(dir) != wanted {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await;
+    assert!(
+        waited.is_ok(),
+        "not in time: the node wrote the devices that it met, found {:?}",
+        names(dir)
+    );
+}
+
 pub(super) fn of_a_running_node(dir: &Path) -> Vec<String> {
     let mut names = names(dir);
     let markers = names

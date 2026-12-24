@@ -26,6 +26,7 @@ pub struct FriendRow {
     pub name: String,
     pub devices: usize,
     pub last: Option<Pinged>,
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -62,6 +63,7 @@ fn row(friend: &Friend, pings: &HashMap<String, Pinged>) -> FriendRow {
         person,
         name: friend.name().to_string(),
         devices: friend.devices().len(),
+        note: friend.trust().explain().map(str::to_string),
     }
 }
 

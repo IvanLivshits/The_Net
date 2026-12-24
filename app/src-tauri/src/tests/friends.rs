@@ -239,10 +239,12 @@ fn the_results_and_the_events_of_the_friends_cross_the_bridge_as_tagged_objects(
             text: "Answered in 42 ms".into(),
             at: 7,
         }),
+        note: Some("Not checked.".into()),
     };
     let row_json = concat!(
         r#"{"person":"tnp_b","name":"Bob","devices":2,"#,
-        r#""last":{"answered":true,"ms":42,"text":"Answered in 42 ms","at":7}}"#
+        r#""last":{"answered":true,"ms":42,"text":"Answered in 42 ms","at":7},"#,
+        r#""note":"Not checked."}"#
     );
 
     assert_eq!(serde_json::to_string(&row).unwrap(), row_json);

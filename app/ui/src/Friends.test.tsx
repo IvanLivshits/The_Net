@@ -107,7 +107,7 @@ function identity(role: string): IdentityState {
 }
 
 function friend(person: string, name: string, last: Pinged | null = null): FriendRow {
-  return { person, name, devices: 1, last };
+  return { person, name, devices: 1, last, note: null };
 }
 
 function added(row: FriendRow): Promise<Told<FriendAnswered>> {
@@ -507,6 +507,29 @@ describe("the screens of the friends, by clicks and typing", () => {
     await told({ kind: "friends" });
 
     expect(rows()).toEqual([["Bob", "Not pinged yet"]]);
+  });
+
+  it("show the sentence of a friend that this device has not checked, until a ping checks it", async () => {
+    const sentence = "This device has not checked this friend yet. A ping checks it.";
+    fake.state.friends = [{ ...friend(BOB, "Bob"), note: sentence }, friend(CAROL, "Carol")];
+    fake.state.ping = (person) => {
+      fake.state.friends = fake.state.friends.map((row) =>
+        row.person === person ? { ...row, note: null } : row,
+      );
+      return { ok: true, value: { answered: true, ms: 42, text: "Answered in 42 ms", at: NOW } };
+    };
+    await open();
+    const note = (name: string) => row(name).querySelector('[role="note"]');
+    expect(note("Bob")?.textContent).toBe(sentence);
+    expect(note("Carol")).toBeNull();
+
+    await click("Ping", row("Bob"));
+
+    expect(note("Bob")).toBeNull();
+    expect(rows()).toEqual([
+      ["Bob", "Answered in 42 ms, just now"],
+      ["Carol", "Not pinged yet"],
+    ]);
   });
 
   it("let a device with the limited role ping, and not add or remove", async () => {
