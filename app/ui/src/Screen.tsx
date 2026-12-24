@@ -32,6 +32,7 @@ export type Actions = {
   onPlant?: () => void;
   onJoin?: () => void;
   onAdd?: () => void;
+  onFriends?: () => void;
   onFinish?: () => void;
   onCheck?: () => void;
   onRemove?: (device: Device) => void;
@@ -88,6 +89,7 @@ function Below({
       checking={checking}
       onRelays={actions.onRelays}
       onAdd={actions.onAdd}
+      onFriends={actions.onFriends}
       onFinish={actions.onFinish}
       onCheck={actions.onCheck}
       onRemove={actions.onRemove}

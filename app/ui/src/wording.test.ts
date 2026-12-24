@@ -10,6 +10,12 @@ import {
   nodeText,
   pairedText,
   refusalText,
+  agoText,
+  friendInviteLimits,
+  pingText,
+  removeFriendDone,
+  removeFriendLines,
+  removeFriendTitle,
   removeTitle,
   restoresText,
   severityText,
@@ -142,5 +148,39 @@ describe("the texts of the app", () => {
     expect(removeTitle("kitchen tablet")).toBe("Remove kitchen tablet");
     expect(removeTitle("")).toBe("Remove this device");
     expect(checkedAtText(at)).toBe("Checked at 09:05");
+  });
+
+  it("say how long ago a friend was pinged", () => {
+    expect([0, 59, 60, 119, 120, 3599, 3600, 7200, 86400, 200000].map(agoText)).toEqual([
+      "just now",
+      "just now",
+      "1 minute ago",
+      "1 minute ago",
+      "2 minutes ago",
+      "59 minutes ago",
+      "1 hour ago",
+      "2 hours ago",
+      "1 day ago",
+      "2 days ago",
+    ]);
+  });
+
+  it("put the words of the core for a ping before its time", () => {
+    const last = { answered: true, ms: 42, text: "Answered in 42 ms", at: 1000 };
+
+    expect(pingText(null, 5000)).toBe("Not pinged yet");
+    expect(pingText(last, 1010)).toBe("Answered in 42 ms, just now");
+    expect(pingText({ ...last, answered: false, ms: null, text: "No answer" }, 1125)).toBe(
+      "No answer, 2 minutes ago",
+    );
+  });
+
+  it("name the friend in each text of a removal and say what an invite for a friend does", () => {
+    expect(removeFriendTitle("Bob")).toBe("Remove Bob?");
+    expect(removeFriendDone("Bob")).toBe("Remove Bob");
+    expect(removeFriendLines("Bob")).toHaveLength(3);
+    expect(removeFriendLines("Bob").every((line) => line.includes("Bob"))).toBe(true);
+    expect(friendInviteLimits(10)).toContain("one time, for 10 minutes");
+    expect(friendInviteLimits(10)).toContain("makes nobody a friend by itself");
   });
 });

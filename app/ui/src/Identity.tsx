@@ -175,6 +175,7 @@ export function Identity({
   checking,
   onRelays,
   onAdd,
+  onFriends,
   onFinish,
   onCheck,
   onRemove,
@@ -186,6 +187,7 @@ export function Identity({
   checking?: Checking;
   onRelays?: () => void;
   onAdd?: () => void;
+  onFriends?: () => void;
   onFinish?: () => void;
   onCheck?: () => void;
   onRemove?: (device: Device) => void;
@@ -236,6 +238,11 @@ export function Identity({
           {listed ? (
             <button type="button" className="button outlined" onClick={onAdd}>
               {TEXT.addDevice}
+            </button>
+          ) : null}
+          {identity.proved ? (
+            <button type="button" className="button outlined" onClick={onFriends}>
+              {TEXT.friends}
             </button>
           ) : null}
         </div>

@@ -16,7 +16,9 @@ import {
   CLOSED,
   type Checking,
   askOnce,
+  befriendingNext,
   NOT_CHECKED,
+  NO_FRIENDS,
   NO_JOINING,
   NO_PAIRING,
   joiningNext,
@@ -25,6 +27,7 @@ import {
   pairingNext,
   probeKey,
 } from "./flow";
+import { Friends } from "./Friends";
 import type { NodeLine } from "./Identity";
 import { Finish, Join } from "./Join";
 import { Pair } from "./Pair";
@@ -46,6 +49,8 @@ export function App() {
   const [flow, send] = useReducer(next, CLOSED);
   const [pairing, sendPairing] = useReducer(pairingNext, NO_PAIRING);
   const [joining, sendJoining] = useReducer(joiningNext, NO_JOINING);
+  const [befriending, sendFriends] = useReducer(befriendingNext, NO_FRIENDS);
+  const [friendChanges, setFriendChanges] = useState(0);
 
   const reload = useCallback(() => {
     void loadIdentity().then(setIdentity);
@@ -77,9 +82,12 @@ export function App() {
         setNode({ state: event.state, message: event.message });
       } else if (event.kind === "devices") {
         reload();
+      } else if (event.kind === "friends") {
+        setFriendChanges((before) => before + 1);
       } else {
         sendPairing({ type: "stream", event });
         sendJoining({ type: "stream", event });
+        sendFriends({ type: "stream", event });
       }
     });
   }, [reload]);
@@ -101,6 +109,7 @@ export function App() {
     flow.step === "closed" &&
     joining.step === "closed" &&
     pairing.step === "closed" &&
+    befriending.step === "closed" &&
     finishing === null &&
     removing === null &&
     !resetting &&
@@ -151,6 +160,16 @@ export function App() {
   }
   if (pairing.step !== "closed") {
     return <Pair pairing={pairing} send={sendPairing} onDone={reload} />;
+  }
+  if (befriending.step !== "closed") {
+    return (
+      <Friends
+        befriending={befriending}
+        send={sendFriends}
+        changes={friendChanges}
+        canChange={identity?.state === "present" && identity.role === "full"}
+      />
+    );
   }
   if (finishing !== null) {
     return <Finish hint={finishing} onDone={shown} onCancel={() => setFinishing(null)} />;
@@ -207,6 +226,7 @@ export function App() {
       onPlant={() => send({ type: "open" })}
       onJoin={() => hinted((hint) => sendJoining({ type: "open", hint }))}
       onAdd={() => sendPairing({ type: "open" })}
+      onFriends={() => sendFriends({ type: "open" })}
       onFinish={() => hinted(setFinishing)}
       onCheck={check}
       onRemove={setRemoving}

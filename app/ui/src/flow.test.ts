@@ -6,11 +6,15 @@ import {
   type Checking,
   type Event,
   type Flow,
+  type Befriending,
+  type BefriendingEvent,
   NOT_CHECKED,
+  NO_FRIENDS,
   NO_JOINING,
   NO_PAIRING,
   type Pairing,
   askOnce,
+  befriendingNext,
   type PairingEvent,
   dotsOf,
   joinStep,
@@ -401,5 +405,62 @@ describe("the steps of joining", () => {
     expect(
       joiningNext(named, { type: "stream", event: { kind: "join_code", code: "1" } }),
     ).toBe(named);
+  });
+});
+
+describe("the flow of the friends", () => {
+  const INVITE = { text: "tni_ahfj", minutes: 10, note: null };
+  const BOB = { person: "tnp_bob", name: "Bob", devices: 1, last: null };
+  const go = (events: BefriendingEvent[], from: Befriending = NO_FRIENDS) =>
+    events.reduce(befriendingNext, from);
+  const request: BefriendingEvent = {
+    type: "stream",
+    event: { kind: "friend_request", code: "042917" },
+  };
+  const ended: BefriendingEvent = {
+    type: "stream",
+    event: { kind: "friend_ended", text: "Nobody was added." },
+  };
+
+  it("opens on the list and closes from each step", () => {
+    expect(go([{ type: "open" }])).toEqual({ step: "list" });
+    expect(go([{ type: "open" }, { type: "paste" }, { type: "close" }])).toEqual(NO_FRIENDS);
+    expect(go([{ type: "list" }])).toEqual(NO_FRIENDS);
+  });
+
+  it("goes from the invite to the digits only when the friend used the invite", () => {
+    const invited = go([{ type: "open" }, { type: "invited", invite: INVITE }]);
+
+    expect(invited).toEqual({ step: "invite", invite: INVITE });
+    expect(go([request], invited)).toEqual({ step: "digits", code: "042917" });
+    expect(go([ended], invited)).toEqual({ step: "ended", text: "Nobody was added." });
+    expect(go([{ type: "open" }, request])).toEqual({ step: "list" });
+    expect(go([{ type: "open" }, { type: "paste" }, ended])).toEqual({ step: "paste" });
+    expect(go([request])).toEqual(NO_FRIENDS);
+  });
+
+  it("goes from the pasted invite to the digits and back to the list", () => {
+    const digits = go([{ type: "open" }, { type: "paste" }, { type: "digits", code: "111222" }]);
+
+    expect(digits).toEqual({ step: "digits", code: "111222" });
+    expect(go([{ type: "refused", text: "no" }], digits)).toEqual({ ...digits, refusal: "no" });
+    expect(go([{ type: "ended", text: "Nobody was added." }], digits)).toEqual({
+      step: "ended",
+      text: "Nobody was added.",
+    });
+    expect(go([{ type: "list" }], digits)).toEqual({ step: "list" });
+    expect(go([{ type: "open" }, { type: "digits", code: "111222" }])).toEqual({ step: "list" });
+  });
+
+  it("asks before a removal and shows a refusal on the step that got it", () => {
+    const removing = go([{ type: "open" }, { type: "remove", friend: BOB }]);
+
+    expect(removing).toEqual({ step: "remove", friend: BOB });
+    expect(go([{ type: "refused", text: "no" }], removing)).toEqual({ ...removing, refusal: "no" });
+    expect(go([{ type: "open" }, { type: "refused", text: "no" }])).toEqual({
+      step: "list",
+      refusal: "no",
+    });
+    expect(go([{ type: "invited", invite: INVITE }], removing)).toEqual(removing);
   });
 });
