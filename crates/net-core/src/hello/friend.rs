@@ -93,11 +93,7 @@ impl Hello {
             .friends
             .state_of(theirs.person)
             .ok_or(rejected(NOT_A_FRIEND))?;
-        let held_seq = held.root_seq;
-        let held_list = match theirs.root_seq > held_seq {
-            true => 0,
-            false => held.list,
-        };
+        let (held_seq, held_list) = held.known(theirs.root_seq);
         write(&mut streams.send, &known_frame(held_seq, held_list)).await?;
         let their_seq = u32::from_be_bytes(array(&mut streams.recv).await?);
         let their_list = u64::from_be_bytes(array(&mut streams.recv).await?);
@@ -219,20 +215,20 @@ mod tests {
         DeviceProof::new(log, cert)
     }
 
+    fn shown(proof: &DeviceProof, held: u32) -> usize {
+        [
+            tip_frame(proof.log().tip_record(held).as_ref()).unwrap(),
+            records_frame(proof.log().after(held)).unwrap(),
+            cert_frame(proof.cert()),
+            list_frame(&[]).unwrap(),
+        ]
+        .concat()
+        .len()
+    }
+
     #[test]
     fn a_device_shows_a_friend_5493_bytes_in_a_hello_and_8937_after_a_rotation() {
-        let shown = |proof: &DeviceProof, held: u32| {
-            [
-                tip_frame(proof.log().tip_record(held).as_ref()).unwrap(),
-                records_frame(proof.log().after(held)).unwrap(),
-                cert_frame(proof.cert()),
-                list_frame(&[]).unwrap(),
-            ]
-            .concat()
-            .len()
-        };
         let (never_rotated, rotated) = (hybrid_proof(0), hybrid_proof(1));
-
         let sizes = [
             never_rotated.cert().to_canonical_bytes().len(),
             shown(&never_rotated, 0),
@@ -241,5 +237,12 @@ mod tests {
         ];
 
         assert_eq!(sizes, [3462, 5493, 8937, 10_960]);
+    }
+
+    #[test]
+    fn the_first_hello_with_a_friend_on_trust_shows_the_key_log_from_its_first_record() {
+        let sizes = [0, 1, 16].map(|rotations| shown(&hybrid_proof(rotations), 0));
+
+        assert_eq!(sizes, [5493, 10_960, 92_965]);
     }
 }

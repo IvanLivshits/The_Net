@@ -1687,12 +1687,20 @@ fn a_reset_leaves_a_new_key_and_none_of_the_files_of_the_device() {
             Some(&pass()),
         )
         .unwrap();
-    for file in [locations.bundle_file(), locations.share_file()] {
+    for file in [
+        locations.bundle_file(),
+        locations.share_file(),
+        locations.devices_file(),
+    ] {
         std::fs::write(file, b"left over").unwrap();
     }
 
+    std::fs::create_dir(locations.friends_dir()).unwrap();
+    std::fs::write(locations.friends_dir().join("a.friend"), b"left over").unwrap();
+
     let reset = locations.reset_device().unwrap();
 
+    assert!(!locations.friends_dir().exists());
     assert_eq!(reset.old_node(), Some(node));
     assert_ne!(reset.new_node(), node);
     let loaded = crate::Identity::load_or_create(&locations.key_file).unwrap();
@@ -1702,6 +1710,7 @@ fn a_reset_leaves_a_new_key_and_none_of_the_files_of_the_device() {
         locations.revocation_file(),
         locations.bundle_file(),
         locations.share_file(),
+        locations.devices_file(),
     ] {
         assert!(!file.exists(), "{}", file.display());
     }

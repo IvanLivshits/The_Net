@@ -94,6 +94,15 @@ pub enum NetEvent {
         /// The device of the person that gave the change. `None`: this node made it.
         from: Option<NodeId>,
     },
+    /// The node started without a file of its directory of friends: the file could not be
+    /// read, has a version that this build does not know, or does not verify. The file
+    /// stays where it is. The node holds no friend from it.
+    FriendFileSkipped {
+        /// The file.
+        path: std::path::PathBuf,
+        /// What is wrong with the file.
+        reason: String,
+    },
     /// The exchange of the list of friends with a device of the person failed.
     FriendSyncFailed {
         /// The peer of the exchange.

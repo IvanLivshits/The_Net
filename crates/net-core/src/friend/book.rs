@@ -9,8 +9,8 @@ use tokio::sync::Notify;
 
 use super::{
     FriendEntry, FriendName,
-    record::{Digest, FriendRecord, MAX_RECORD, State},
-    signers::{Signers, files_with},
+    record::{Digest, FriendRecord, MAX_RECORD, Mark, Met, State},
+    signers::{Signers, Skipped, files_with},
 };
 use crate::{
     access::FriendLevel,
@@ -47,6 +47,21 @@ pub(crate) const NO_TIP: &str =
 pub(crate) const SIGNER_UNKNOWN: &str =
     "the certificate of the device that signed the entry of a friend is not known";
 pub(crate) const REMOVALS_FULL: &str = "the list of removed friends is full";
+pub(crate) const OLDER_KEY: &str =
+    "the device of the friend showed an older key than another device of this person named";
+
+pub(crate) const NOT_IN_PLACE: &str = "the file is not in its place";
+
+/// Where a record of a friend comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// This device made it, after the ceremony or for a removal.
+    Own,
+    /// Another device of the person with the full role sent it.
+    FullRole,
+    /// Another device of the person with the limited role sent it.
+    LimitedRole,
+}
 
 /// What the device of a friend shows in its hello.
 pub(crate) struct Shown {
@@ -66,9 +81,48 @@ pub struct Friend {
     name: FriendName,
     level: FriendLevel,
     devices: Vec<NodeId>,
+    trust: FriendTrust,
+}
+
+/// What this device knows about the keys of a friend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FriendTrust {
+    /// This device checked the keys of the friend itself.
+    Checked,
+    /// Another device of the person added the friend, and this device did not meet a
+    /// device of the friend yet. The first hello with one checks the keys.
+    OnTrust,
+    /// This device checked the keys of the friend, and they were not the keys that another
+    /// device of the person named.
+    Corrected,
+    /// A device of the friend showed an older key than another device of the person
+    /// named. This device refused it and did not check the keys.
+    OlderKeyShown,
+}
+
+impl FriendTrust {
+    /// One sentence for the person, or nothing when this device checked the keys and
+    /// found them as named. It names no command and no button.
+    pub fn explain(&self) -> Option<&'static str> {
+        match self {
+            Self::Checked => None,
+            Self::OnTrust => Some("This device has not checked this friend yet. A ping checks it."),
+            Self::Corrected => Some(
+                "Another device of yours gave a wrong key for this friend. This device corrected it. Check your devices.",
+            ),
+            Self::OlderKeyShown => Some(
+                "A device of this friend showed an older key than another device of yours named. Remove the friend and add them again to settle it.",
+            ),
+        }
+    }
 }
 
 impl Friend {
+    /// What this device knows about the keys of the friend.
+    pub fn trust(&self) -> FriendTrust {
+        self.trust
+    }
+
     /// The person that is the friend.
     pub fn person(&self) -> PersonId {
         self.person
@@ -158,29 +212,46 @@ fn friend_of(record: &FriendRecord) -> Option<Friend> {
         name: record.entry.name()?.clone(),
         level: record.entry.level(),
         devices: state.nodes(),
+        trust: match state.mark {
+            Mark::Checked => FriendTrust::Checked,
+            Mark::OnTrust => FriendTrust::OnTrust,
+            Mark::Corrected => FriendTrust::Corrected,
+            Mark::OlderShown => FriendTrust::OlderKeyShown,
+        },
     })
 }
 
 impl FriendBook {
-    pub(crate) fn load(dir: Option<PathBuf>, own: Option<&KeyLog>) -> Result<Self> {
+    /// Reads the directory of the friends. A file that cannot be read, that has another
+    /// version or that does not verify is skipped: the node starts without it, and the
+    /// second value names each such file.
+    pub(crate) fn load(dir: Option<PathBuf>, own: Option<&KeyLog>) -> Result<(Self, Vec<Skipped>)> {
         let (Some(dir), Some(own)) = (dir, own) else {
-            return Ok(Self::default());
+            return Ok((Self::default(), Vec::new()));
         };
-        let signers = Signers::load(&dir, own)?;
+        let mut skipped = Vec::new();
+        let signers = Signers::load(&dir, own, &mut skipped)?;
         let mut records = Held::default();
         for path in files_with(&dir, EXTENSION).map_err(|reason| broken(&dir, reason))? {
-            let record = read(&path, &signers, own)?;
-            if file_of(&dir, record.entry.friend()) != path || records.room(&record).is_err() {
-                return Err(broken(&path, "the file is not in its place".to_string()));
+            let read = read(&path, &signers, own).and_then(|record| {
+                let placed = file_of(&dir, record.entry.friend()) == path;
+                match placed && records.room(&record).is_ok() {
+                    true => Ok(record),
+                    false => Err(NOT_IN_PLACE.to_string()),
+                }
+            });
+            match read {
+                Ok(record) => records.put(record),
+                Err(reason) => skipped.push((path, reason)),
             }
-            records.put(record);
         }
-        Ok(Self {
+        let book = Self {
             dir: Some(dir),
             records: Mutex::new(records),
             signers,
             ..Self::default()
-        })
+        };
+        Ok((book, skipped))
     }
 
     fn records(&self) -> MutexGuard<'_, Held> {
@@ -253,14 +324,14 @@ impl FriendBook {
         self.signers.of(&nodes)
     }
 
-    /// Takes a record from another device of the person. `trusted` says that the device
-    /// has the full role: only then this book takes what the record says about the friend,
-    /// because nothing in the record proves it.
+    /// Takes a record. Nothing in a record proves what it says about the friend, so the
+    /// book takes that only from this device and, on trust, from a device with the full
+    /// role.
     pub(crate) fn take(
         &self,
         record: FriendRecord,
         own: &KeyLog,
-        trusted: bool,
+        source: Source,
     ) -> Outcome<Change> {
         if !self.signers.holds(&record.entry.signer()) {
             return Err(SIGNER_UNKNOWN);
@@ -270,7 +341,7 @@ impl FriendBook {
         let change = {
             let mut records = self.records();
             let (merged, change) = match records.get(&friend) {
-                None => match fresh(record, trusted) {
+                None => match fresh(record, source) {
                     Some(record) => {
                         records.room(&record)?;
                         (record, Change::Entry)
@@ -278,7 +349,7 @@ impl FriendBook {
                     None => return Ok(Change::Nothing),
                 },
                 Some(held) => {
-                    let (merged, change) = merge(held, record, trusted);
+                    let (merged, change) = merge(held, record, source);
                     if change == Change::Entry && held.state.is_none() && merged.state.is_some() {
                         records.room(&merged)?;
                     }
@@ -354,7 +425,7 @@ impl FriendBook {
             state: Some(state),
         };
         self.learn(own.cert().clone(), own.log())
-            .and_then(|()| self.take(record, own.log(), true))
+            .and_then(|()| self.take(record, own.log(), Source::Own))
             .map_err(Error::FriendNotTaken)?;
         self.friend(friend)
             .ok_or(Error::NotAFriend { person: friend })
@@ -375,7 +446,7 @@ impl FriendBook {
             state: None,
         };
         self.learn(own.cert().clone(), own.log())
-            .and_then(|()| self.take(record, own.log(), true))
+            .and_then(|()| self.take(record, own.log(), Source::Own))
             .map(|_| ())
             .map_err(Error::FriendNotTaken)
     }
@@ -402,13 +473,16 @@ impl FriendBook {
     }
 }
 
-fn fresh(mut record: FriendRecord, trusted: bool) -> Option<FriendRecord> {
-    match &mut record.state {
-        Some(_) if !trusted => return None,
-        Some(state) => state.list = 0,
-        None => {}
-    }
-    Some(record)
+fn fresh(record: FriendRecord, source: Source) -> Option<FriendRecord> {
+    let state = match (record.state, source) {
+        (Some(_), Source::LimitedRole) => return None,
+        (Some(state), Source::FullRole) => Some(state.on_trust()),
+        (state, _) => state,
+    };
+    Some(FriendRecord {
+        entry: record.entry,
+        state,
+    })
 }
 
 fn shown(
@@ -420,8 +494,12 @@ fn shown(
 ) -> Outcome<()> {
     let record = given.tip.ok_or(NO_TIP)?;
     let mut tip = state.tip_of(friend, &record).ok_or(NOT_CONTINUED)?;
+    let mut at_held = (tip.seq() == state.root_seq).then(|| tip.link());
     for record in &given.records {
         tip = tip.extended(record).map_err(|_| NOT_CONTINUED)?;
+        if tip.seq() == state.root_seq {
+            at_held = Some(tip.link());
+        }
     }
     if tip.link() != given.head {
         return Err(NOT_CONTINUED);
@@ -435,19 +513,21 @@ fn shown(
     }
     cert.verify_at(tip.seq(), tip.key())
         .map_err(|_| NOT_VALID)?;
-    state.grow(&tip);
+    if state.meet(&tip, at_held) == Met::Older {
+        return Err(OLDER_KEY);
+    }
     if !given.list.is_empty() {
         let list = RevocationList::from_canonical_bytes(&given.list).map_err(|_| NOT_A_LIST)?;
         state.take_list(&list, &tip);
     }
-    if state.revokes(&remote) {
+    if !state.confirm(&remote) || state.revokes(&remote) {
         return Err(REVOKED);
     }
     state.see(remote, now);
     Ok(())
 }
 
-fn merge(held: &FriendRecord, new: FriendRecord, trusted: bool) -> (FriendRecord, Change) {
+fn merge(held: &FriendRecord, new: FriendRecord, source: Source) -> (FriendRecord, Change) {
     let replaces = new.entry.replaces(&held.entry);
     if !replaces && new.entry != held.entry {
         return (held.clone(), Change::Nothing);
@@ -463,14 +543,15 @@ fn merge(held: &FriendRecord, new: FriendRecord, trusted: bool) -> (FriendRecord
         };
         return (record, entry_change);
     };
-    let state = match (held.state.clone(), trusted) {
-        (Some(mut state), true) => {
+    let state = match (held.state.clone(), source) {
+        (_, Source::Own) => theirs,
+        (Some(mut state), Source::FullRole) => {
             state.merge(theirs);
             state
         }
-        (Some(state), false) => state,
-        (None, true) => fresh_state(theirs),
-        (None, false) => return (held.clone(), Change::Nothing),
+        (Some(state), Source::LimitedRole) => state,
+        (None, Source::FullRole) => theirs.on_trust(),
+        (None, Source::LimitedRole) => return (held.clone(), Change::Nothing),
     };
     let change = match (replaces, Some(&state) != held.state.as_ref()) {
         (true, _) => Change::Entry,
@@ -484,22 +565,14 @@ fn merge(held: &FriendRecord, new: FriendRecord, trusted: bool) -> (FriendRecord
     (record, change)
 }
 
-fn fresh_state(mut state: State) -> State {
-    state.list = 0;
-    state
-}
-
-fn read(path: &Path, signers: &Signers, own: &KeyLog) -> Result<FriendRecord> {
+fn read(path: &Path, signers: &Signers, own: &KeyLog) -> std::result::Result<FriendRecord, String> {
     let limit = u64::try_from(MAX_RECORD).unwrap_or(u64::MAX);
-    let bytes = fs::read_limited(path, limit).map_err(|source| broken(path, source.to_string()))?;
-    let record =
-        FriendRecord::from_bytes(&bytes).map_err(|reason| broken(path, reason.to_string()))?;
+    let bytes = fs::read_limited(path, limit).map_err(|source| source.to_string())?;
+    let record = FriendRecord::from_bytes(&bytes).map_err(str::to_string)?;
     if !signers.holds(&record.entry.signer()) {
-        return Err(broken(path, SIGNER_UNKNOWN.to_string()));
+        return Err(SIGNER_UNKNOWN.to_string());
     }
-    record
-        .check(own.person_id())
-        .map_err(|reason| broken(path, reason.to_string()))?;
+    record.check(own.person_id()).map_err(str::to_string)?;
     Ok(record)
 }
 

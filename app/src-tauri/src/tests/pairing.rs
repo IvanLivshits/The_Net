@@ -10,7 +10,10 @@ use tokio::{
     time::timeout,
 };
 
-use super::{PASSPHRASE, TempDir, names, of_a_running_node, only_the_key_is_left, secret};
+use super::{
+    PASSPHRASE, TempDir, a_running_node_that_met_a_device_holds, names, of_a_running_node,
+    only_the_key_is_left, secret,
+};
 use crate::{
     bridge::IdentityState,
     qr::{QUIET_ZONE, of_invite},
@@ -211,7 +214,8 @@ async fn a_new_device_joins_through_the_two_bridges_and_both_sides_show_it() {
     proof.verify().unwrap();
     assert_eq!(proof.cert().node(), tablet.node());
     assert_eq!(proof.cert().person_id().to_string(), person);
-    assert_eq!(of_a_running_node(&tablet.dir.0), ["node.key", "node.proof"]);
+    let held = ["node.devices", "node.key", "node.proof"];
+    a_running_node_that_met_a_device_holds(&tablet.dir.0, &held).await;
     tablet
         .event(|event| {
             matches!(

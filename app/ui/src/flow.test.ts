@@ -410,7 +410,7 @@ describe("the steps of joining", () => {
 
 describe("the flow of the friends", () => {
   const INVITE = { text: "tni_ahfj", minutes: 10, note: null };
-  const BOB = { person: "tnp_bob", name: "Bob", devices: 1, last: null };
+  const BOB = { person: "tnp_bob", name: "Bob", devices: 1, last: null, note: null };
   const go = (events: BefriendingEvent[], from: Befriending = NO_FRIENDS) =>
     events.reduce(befriendingNext, from);
   const request: BefriendingEvent = {

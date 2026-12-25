@@ -834,7 +834,7 @@ pub(crate) mod guests;
 #[cfg(test)]
 mod join_tests;
 #[cfg(test)]
-mod net_tests;
+pub(crate) mod net_tests;
 #[cfg(any(feature = "relay", test))]
 pub mod publish;
 pub(crate) mod reach;

@@ -30,6 +30,7 @@ const REVOKED: &str = "revoked";
 const BUNDLE: &str = "bundle";
 const SHARE: &str = "share";
 const FRIENDS: &str = "friends";
+const DEVICES: &str = "devices";
 const PENDING_SHARES: &str = "pending-shares";
 const SERVICES: &str = "services";
 const RELAYS: &str = "relays";
@@ -100,6 +101,12 @@ impl Locations {
     /// [`Locations::proof_file`] with the extension `friends`.
     pub fn friends_dir(&self) -> PathBuf {
         self.proof_file().with_extension(FRIENDS)
+    }
+
+    /// The file of the devices of the own person that this device met: the name of
+    /// [`Locations::proof_file`] with the extension `devices`.
+    pub fn devices_file(&self) -> PathBuf {
+        self.proof_file().with_extension(DEVICES)
     }
 
     /// The file of the rotation bundle of this node: the name of [`Locations::proof_file`]
@@ -497,6 +504,7 @@ impl Locations {
             own_relay: RelaySecret::load(&self.relay_key_file())?
                 .map(|secret| (secret.public(), self.guests_file())),
             friends_dir: Some(absolute(&self.friends_dir())?),
+            devices_file: Some(absolute(&self.devices_file())?),
         })
     }
 
@@ -615,6 +623,8 @@ impl Locations {
         let reset = Identity::reset(&self.key_file, &self.proof_file(), &self.revocation_file())?;
         let _ = std::fs::remove_file(self.bundle_file());
         let _ = std::fs::remove_file(self.share_file());
+        let _ = std::fs::remove_file(self.devices_file());
+        let _ = std::fs::remove_dir_all(self.friends_dir());
         let _ = std::fs::remove_file(self.relays_file());
         let _ = std::fs::remove_file(self.addresses_file());
         let _ = std::fs::remove_file(self.relay_key_file());

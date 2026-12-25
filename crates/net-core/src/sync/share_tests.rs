@@ -111,6 +111,7 @@ impl World {
             running_file: None,
             own_relay: None,
             friends_dir: None,
+            devices_file: None,
         })
         .await
         .unwrap()

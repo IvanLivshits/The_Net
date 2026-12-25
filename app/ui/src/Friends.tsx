@@ -87,6 +87,11 @@ export function FriendList({
                     </button>
                   ) : null}
                 </span>
+                {friend.note === null ? null : (
+                  <span className="device-line quiet" role="note">
+                    {friend.note}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -354,6 +359,7 @@ export function Friends({
                       row.person === friend.person ? { ...row, last: pinged.value } : row,
                     ),
                   );
+                  void load();
                 } else {
                   send({ type: "refused", text: pinged.text });
                 }

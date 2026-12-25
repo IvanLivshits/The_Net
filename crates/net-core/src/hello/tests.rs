@@ -66,6 +66,7 @@ async fn node(directory: &LocalDirectory, person: Option<u8>) -> Node {
         running_file: None,
         own_relay: None,
         friends_dir: None,
+        devices_file: None,
     })
     .await
     .unwrap()
@@ -1054,6 +1055,7 @@ async fn start(directory: &LocalDirectory, identity: Identity, setup: Setup<'_>)
         running_file: None,
         own_relay: None,
         friends_dir: None,
+        devices_file: None,
     })
     .await
     .unwrap()

@@ -51,7 +51,13 @@ export type AppEvent =
 
 export type Pinged = { answered: boolean; ms: number | null; text: string; at: number };
 
-export type FriendRow = { person: string; name: string; devices: number; last: Pinged | null };
+export type FriendRow = {
+  person: string;
+  name: string;
+  devices: number;
+  last: Pinged | null;
+  note: string | null;
+};
 
 export type FriendInvite = { text: string; minutes: number; note: string | null };
 

@@ -131,7 +131,12 @@ impl Node {
             None => OwnRelays::default(),
         };
         let relays = Relays::new(known, config.relays_files, own_mode, config.places);
-        let registry = Arc::new(Registry::new(config.revocation));
+        let (list, devices_file) = (config.revocation, config.devices_file);
+        let registry =
+            tokio::task::spawn_blocking(move || Registry::new(list).remembering(devices_file))
+                .await
+                .map_err(Error::bind)?;
+        let registry = Arc::new(registry);
         let files = Files {
             proof: config.proof_file,
             bundle: config.bundle_file,
@@ -146,6 +151,7 @@ impl Node {
             tokio::task::spawn_blocking(move || FriendBook::load(friends_dir, own_log.as_ref()))
                 .await
                 .map_err(Error::bind)??;
+        let (friends, skipped) = friends;
         let friends = Arc::new(friends);
         let own = Arc::new(Own::new(own, config.proof, config.bundle, files));
         let (hello, handed) = Hello::new(own.clone(), registry.clone(), friends.clone());
@@ -153,6 +159,9 @@ impl Node {
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
+        for (path, reason) in skipped {
+            let _ = events.send(NetEvent::FriendFileSkipped { path, reason });
+        }
         let off = matches!(config.discovery, Discovery::Off);
         let (endpoint, directory, announcing) = match config.discovery {
             Discovery::Off => {
@@ -213,7 +222,11 @@ impl Node {
             relays: relays.clone(),
             own_relay: config.own_relay.clone(),
             friends: friends.clone(),
+            hello: hello.clone(),
+            paused: paused.clone(),
+            spreading: Default::default(),
         });
+        syncer.spread_friends_at_start(own_mode);
         let managing = own_mode.then(|| {
             tokio::spawn(
                 relays
@@ -1044,6 +1057,8 @@ mod friends;
 
 #[cfg(test)]
 mod friend_tests;
+#[cfg(test)]
+mod own_relay_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1075,6 +1090,7 @@ mod tests {
             running_file: None,
             own_relay: None,
             friends_dir: None,
+            devices_file: None,
         }
     }
 

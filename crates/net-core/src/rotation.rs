@@ -255,6 +255,16 @@ impl Tip {
         (tip.person_id == person_id && tip.seq == seq && tip.link == *link).then_some(tip)
     }
 
+    /// The tip that the inception record `record` makes, if it is the first record of the
+    /// key log of `person_id`. The id of a person is the hash of that record.
+    pub(crate) fn first(record: &TipRecord, person_id: PersonId) -> Option<Self> {
+        let TipRecord::Inception(record) = record else {
+            return None;
+        };
+        let tip = Self::of_inception(record);
+        (tip.person_id == person_id).then_some(tip)
+    }
+
     /// The tip after `record`, if `record` is the rotation that follows this tip.
     pub(crate) fn extended(&self, record: &RotationRecord) -> Result<Self> {
         if usize::try_from(record.body.seq).map_or(true, |seq| seq > MAX_ROTATIONS) {

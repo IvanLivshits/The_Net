@@ -1,12 +1,17 @@
 use std::{
     collections::HashMap,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use iroh::endpoint::Connection;
 
 use crate::{
-    event::Direction, hello::CLOSED_AFTER_REJECTION, id::NodeId, person::PersonId,
+    event::Direction,
+    hello::{CLOSED_AFTER_REJECTION, friend::now},
+    id::NodeId,
+    own_devices::OwnDevices,
+    person::PersonId,
     revocation::RevocationList,
 };
 
@@ -15,6 +20,7 @@ pub(crate) const REVOKED: &str = "the peer is a revoked device";
 #[derive(Debug, Default)]
 pub(crate) struct Registry {
     state: Mutex<State>,
+    devices: Arc<OwnDevices>,
 }
 
 #[derive(Debug, Default)]
@@ -66,7 +72,26 @@ impl Registry {
                 list: list.map(Arc::new),
                 ..State::default()
             }),
+            devices: Arc::default(),
         }
+    }
+
+    /// The same registry, which remembers in `file` each device of the own person that
+    /// enters it.
+    pub(crate) fn remembering(mut self, file: Option<PathBuf>) -> Self {
+        let list = self.list();
+        let revoked = |node: &NodeId| list.as_ref().is_some_and(|list| list.contains(node));
+        self.devices = Arc::new(OwnDevices::load(file, revoked));
+        self
+    }
+
+    pub(crate) fn devices(&self) -> &Arc<OwnDevices> {
+        &self.devices
+    }
+
+    fn write_devices(&self) {
+        let devices = self.devices.clone();
+        tokio::task::spawn_blocking(move || devices.store());
     }
 
     pub(crate) fn list(&self) -> Option<Arc<RevocationList>> {
@@ -92,6 +117,9 @@ impl Registry {
         let mut state = self.state();
         if state.list.as_ref().is_some_and(|list| list.contains(&peer)) {
             return None;
+        }
+        if person.is_some() && !friend && self.devices.met(peer, now()) {
+            self.write_devices();
         }
         state.last_id += 1;
         let id = state.last_id;
@@ -133,6 +161,9 @@ impl Registry {
             .into_iter()
             .filter_map(|id| state.open.remove(&id))
             .collect();
+        if self.devices.forget(|node| list.contains(node)) {
+            self.write_devices();
+        }
         state.list = Some(Arc::new(list));
         Replaced::Done(closed)
     }
