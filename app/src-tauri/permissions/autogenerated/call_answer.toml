@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-call-answer"
+description = "Enables the call_answer command without any pre-configured scope."
+commands.allow = ["call_answer"]
+
+[[permission]]
+identifier = "deny-call-answer"
+description = "Denies the call_answer command without any pre-configured scope."
+commands.deny = ["call_answer"]

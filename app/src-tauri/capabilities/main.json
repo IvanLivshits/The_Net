@@ -29,6 +29,14 @@
     "allow-friend-answer",
     "allow-friend-cancel",
     "allow-friend-ping",
-    "allow-friend-remove"
+    "allow-friend-remove",
+    "allow-call-start",
+    "allow-call-answer",
+    "allow-call-hang-up",
+    "allow-call-dismiss",
+    "allow-call-view",
+    "allow-call-setup",
+    "allow-call-frames",
+    "allow-call-send"
   ]
 }

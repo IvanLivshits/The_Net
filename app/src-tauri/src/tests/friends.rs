@@ -3,7 +3,7 @@ use net_core::LocalDirectory;
 use super::{pairing::Machine, secret};
 use crate::session::{Answered, AppEvent, FriendRow, Pinged};
 
-fn added(answered: Result<Answered, String>) -> FriendRow {
+pub(super) fn added(answered: Result<Answered, String>) -> FriendRow {
     match answered {
         Ok(Answered::Added { friend }) => friend,
         other => panic!("nobody was added: {other:?}"),
@@ -38,7 +38,7 @@ async fn end_of_invite(machine: &mut Machine) -> String {
     }
 }
 
-async fn met(alice: &mut Machine, bob: &Machine) {
+pub(super) async fn met(alice: &mut Machine, bob: &Machine) {
     let invite = alice.session.friend_invite_start().await.unwrap();
     assert_eq!(invite.minutes, 10);
     let pasted = bob
