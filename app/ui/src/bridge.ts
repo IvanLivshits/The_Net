@@ -47,7 +47,17 @@ export type AppEvent =
   | { kind: "devices" }
   | { kind: "friend_request"; code: string }
   | { kind: "friend_ended"; text: string }
-  | { kind: "friends" };
+  | { kind: "friends" }
+  | { kind: "call"; call: CallView };
+
+export type CallView =
+  | { kind: "none" }
+  | { kind: "calling"; person: string }
+  | { kind: "incoming"; person: string }
+  | { kind: "talking"; person: string; route: "direct" | "relay" | "other" | null; ms: number | null }
+  | { kind: "ended"; person: string; text: string };
+
+export type CallSetup = { frame_ms: number | null; buffer_frames: number | null };
 
 export type Pinged = { answered: boolean; ms: number | null; text: string; at: number };
 
@@ -175,3 +185,23 @@ export const friendAnswer = (matches: boolean, name: string) =>
 export const friendCancel = () => tell<null>("friend_cancel");
 export const friendPing = (person: string) => tell<Pinged>("friend_ping", { person });
 export const friendRemove = (person: string) => tell<null>("friend_remove", { person });
+export const callStart = (person: string) => tell<null>("call_start", { person });
+export const callAnswer = (accept: boolean) => tell<null>("call_answer", { accept });
+export const callHangUp = () => tell<null>("call_hang_up");
+export const callDismiss = () => tell<null>("call_dismiss");
+export const callView = () => tell<CallView>("call_view");
+export const callSetup = () => tell<CallSetup>("call_setup");
+
+export function callFrames(onFrame: (seq: number, data: Uint8Array) => void): void {
+  const channel = new Channel<ArrayBuffer>();
+  channel.onmessage = (buffer) => {
+    if (buffer.byteLength > 4) {
+      onFrame(new DataView(buffer).getUint32(0), new Uint8Array(buffer, 4));
+    }
+  };
+  void invoke("call_frames", { channel });
+}
+
+export function callSend(frame: Uint8Array): void {
+  invoke("call_send", frame).catch(() => undefined);
+}

@@ -7,6 +7,7 @@ import {
   friendCancel,
   friendInvitePaste,
   friendInviteStart,
+  callStart,
   friendPing,
   friendRemove,
   friendsList,
@@ -33,9 +34,11 @@ export function FriendList({
   pinging,
   busy,
   canChange,
+  inCall,
   onInvite,
   onPaste,
   onPing,
+  onCall,
   onRemove,
   onClose,
 }: {
@@ -45,9 +48,11 @@ export function FriendList({
   pinging?: string | null;
   busy?: boolean;
   canChange: boolean;
+  inCall?: boolean;
   onInvite: () => void;
   onPaste: () => void;
   onPing: (friend: FriendRow) => void;
+  onCall?: (friend: FriendRow) => void;
   onRemove: (friend: FriendRow) => void;
   onClose: () => void;
 }) {
@@ -81,6 +86,16 @@ export function FriendList({
                   >
                     {TEXT.ping}
                   </button>
+                  {onCall === undefined ? null : (
+                    <button
+                      type="button"
+                      className="link"
+                      disabled={inCall === true}
+                      onClick={() => onCall(friend)}
+                    >
+                      {TEXT.call}
+                    </button>
+                  )}
                   {canChange ? (
                     <button type="button" className="link" onClick={() => onRemove(friend)}>
                       {TEXT.remove}
@@ -270,12 +285,14 @@ export function Friends({
   send,
   changes,
   canChange,
+  inCall,
   clock,
 }: {
   befriending: Befriending;
   send: (event: BefriendingEvent) => void;
   changes: number;
   canChange: boolean;
+  inCall?: boolean;
   clock?: () => number;
 }) {
   const read = clock ?? (() => Math.floor(Date.now() / 1000));
@@ -335,6 +352,14 @@ export function Friends({
             pinging={pinging}
             busy={busy}
             canChange={canChange}
+            inCall={inCall}
+            onCall={(friend) => {
+              void callStart(friend.person).then((started) => {
+                if (!started.ok) {
+                  send({ type: "refused", text: started.text });
+                }
+              });
+            }}
             onClose={() => send({ type: "close" })}
             onPaste={() => send({ type: "paste" })}
             onRemove={(friend) => send({ type: "remove", friend })}

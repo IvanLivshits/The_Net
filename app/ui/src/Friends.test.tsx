@@ -86,6 +86,25 @@ vi.mock("./bridge", () => {
       fake.state.friends = fake.state.friends.filter((friend) => friend.person !== person);
       return told(null);
     },
+    callStart: (person: string) => {
+      call(`call_start ${person}`);
+      return told(null);
+    },
+    callAnswer: (accept: boolean) => {
+      call(`call_answer ${accept}`);
+      return told(null);
+    },
+    callHangUp: () => {
+      call("call_hang_up");
+      return told(null);
+    },
+    callDismiss: () => {
+      call("call_dismiss");
+      return told(null);
+    },
+    callSetup: () => told({ frame_ms: null, buffer_frames: null }),
+    callFrames: () => undefined,
+    callSend: () => undefined,
   };
 });
 
@@ -240,7 +259,7 @@ describe("the screens of the friends, by clicks and typing", () => {
     expect(texts(".quiet")).toEqual(["You have no friends yet."]);
     expect(texts(".step-why")).toEqual([
       "This list is the same on all your devices.",
-      "A friend can ping your devices. A friend gets nothing else.",
+      "A friend can ping your devices and call you. A friend gets nothing else.",
     ]);
     expect(buttons()).toEqual(["I have an invite", "Add a friend", "Close"]);
 
@@ -537,7 +556,7 @@ describe("the screens of the friends, by clicks and typing", () => {
     fake.state.friends = [friend(BOB, "Bob")];
     await open();
 
-    expect(buttons()).toEqual(["Ping", "Close"]);
+    expect(buttons()).toEqual(["Ping", "Call", "Close"]);
     expect(texts(".step-why")).toContain(
       "A device with the limited role cannot add or remove a friend.",
     );

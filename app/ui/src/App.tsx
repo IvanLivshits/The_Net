@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useState } from "react";
 
 import {
+  type CallView,
   type Device,
   type IdentityState,
   type Services,
@@ -11,6 +12,7 @@ import {
   nameHint,
   setServices,
 } from "./bridge";
+import { CallBar } from "./Call";
 import { Consent, Relays } from "./Consent";
 import {
   CLOSED,
@@ -35,7 +37,7 @@ import { Plant } from "./Plant";
 import { Remove, Reset } from "./Remove";
 import { Screen, StepScreen } from "./Screen";
 
-export function App() {
+function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) => void }) {
   const [identity, setIdentity] = useState<IdentityState | null>(null);
   const [node, setNode] = useState<NodeLine>({ state: "stopped", message: null });
   const [grown, setGrown] = useState(false);
@@ -84,13 +86,15 @@ export function App() {
         reload();
       } else if (event.kind === "friends") {
         setFriendChanges((before) => before + 1);
+      } else if (event.kind === "call") {
+        onCall(event.call);
       } else {
         sendPairing({ type: "stream", event });
         sendJoining({ type: "stream", event });
         sendFriends({ type: "stream", event });
       }
     });
-  }, [reload]);
+  }, [reload, onCall]);
 
   const check = useCallback(() => {
     setChecking((before) => ({ ...before, busy: true }));
@@ -167,6 +171,7 @@ export function App() {
         befriending={befriending}
         send={sendFriends}
         changes={friendChanges}
+        inCall={call.kind !== "none" && call.kind !== "ended"}
         canChange={identity?.state === "present" && identity.role === "full"}
       />
     );
@@ -232,5 +237,17 @@ export function App() {
       onRemove={setRemoving}
       onReset={() => setResetting(true)}
     />
+  );
+}
+
+const NO_CALL: CallView = { kind: "none" };
+
+export function App() {
+  const [call, setCall] = useState<CallView>(NO_CALL);
+  return (
+    <>
+      <CallBar call={call} />
+      <Screens call={call} onCall={setCall} />
+    </>
   );
 }
