@@ -19,6 +19,12 @@ pub(crate) fn current_route(conn: &Connection) -> Option<Route> {
         .map(|path| route(path.remote_addr()))
 }
 
+pub(crate) fn current_rtt(conn: &Connection) -> Option<std::time::Duration> {
+    let paths = conn.paths();
+    let selected = paths.iter().find(|path| path.is_selected())?;
+    conn.rtt(selected.id())
+}
+
 fn route(addr: &TransportAddr) -> Route {
     match addr {
         TransportAddr::Relay(url) => Route::Relay(RelayAddr::new(url.clone())),

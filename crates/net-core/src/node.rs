@@ -15,8 +15,9 @@ use iroh::{
 use tokio::{sync::broadcast, task::JoinHandle};
 
 use crate::{
-    access::{Access, Kin},
+    access::Access,
     bundle::RotationBundle,
+    call::Switchboard,
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
     device_cert::{DeviceName, DeviceRole},
@@ -46,7 +47,7 @@ use crate::{
     revocation::RevocationList,
     root_store::RootStore,
     running::Marker,
-    service::serve,
+    service::{Desks, Remote, serve},
     sync::{FILE_POLL, Source, Syncer, lend::ShareRequests},
 };
 
@@ -69,6 +70,7 @@ pub struct Node {
     pairing: Arc<Pairing>,
     registry: Arc<Registry>,
     syncer: Arc<Syncer>,
+    calls: Arc<Switchboard>,
     watching: JoinHandle<()>,
     taking: JoinHandle<()>,
     relays: Arc<Relays>,
@@ -234,11 +236,16 @@ impl Node {
                     .run(endpoint.clone(), registry.clone(), events.clone()),
             )
         });
+        let calls = Arc::<Switchboard>::default();
+        let desks = Desks {
+            syncer: syncer.clone(),
+            calls: calls.clone(),
+        };
         let accepting = accept(
             endpoint.clone(),
             hello.clone(),
             pairing.clone(),
-            syncer.clone(),
+            desks,
             events.clone(),
         );
 
@@ -257,6 +264,7 @@ impl Node {
                 }
             }),
             syncer,
+            calls,
             accepting: tokio::spawn(accepting),
             announcing,
             backlog: Mutex::new(Some(backlog)),
@@ -410,10 +418,9 @@ impl Node {
                 }
                 tokio::spawn(watch_close(
                     conn.clone(),
-                    id,
-                    peer.kin(),
+                    Remote::of(&peer),
                     entry,
-                    self.syncer.clone(),
+                    self.desks(),
                     events.clone(),
                 ));
                 Ok(Ok(Connection::new(conn, peer)))
@@ -779,6 +786,13 @@ impl Node {
         self.syncer.halt().await;
     }
 
+    fn desks(&self) -> Desks {
+        Desks {
+            syncer: self.syncer.clone(),
+            calls: self.calls.clone(),
+        }
+    }
+
     fn reachable(&self) -> Result<()> {
         if self.off {
             return Err(Error::PublicServicesOff);
@@ -934,16 +948,16 @@ async fn accept(
     endpoint: Endpoint,
     hello: Arc<Hello>,
     pairing: Arc<Pairing>,
-    syncer: Arc<Syncer>,
+    desks: Desks,
     events: broadcast::Sender<NetEvent>,
 ) {
     while let Some(incoming) = endpoint.accept().await {
         let (hello, pairing, events) = (hello.clone(), pairing.clone(), events.clone());
-        let syncer = syncer.clone();
+        let desks = desks.clone();
         tokio::spawn(async move {
             match incoming.await {
                 Ok(conn) if conn.alpn() == pair::ALPN => serve_pairing(conn, pairing, events).await,
-                Ok(conn) => welcome(conn, &hello, &syncer, events).await,
+                Ok(conn) => welcome(conn, &hello, &desks, events).await,
                 Err(error) => {
                     let _ = events.send(NetEvent::ConnectionFailed {
                         failure: handshake_failure(&error),
@@ -958,9 +972,10 @@ async fn accept(
 async fn welcome(
     conn: iroh::endpoint::Connection,
     hello: &Hello,
-    syncer: &Arc<Syncer>,
+    desks: &Desks,
     events: broadcast::Sender<NetEvent>,
 ) {
+    let syncer = &desks.syncer;
     let peer = NodeId::new(conn.remote_id());
     let direction = Direction::Incoming;
     let _ = events.send(NetEvent::Connected { peer, direction });
@@ -973,12 +988,11 @@ async fn welcome(
                 person: identified.person(),
                 direction,
             });
-            let kin = identified.kin();
             if identified.friend_level().is_none() {
                 record_peer(&syncer.own, &identified, &events);
                 tokio::spawn(syncer.clone().offer_share(conn.clone(), peer));
             }
-            serve(&conn, peer, kin, syncer, &events).await;
+            serve(&conn, Remote::of(&identified), desks, &events).await;
             drop(entry);
             if rejected_by_peer(&conn) {
                 let _ = events.send(NetEvent::RejectedByPeer { peer, direction });
@@ -1008,14 +1022,13 @@ fn record_peer(own: &Own, peer: &Peer, events: &broadcast::Sender<NetEvent>) {
 
 async fn watch_close(
     conn: iroh::endpoint::Connection,
-    peer: NodeId,
-    kin: Kin,
+    remote: Remote,
     entry: Entry,
-    syncer: Arc<Syncer>,
+    desks: Desks,
     events: broadcast::Sender<NetEvent>,
 ) {
-    let direction = Direction::Outgoing;
-    serve(&conn, peer, kin, &syncer, &events).await;
+    let (peer, direction) = (remote.node, Direction::Outgoing);
+    serve(&conn, remote, &desks, &events).await;
     conn.closed().await;
     drop(entry);
     if rejected_by_peer(&conn) {
@@ -1053,8 +1066,11 @@ fn refused(peer: NodeId, direction: Direction, refusal: &Refusal) -> NetEvent {
     }
 }
 
+mod calls;
 mod friends;
 
+#[cfg(test)]
+mod call_tests;
 #[cfg(test)]
 mod friend_tests;
 #[cfg(test)]

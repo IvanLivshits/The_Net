@@ -272,6 +272,14 @@ impl FriendBook {
         self.records().get(&person).and_then(friend_of)
     }
 
+    pub(crate) fn revoked(&self, person: PersonId, device: &NodeId) -> bool {
+        let records = self.records();
+        let state = records
+            .get(&person)
+            .and_then(|record| record.state.as_ref());
+        state.is_some_and(|state| state.revokes(device))
+    }
+
     pub(crate) fn friends(&self) -> Vec<Friend> {
         let mut friends: Vec<Friend> = self.records().values().filter_map(friend_of).collect();
         friends.sort_by(|a, b| {
