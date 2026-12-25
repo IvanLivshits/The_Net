@@ -780,6 +780,9 @@ async fn watch(mut events: Events, session: Weak<Session>) {
             NetEvent::NodeResumed => session.resume(),
             NetEvent::DeviceRecorded { .. } => session.emit(AppEvent::Devices),
             NetEvent::FriendsChanged { .. } => session.emit(AppEvent::Friends),
+            NetEvent::FriendFileSkipped { path, reason } => {
+                eprintln!("file of a friend skipped: {}: {reason}", path.display());
+            }
             _ => {}
         }
     }
