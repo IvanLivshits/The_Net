@@ -8,7 +8,9 @@ Before changing the code, read [docs/codebase-map.md](docs/codebase-map.md): whe
 
 ## Setup
 
-Install Rust with [rustup](https://rustup.rs), then enable the git hook once per clone:
+Install [rustup](https://rustup.rs). The Rust version lives in `rust-toolchain.toml` at the root of the repository: rustup installs it at the first `cargo` command, in both workspaces, and each workflow installs it from the same file. A move to a newer version is its own commit, with the lints of that version fixed in it.
+
+Enable the git hook once per clone:
 
 ```
 git config core.hooksPath .githooks
@@ -142,7 +144,7 @@ Two notes on the exceptions:
 - Every wait for a reply from a peer has a timeout. Waiting for new connections or events may be unbounded.
 - Do not block the async runtime: no synchronous I/O or long computation inside `async` code without `spawn_blocking`.
 - Do not hold a lock across an `.await`.
-- A finding that another machine can cause stops the task: a panic, a wrong signed byte, a check that is skipped. Report it before any fix. It gets its own test, and that test fails before the fix.
+- A finding that another machine can cause is a panic, a wrong signed byte or a check that is skipped. When it is in code that is on `main`, it stops the task: report it before any fix. When it is in the code of the task itself, which is not merged, fix it and report it. In both cases it gets its own test, and that test fails before the fix.
 
 ## Dependencies
 
