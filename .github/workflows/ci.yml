@@ -24,8 +24,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install
+          rustup show active-toolchain
 
       - uses: actions/cache@v6
         with:
@@ -48,8 +48,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install
+          rustup show active-toolchain
 
       - uses: actions/cache@v6
         with:
