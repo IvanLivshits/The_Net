@@ -63,7 +63,8 @@ bridge commands and an event stream.
   `friend/record.rs` (what a device stores for a friend, and the digest of the sync),
   `friend/book.rs` (the list in memory and its files), `friend/signers.rs` (the
   certificates of the own devices that signed an entry, each held one time),
-  `own_devices.rs` (the own devices that the node met, to dial after a change),
+  `own_devices.rs` (the own devices that the node met or that another own device named,
+  to dial after a change),
   `pair/friend.rs` (the ceremony),
   `sync/friends.rs` (the sync between own devices), `node/friends.rs` (the API of the
   node). [ADR 0012](adr/0012-friends.md) has the rules.

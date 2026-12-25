@@ -42,7 +42,7 @@ The shared relay of two persons (task 4.2.1) is not done. A friend with a relay 
 A device holds only what a device of the friend cannot show again. The device of a friend shows its key log record, its certificate and its revocation list at each hello.
 
 - One file for each friend, in a directory next to the node key (`node.friends/<person id>.friend`). Its bytes are, in this order:
-  - the version of the format, `0x01`
+  - the version of the format, `0x02`
   - the length of the entry (2) and the entry
   - `0x00` for a removal, and the file ends here. `0x01` for a friend.
   - the mark (1): `0x00` checked, `0x01` on trust, `0x02` corrected, `0x03` on trust and a device showed an older key
@@ -52,7 +52,9 @@ A device holds only what a device of the friend cannot show again. The device of
   - the count of revoked `NodeId`s from lists that this device checked (2, at most 1024) and the `NodeId`s (32 each), sorted, each one time
   - `0x00` when this device no longer takes revoked `NodeId`s from another device. `0x01` when it does, then their count (2, at most 1024) and the `NodeId`s on trust.
 - The device holds no key log, no certificate and no signed revocation list of the friend.
-- The certificate of the signer of an entry is a certificate of an own device. The device holds each such certificate one time, in `node.friends/<node id>.signer`, and the entry names it by the `NodeId` of the signer. A file of a friend whose signer has no such file is refused when the node starts.
+- The certificate of the signer of an entry is a certificate of an own device. The device holds each such certificate one time, in `node.friends/<node id>.signer`, and the entry names it by the `NodeId` of the signer.
+- A node skips a file of the directory that it cannot use: a file that cannot be read, a file with another version, a file that does not verify, a file of a friend whose signer has no file. The node starts without it, the file stays where it is, and the event `FriendFileSkipped` names it. No build reads the layout of version `0x01`. So a person whose devices all held friends in that layout adds those friends again.
+- A reset of a device removes the directory.
 - When a ninth device comes, the device keeps the 8 that connected last. A device that the friend revoked is dropped first, before the count.
 - A friend with one device takes 274 bytes with the name "Bob", and 272 after the first meeting. With 8 devices it takes 554 bytes. A removal takes 180 bytes. Each revoked device of the friend adds 32 bytes. A certificate of a signer with hybrid root keys is about 3.5 kB, one time for each own device that signed.
 
@@ -72,7 +74,7 @@ A device holds only what a device of the friend cannot show again. The device of
 
 ### The sync between own devices
 
-- Service `0x0B`, for own devices only. Each side sends one hash over its whole list (the tag is `thenet/friend-digest/v1`). When the two are equal, the exchange ends: 34 bytes one way and 33 the other, with any number of friends.
+- Service `0x0B`, for own devices only. Each side sends one hash over its whole list (the tag is `thenet/friend-digest/v1`), and then the devices that it names (see below). When the two hashes are equal, the exchange ends: 36 bytes one way and 35 the other with any number of friends, and 32 more for each device that a side names.
 - When they differ, each side sends one digest of 53 bytes for each record. A digest holds the friend, a hash of the entry, its version and state, and a hash of the `NodeId`s of the devices. That is 434,178 bytes for 8192 records. Then each side sends the certificates of the signers of the records that it is about to send, each one time, and then only the records that the other side lacks or holds older.
 - The digest holds nothing that only one device knows: no mark, no number of the root key, no revoked `NodeId`. A device learns these from the devices of the friend. So two devices can be in step and hold different marks.
 - A device takes each certificate and each record alone. A certificate must be valid under its own key log and have the full role. An entry is checked as above.
@@ -83,11 +85,14 @@ A device holds only what a device of the friend cannot show again. The device of
 
 ### How a change reaches the other own devices
 
-- A device remembers the own devices that it met in a hello, in the file `node.devices` next to its key: `0x01`, the count (2), then for each device the `NodeId` (32) and the time of the last hello (8), sorted by `NodeId`. At most 64, the ones that it met last. The file has no signature: it only says whom to dial, and the hello checks each device. A file that is not well formed counts as empty.
-- A device leaves the file when the revocation list of the person names it, and when a hello refuses it.
+- A device remembers the own devices that it met in a hello, in the file `node.devices` next to its key: `0x01`, the count (2), then for each device the `NodeId` (32) and the time of the last hello (8), sorted by `NodeId`. At most 64. The file has no signature: it only says whom to dial, and the hello checks each device. A file that is not well formed counts as empty.
+- A device also holds the devices that another own device named. Such a key is hearsay: it has the time 0 in the file. A hello with it makes it a met key. When the file is full, hearsay leaves first, and then the device that was met the longest time ago. Hearsay never takes the place of a key that the file holds: when the file is full, a named key is not taken.
+- In each exchange of `0x0B` two devices with the full role name their devices to each other, right after the hash of the list: the count (2), then each `NodeId` (32), sorted, each one time, at most 64. A frame that is not so ends the exchange. A device names only the devices that it met itself, so hearsay goes no further. It names no device of its revocation list, and it takes no such device and not itself. A device with the limited role sends an empty frame and gets one, and what it receives is not used.
+- So two devices that only met the root machine learn of each other at their next exchange with it. The device that was paired first learns of the second one only then, not at the pairing of the second.
+- A device leaves the file when the revocation list of the person names it, and when a hello refuses it. A reset of the device removes the file.
 - After a device adds or removes a friend, it dials each remembered device that it has no connection to, one time. It offers `0x0B` and closes. The root machine also dials each device of its registry.
 - A device that took news in an exchange does the same, to each remembered device but the one that sent the news. News is a new entry, a removal or a higher version. An exchange that brought no news starts no dial, so a change stops when each device has it. So a change also reaches a device that never met its maker, through a device that met both.
-- A node does one such round when it starts. So a device that was off takes what it missed.
+- A node does one such round when it starts. So a device that was off takes what it missed. A node on own relays does the round when the first own relay answered, after the event `OwnRelayOnline`. If no relay answers, it does no round.
 - A device that does not answer gets no second dial, and nothing runs on a timer. It takes the change at its next hello with a device that holds it. No connection stays open. A node that is paused, or that has no way to reach another device, dials nobody.
 - The exchange also starts after each hello of a dial between own devices, and after each probe of an own device, as before.
 
@@ -127,7 +132,9 @@ A device holds only what a device of the friend cannot show again. The device of
 - An entry is signed with a node key, which is Ed25519 only. The root key is a hybrid. The [threat model](../threat-model.md) says what follows.
 - The version of an entry has no limit that a stolen device cannot reach, and the count of records has no way back. The threat model says what one stolen device with the full role can do with them.
 - A device takes the hash of the key log of a friend from another own device with the full role on trust, and checks it at the first hello with a device of that friend. The threat model says what a stolen device with the full role can still do: it can make my other devices refuse a real friend, and it cannot make them accept someone else.
-- Two devices without the root keys that never met, and that no third device met both, do not reach each other. A list of own devices that the root key signs closes this, and it is not built.
+- The device that was paired first does not know the device that was paired second until the root machine was opened one time after the second pairing. Until then a friend that is added on the first device does not reach the second one. Opening the root machine once brings them in step: it checks its devices, and the exchange of that check names the second device to the first.
+- Two devices that no third device met both, after both existed, do not reach each other. A list of own devices that the root key signs closes this, and it is not built.
+- A device that does not answer when a change is made gets no second dial. It takes the change when it starts, or at its next hello with a device that holds it.
 - The peer of a connection to a friend has no device proof: `Peer::proof` gives nothing for it, and `Peer::person` gives the person.
 - A person who lost every device and recovers on a new machine gets the list of friends back only from a device that still holds it. The recovery kit does not carry it.
 - The tests of the screens need a document to click in. `jsdom` is a new development dependency of `app/ui`. It is not in the app that a person installs.
