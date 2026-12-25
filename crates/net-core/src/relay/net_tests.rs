@@ -162,8 +162,7 @@ pub(crate) async fn event(events: &mut Events, wanted: impl Fn(&NetEvent) -> boo
 }
 
 pub(crate) fn dead_address() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap()
+    SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, super::testing::free_port()))
 }
 
 #[tokio::test]

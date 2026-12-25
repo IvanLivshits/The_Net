@@ -7,7 +7,7 @@ use std::{
 use crate::{
     domain::{RELAY_GUEST, hash},
     error::{Error, Result},
-    fs::create,
+    fs::{create_private_dir, promote, stage},
 };
 
 const VERSION: u8 = 0x01;
@@ -81,7 +81,16 @@ pub(crate) fn announce(base: &Path, guest: Guest, limit: Duration) -> Result<()>
     let id = data_encoding::HEXLOWER.encode(&id);
     let asked = named(base, &id);
     let taken = named(base, &format!("{id}.{TAKEN}"));
-    create(&asked, &guest.to_bytes()).map_err(|source| Error::WriteFile {
+    let written = || {
+        if let Some(dir) = asked.parent() {
+            create_private_dir(dir)?;
+        }
+        let staged = stage(&asked, &guest.to_bytes())?;
+        promote(&staged, &asked).inspect_err(|_| {
+            let _ = remove_file(&staged);
+        })
+    };
+    written().map_err(|source| Error::WriteFile {
         path: asked.clone(),
         source,
     })?;
@@ -124,6 +133,12 @@ pub(crate) fn take_with(base: &Path, now: u64, mut keep: impl FnMut(Guest) -> bo
         if tail.ends_with(TAKEN) {
             continue;
         }
+        if crate::fs::is_staged(&path) {
+            if abandoned(&path, now) {
+                let _ = remove_file(&path);
+            }
+            continue;
+        }
         let guest = crate::fs::read_limited(&path, LENGTH as u64)
             .ok()
             .and_then(|bytes| Guest::from_bytes(&bytes));
@@ -138,6 +153,15 @@ pub(crate) fn take_with(base: &Path, now: u64, mut keep: impl FnMut(Guest) -> bo
             }
         }
     }
+}
+
+#[cfg(any(feature = "relay", test))]
+fn abandoned(staged: &Path, now: u64) -> bool {
+    let written = std::fs::metadata(staged)
+        .and_then(|data| data.modified())
+        .ok()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+    written.is_some_and(|at| now.saturating_sub(at.as_secs()) >= crate::pair::LIFETIME.as_secs())
 }
 
 #[cfg(any(feature = "relay", test))]
@@ -216,6 +240,67 @@ mod tests {
     }
 
     #[test]
+    fn a_relay_that_looks_all_the_time_loses_no_announcement() {
+        let dir = TempDir::new("guests-busy");
+        let base = dir.file("node.guest");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (serving, stopping) = (base.clone(), stop.clone());
+        let relay = std::thread::spawn(move || {
+            let mut taken = 0;
+            while !stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                taken += take(&serving, now()).len();
+            }
+            taken
+        });
+
+        let lost = (0..300)
+            .filter(|_| {
+                let guest = Guest::of("token", now() + 600);
+                announce(&base, guest, Duration::from_secs(5)).is_err()
+            })
+            .count();
+
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!((relay.join().unwrap(), lost), (300, 0));
+        assert!(files(&dir).is_empty(), "{:?}", files(&dir));
+    }
+
+    #[test]
+    fn a_file_that_is_still_written_is_not_taken_and_not_removed_and_a_finished_one_is_taken() {
+        let dir = TempDir::new("guests-staged");
+        let base = dir.file("node.guest");
+        let guest = Guest::of("token", now() + 600);
+        let asked = dir.file("node.guest.aa");
+        let empty = crate::fs::stage(&asked, &[]).unwrap();
+        assert_eq!(files(&dir), ["node.guest.aa.tmp"]);
+
+        assert_eq!(take(&base, now()), []);
+        assert_eq!(files(&dir), ["node.guest.aa.tmp"]);
+
+        let staged = crate::fs::stage(&asked, &guest.to_bytes()).unwrap();
+        assert_eq!(staged, empty);
+        assert_eq!(take(&base, now()), []);
+        assert_eq!(files(&dir), ["node.guest.aa.tmp"]);
+
+        crate::fs::promote(&staged, &asked).unwrap();
+        assert_eq!(take(&base, now()), [guest]);
+        assert_eq!(files(&dir), ["node.guest.aa.taken"]);
+    }
+
+    #[test]
+    fn a_relay_removes_a_file_that_was_left_half_written_after_the_life_of_an_invite() {
+        let dir = TempDir::new("guests-abandoned");
+        let base = dir.file("node.guest");
+        crate::fs::stage(&dir.file("node.guest.aa"), &[1, 2]).unwrap();
+        let life = crate::pair::LIFETIME.as_secs();
+
+        assert_eq!(take(&base, now() + life - 5), []);
+        assert_eq!(files(&dir), ["node.guest.aa.tmp"]);
+        assert_eq!(take(&base, now() + life + 5), []);
+        assert!(files(&dir).is_empty(), "{:?}", files(&dir));
+    }
+
+    #[test]
     fn an_announcement_that_no_relay_takes_is_refused_and_leaves_no_file() {
         let dir = TempDir::new("guests-nobody");
         let base = dir.file("node.guest");
@@ -263,10 +348,8 @@ mod tests {
                     .unwrap()
                     .map(|entry| entry.unwrap().path())
                     .find(|path| {
-                        path.file_name()
-                            .unwrap()
-                            .to_string_lossy()
-                            .starts_with("probe.guest.")
+                        let name = path.file_name().unwrap().to_string_lossy();
+                        name.starts_with("probe.guest.") && !crate::fs::is_staged(path)
                     });
                 if let Some(found) = found {
                     break found;

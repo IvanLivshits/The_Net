@@ -4920,11 +4920,22 @@ impl Drop for Running {
 }
 
 #[cfg(feature = "relay")]
+const FIRST_PORT: u32 = 20_000;
+const PORTS: u32 = 10_000;
+const STRIDE: u32 = 257;
+
+fn both_free(port: u16) -> bool {
+    let v4 = std::net::Ipv4Addr::LOCALHOST;
+    std::net::TcpListener::bind((v4, port)).is_ok() && std::net::UdpSocket::bind((v4, port)).is_ok()
+}
+
 fn free_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let offset = (std::process::id() % PORTS) * STRIDE;
     loop {
-        let tcp = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = tcp.local_addr().unwrap().port();
-        if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok() {
+        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let port = u16::try_from(FIRST_PORT + (offset + step) % PORTS).unwrap();
+        if both_free(port) {
             return port;
         }
     }
