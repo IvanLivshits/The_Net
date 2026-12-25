@@ -12,6 +12,7 @@ const VERSION: u8 = 0x01;
 const ENTRY: usize = 32 + 8;
 const MAX_BYTES: u64 = (1 + 2 + MAX_DEVICES * ENTRY) as u64;
 const WRITE_AGAIN_AFTER: u64 = 3600;
+const NAMED: u64 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Met {
@@ -19,8 +20,10 @@ pub(crate) struct Met {
     pub(crate) seen: u64,
 }
 
-/// The devices of its own person that a node met in a hello: their keys and when. The
-/// file is not signed. It only says which nodes to dial, and a hello checks each of them.
+/// The devices of its own person that a node met in a hello: their keys and when. A key
+/// that another device of the person named, and that this node did not meet yet, is held
+/// with the time 0. The file is not signed. It only says which nodes to dial, and a hello
+/// checks each of them.
 #[derive(Debug, Default)]
 pub(crate) struct OwnDevices {
     path: Option<PathBuf>,
@@ -104,7 +107,7 @@ impl OwnDevices {
         }
         let mut held = self.held();
         if let Some(met) = held.iter_mut().find(|met| met.node == node) {
-            let stale = now.saturating_sub(met.seen) >= WRITE_AGAIN_AFTER;
+            let stale = met.seen == NAMED || now.saturating_sub(met.seen) >= WRITE_AGAIN_AFTER;
             if stale {
                 met.seen = now;
             }
@@ -118,6 +121,43 @@ impl OwnDevices {
         });
         held.truncate(MAX_DEVICES);
         true
+    }
+
+    /// The devices that this node met itself, sorted by key. Only these are given to
+    /// another device: a key that was only named goes no further.
+    pub(crate) fn met_nodes(&self) -> Vec<NodeId> {
+        let held = self.held();
+        let mut nodes: Vec<NodeId> = held
+            .iter()
+            .filter(|met| met.seen != NAMED)
+            .map(|met| met.node)
+            .collect();
+        nodes.sort_by_key(|node| *node.as_bytes());
+        nodes
+    }
+
+    /// Takes the keys that another device of the person named. A key that the node holds
+    /// already stays as it is. A named key never takes the place of a key that is held:
+    /// when the file is full, the rest of the keys are not taken. Tells if the file must
+    /// be written.
+    pub(crate) fn heard(&self, named: &[NodeId]) -> bool {
+        if self.path.is_none() {
+            return false;
+        }
+        let mut held = self.held();
+        let before = held.len();
+        for node in named {
+            if held.len() >= MAX_DEVICES {
+                break;
+            }
+            if !held.iter().any(|met| met.node == *node) {
+                held.push(Met {
+                    node: *node,
+                    seen: NAMED,
+                });
+            }
+        }
+        held.len() != before
     }
 
     /// Drops the devices that `gone` names. Tells if the file must be written.
@@ -234,6 +274,66 @@ mod tests {
     }
 
     #[test]
+    fn a_key_that_was_only_named_is_held_with_the_time_0_and_these_bytes() {
+        let named = [Met {
+            node: node(10),
+            seen: 0,
+        }];
+        let golden = concat!(
+            "010001",
+            "43a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c0000000000000000",
+        );
+
+        assert_eq!(hex(&to_bytes(&named)), golden);
+        assert_eq!(from_bytes(&to_bytes(&named)).unwrap(), named);
+    }
+
+    #[test]
+    fn a_named_key_is_not_given_on_and_a_hello_makes_it_a_met_key() {
+        let dir = TempDir::new("own-devices-named");
+        let devices = OwnDevices::load(Some(dir.file("node.devices")), |_| false);
+        devices.met(node(10), 100);
+
+        assert!(devices.heard(&[node(10), node(11)]));
+        assert!(!devices.heard(&[node(11)]));
+        assert_eq!(devices.nodes().len(), 2);
+        assert_eq!(devices.met_nodes(), [node(10)]);
+        devices.store().unwrap();
+        let again = OwnDevices::load(Some(dir.file("node.devices")), |_| false);
+        assert_eq!(again.met_nodes(), [node(10)]);
+        assert_eq!(again.nodes().len(), 2);
+
+        assert!(again.met(node(11), 200));
+        let mut both = [node(10), node(11)];
+        both.sort_by_key(|node| *node.as_bytes());
+        assert_eq!(again.met_nodes(), both);
+        assert!(again.forget(|gone| *gone == node(11)));
+        assert_eq!(again.nodes(), [node(10)]);
+    }
+
+    #[test]
+    fn a_named_key_leaves_first_and_never_pushes_out_a_key_that_is_held() {
+        let dir = TempDir::new("own-devices-rank");
+        let devices = OwnDevices::load(Some(dir.file("node.devices")), |_| false);
+        for seed in 0..62u8 {
+            devices.met(node(seed), 1000 + u64::from(seed));
+        }
+
+        assert!(devices.heard(&[node(100), node(101), node(102)]));
+        assert_eq!(devices.nodes().len(), MAX_DEVICES);
+        assert!(!devices.nodes().contains(&node(102)));
+        assert!(!devices.heard(&[node(103)]));
+
+        devices.met(node(62), 5000);
+        devices.met(node(63), 5000);
+        assert_eq!(devices.met_nodes().len(), MAX_DEVICES);
+        assert!(!devices.heard(&[node(104)]));
+        devices.met(node(64), 6000);
+        assert_eq!(devices.met_nodes().len(), MAX_DEVICES);
+        assert!(!devices.nodes().contains(&node(0)));
+    }
+
+    #[test]
     fn a_node_without_the_file_remembers_no_device_and_a_damaged_file_gives_none() {
         let dir = TempDir::new("own-devices-off");
         std::fs::write(dir.file("node.devices"), [9, 9, 9]).unwrap();
@@ -241,6 +341,7 @@ mod tests {
         let damaged = OwnDevices::load(Some(dir.file("node.devices")), |_| false);
 
         assert!(!off.met(node(10), 100));
+        assert!(!off.heard(&[node(11)]));
         assert!(off.nodes().is_empty());
         assert!(!off.remembers());
         assert!(damaged.nodes().is_empty());

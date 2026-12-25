@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 use super::{
     FriendEntry, FriendName,
     record::{Digest, FriendRecord, MAX_RECORD, Mark, Met, State},
-    signers::{Signers, files_with},
+    signers::{Signers, Skipped, files_with},
 };
 use crate::{
     access::FriendLevel,
@@ -49,6 +49,8 @@ pub(crate) const SIGNER_UNKNOWN: &str =
 pub(crate) const REMOVALS_FULL: &str = "the list of removed friends is full";
 pub(crate) const OLDER_KEY: &str =
     "the device of the friend showed an older key than another device of this person named";
+
+pub(crate) const NOT_IN_PLACE: &str = "the file is not in its place";
 
 /// Where a record of a friend comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,25 +222,36 @@ fn friend_of(record: &FriendRecord) -> Option<Friend> {
 }
 
 impl FriendBook {
-    pub(crate) fn load(dir: Option<PathBuf>, own: Option<&KeyLog>) -> Result<Self> {
+    /// Reads the directory of the friends. A file that cannot be read, that has another
+    /// version or that does not verify is skipped: the node starts without it, and the
+    /// second value names each such file.
+    pub(crate) fn load(dir: Option<PathBuf>, own: Option<&KeyLog>) -> Result<(Self, Vec<Skipped>)> {
         let (Some(dir), Some(own)) = (dir, own) else {
-            return Ok(Self::default());
+            return Ok((Self::default(), Vec::new()));
         };
-        let signers = Signers::load(&dir, own)?;
+        let mut skipped = Vec::new();
+        let signers = Signers::load(&dir, own, &mut skipped)?;
         let mut records = Held::default();
         for path in files_with(&dir, EXTENSION).map_err(|reason| broken(&dir, reason))? {
-            let record = read(&path, &signers, own)?;
-            if file_of(&dir, record.entry.friend()) != path || records.room(&record).is_err() {
-                return Err(broken(&path, "the file is not in its place".to_string()));
+            let read = read(&path, &signers, own).and_then(|record| {
+                let placed = file_of(&dir, record.entry.friend()) == path;
+                match placed && records.room(&record).is_ok() {
+                    true => Ok(record),
+                    false => Err(NOT_IN_PLACE.to_string()),
+                }
+            });
+            match read {
+                Ok(record) => records.put(record),
+                Err(reason) => skipped.push((path, reason)),
             }
-            records.put(record);
         }
-        Ok(Self {
+        let book = Self {
             dir: Some(dir),
             records: Mutex::new(records),
             signers,
             ..Self::default()
-        })
+        };
+        Ok((book, skipped))
     }
 
     fn records(&self) -> MutexGuard<'_, Held> {
@@ -552,17 +565,14 @@ fn merge(held: &FriendRecord, new: FriendRecord, source: Source) -> (FriendRecor
     (record, change)
 }
 
-fn read(path: &Path, signers: &Signers, own: &KeyLog) -> Result<FriendRecord> {
+fn read(path: &Path, signers: &Signers, own: &KeyLog) -> std::result::Result<FriendRecord, String> {
     let limit = u64::try_from(MAX_RECORD).unwrap_or(u64::MAX);
-    let bytes = fs::read_limited(path, limit).map_err(|source| broken(path, source.to_string()))?;
-    let record =
-        FriendRecord::from_bytes(&bytes).map_err(|reason| broken(path, reason.to_string()))?;
+    let bytes = fs::read_limited(path, limit).map_err(|source| source.to_string())?;
+    let record = FriendRecord::from_bytes(&bytes).map_err(str::to_string)?;
     if !signers.holds(&record.entry.signer()) {
-        return Err(broken(path, SIGNER_UNKNOWN.to_string()));
+        return Err(SIGNER_UNKNOWN.to_string());
     }
-    record
-        .check(own.person_id())
-        .map_err(|reason| broken(path, reason.to_string()))?;
+    record.check(own.person_id()).map_err(str::to_string)?;
     Ok(record)
 }
 

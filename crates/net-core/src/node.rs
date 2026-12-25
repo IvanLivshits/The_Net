@@ -151,6 +151,7 @@ impl Node {
             tokio::task::spawn_blocking(move || FriendBook::load(friends_dir, own_log.as_ref()))
                 .await
                 .map_err(Error::bind)??;
+        let (friends, skipped) = friends;
         let friends = Arc::new(friends);
         let own = Arc::new(Own::new(own, config.proof, config.bundle, files));
         let (hello, handed) = Hello::new(own.clone(), registry.clone(), friends.clone());
@@ -158,6 +159,9 @@ impl Node {
 
         let secret = config.identity.into_secret();
         let (events, backlog) = broadcast::channel(EVENT_BUFFER);
+        for (path, reason) in skipped {
+            let _ = events.send(NetEvent::FriendFileSkipped { path, reason });
+        }
         let off = matches!(config.discovery, Discovery::Off);
         let (endpoint, directory, announcing) = match config.discovery {
             Discovery::Off => {
@@ -222,7 +226,7 @@ impl Node {
             paused: paused.clone(),
             spreading: Default::default(),
         });
-        syncer.spread_friends(None);
+        syncer.spread_friends_at_start(own_mode);
         let managing = own_mode.then(|| {
             tokio::spawn(
                 relays
@@ -1053,6 +1057,8 @@ mod friends;
 
 #[cfg(test)]
 mod friend_tests;
+#[cfg(test)]
+mod own_relay_tests;
 
 #[cfg(test)]
 mod tests {

@@ -487,6 +487,9 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         NetEvent::RelayRefusedLists { relay } => format!(
             "[!] relay {relay} did not take the lists of this machine: it holds newer lists, or lists of another person"
         ),
+        NetEvent::FriendFileSkipped { path, reason } => {
+            format!("[!] file of a friend skipped: {}: {reason}", path.display())
+        }
         NetEvent::NodePaused => format!("[!] {}", Node::PAUSED),
         NetEvent::NodeResumed => Node::RESUMED.to_string(),
         NetEvent::EventsMissed { missed } => format!("({missed} events missed)"),

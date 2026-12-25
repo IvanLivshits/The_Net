@@ -58,7 +58,7 @@ const GOLDEN_DIGEST: &str = concat!(
     "00000001006ab7fb77311ea322",
 );
 const GOLDEN_RECORD: &str = concat!(
-    "0100b3012efa001de0221c039eafd8a1b572bddd6bfbc3f53a3043fa149b97826af91e2647c872a1",
+    "0200b3012efa001de0221c039eafd8a1b572bddd6bfbc3f53a3043fa149b97826af91e2647c872a1",
     "c57253aeae46c32a7c9727bd7545b781529e97acd38d8fa3446c979900000001010103426f620000",
     "00006a18a50043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c0412",
     "6ba4558636d00c5da6676fb84fdc4cf8834f2fbf5ea12af836cfe866df9d1a031285dbe6553988a5",
@@ -68,7 +68,7 @@ const GOLDEN_RECORD: &str = concat!(
     "c93c069b9f700b4c552d55bc0e87b56008ef17b6b2bebe010000",
 );
 const GOLDEN_REMOVED_RECORD: &str = concat!(
-    "0100b0012efa001de0221c039eafd8a1b572bddd6bfbc3f53a3043fa149b97826af91e2647c872a1",
+    "0200b0012efa001de0221c039eafd8a1b572bddd6bfbc3f53a3043fa149b97826af91e2647c872a1",
     "c57253aeae46c32a7c9727bd7545b781529e97acd38d8fa3446c979900000002000100000000006a",
     "18a50043a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c878eea01bf",
     "4fc92bd20c4260724fb5bb1176f7b7817752ea42941e20dbf5da994c68158653628a4a3457a35ea9",
@@ -934,7 +934,9 @@ fn a_person_that_is_not_a_friend_cannot_be_removed() {
 }
 
 fn stored(dir: &TempDir) -> FriendBook {
-    FriendBook::load(Some(dir.file("friends")), Some(own().log())).unwrap()
+    let (book, skipped) = FriendBook::load(Some(dir.file("friends")), Some(own().log())).unwrap();
+    assert_eq!(skipped, []);
+    book
 }
 
 #[test]
@@ -975,36 +977,56 @@ fn a_book_reads_its_friends_and_the_certificates_of_their_signers_from_its_direc
 }
 
 #[test]
-fn a_book_refuses_a_directory_with_a_damaged_file_or_a_file_of_another_person() {
+fn a_book_skips_a_damaged_file_and_a_file_of_another_person_and_names_each() {
     let dir = TempDir::new("friend-book-damaged");
     let book = stored(&dir);
     book.learn(own().cert().clone(), own().log()).unwrap();
     take(&book, added(1)).unwrap();
     let file = dir.file("friends").join(format!("{}.friend", person(BOB)));
     let signer = dir.file("friends").join(format!("{}.signer", node(LAPTOP)));
+    let load =
+        |log: &crate::KeyLog| FriendBook::load(Some(dir.file("friends")), Some(log)).unwrap();
+    let names = |skipped: &[(std::path::PathBuf, String)]| -> Vec<std::path::PathBuf> {
+        skipped.iter().map(|(path, _)| path.clone()).collect()
+    };
 
-    let of_another = FriendBook::load(
-        Some(dir.file("friends")),
-        Some(proof_of(9, node(LAPTOP)).log()),
-    );
-    std::fs::write(&file, [1, 2, 3]).unwrap();
-    let damaged = FriendBook::load(Some(dir.file("friends")), Some(own().log()));
-    std::fs::remove_file(&signer).unwrap();
-    std::fs::write(&file, added(1).to_bytes().unwrap()).unwrap();
-    let without_signer = FriendBook::load(Some(dir.file("friends")), Some(own().log()));
+    let (of_another, skipped) = load(proof_of(9, node(LAPTOP)).log());
+    assert!(of_another.friends().is_empty());
+    assert_eq!(names(&skipped), [signer.clone(), file.clone()]);
 
-    assert!(matches!(of_another, Err(Error::InvalidFriendFile { path, .. }) if path == signer));
-    for outcome in [damaged, without_signer] {
-        assert!(matches!(outcome, Err(Error::InvalidFriendFile { path, .. }) if path == file));
+    let good = std::fs::read(&file).unwrap();
+    let mut old_version = good.clone();
+    old_version[0] = 0x01;
+    for bytes in [vec![1, 2, 3], old_version] {
+        std::fs::write(&file, bytes).unwrap();
+        let (damaged, skipped) = load(own().log());
+        assert!(damaged.friends().is_empty());
+        assert_eq!(damaged.root(), FriendBook::default().root());
+        assert_eq!(names(&skipped), std::slice::from_ref(&file));
     }
+    assert!(skipped_reason(&dir, &file).contains("version"));
+
+    std::fs::remove_file(&signer).unwrap();
+    std::fs::write(&file, &good).unwrap();
+    let (without_signer, skipped) = load(own().log());
+    assert!(without_signer.friends().is_empty());
+    assert_eq!(skipped, [(file.clone(), SIGNER_UNKNOWN.to_string())]);
+    assert_eq!(std::fs::read(&file).unwrap(), good);
+}
+
+fn skipped_reason(dir: &TempDir, file: &std::path::Path) -> String {
+    let (_, skipped) = FriendBook::load(Some(dir.file("friends")), Some(own().log())).unwrap();
+    let found = skipped.iter().find(|(path, _)| path == file).unwrap();
+    found.1.clone()
 }
 
 #[test]
 fn a_node_without_a_proof_has_an_empty_book() {
     let dir = TempDir::new("friend-book-open");
 
-    let book = FriendBook::load(Some(dir.file("friends")), None).unwrap();
+    let (book, skipped) = FriendBook::load(Some(dir.file("friends")), None).unwrap();
 
+    assert_eq!(skipped, []);
     assert!(book.friends().is_empty());
     assert_eq!(book.root(), FriendBook::default().root());
 }

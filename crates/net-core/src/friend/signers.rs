@@ -57,19 +57,29 @@ fn signs(cert: &DeviceCert, own: &KeyLog) -> bool {
             .is_some_and(|issued_under| cert.verify(&issued_under).is_ok())
 }
 
+/// A file that the node did not take when it started, and why.
+pub(crate) type Skipped = (PathBuf, String);
+
 impl Signers {
-    pub(super) fn load(dir: &Path, own: &KeyLog) -> Result<Self> {
+    pub(super) fn load(dir: &Path, own: &KeyLog, skipped: &mut Vec<Skipped>) -> Result<Self> {
         let mut certs = HashMap::new();
         for path in files_with(dir, EXTENSION).map_err(|reason| broken(dir, reason))? {
-            let limit = u64::try_from(MAX_CERT).unwrap_or(u64::MAX);
-            let bytes = fs::read_limited(&path, limit)
-                .map_err(|source| broken(&path, source.to_string()))?;
-            let cert = DeviceCert::from_canonical_bytes(&bytes)
-                .map_err(|source| broken(&path, source.to_string()))?;
-            if !signs(&cert, own) || file_of(dir, cert.node()) != path {
-                return Err(broken(&path, NOT_A_SIGNER.to_string()));
+            let read = || {
+                let limit = u64::try_from(MAX_CERT).unwrap_or(u64::MAX);
+                let bytes = fs::read_limited(&path, limit).map_err(|source| source.to_string())?;
+                let cert = DeviceCert::from_canonical_bytes(&bytes)
+                    .map_err(|source| source.to_string())?;
+                match signs(&cert, own) && file_of(dir, cert.node()) == path {
+                    true => Ok(cert),
+                    false => Err(NOT_A_SIGNER.to_string()),
+                }
+            };
+            match read() {
+                Ok(cert) => {
+                    certs.insert(cert.node(), cert);
+                }
+                Err(reason) => skipped.push((path, reason)),
             }
-            certs.insert(cert.node(), cert);
         }
         Ok(Self {
             certs: Mutex::new(certs),

@@ -27,7 +27,7 @@ pub(crate) const MAX_RECORD: usize = 1
     + 2
     + revocation::MAX_NODES * 32;
 
-const VERSION: u8 = 0x01;
+const VERSION: u8 = 0x02;
 const NO_STATE: u8 = 0x00;
 const HAS_STATE: u8 = 0x01;
 const CONFIRMED: u8 = 0x00;

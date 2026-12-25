@@ -624,6 +624,7 @@ impl Locations {
         let _ = std::fs::remove_file(self.bundle_file());
         let _ = std::fs::remove_file(self.share_file());
         let _ = std::fs::remove_file(self.devices_file());
+        let _ = std::fs::remove_dir_all(self.friends_dir());
         let _ = std::fs::remove_file(self.relays_file());
         let _ = std::fs::remove_file(self.addresses_file());
         let _ = std::fs::remove_file(self.relay_key_file());

@@ -25,32 +25,32 @@ use crate::{
     sync::relays::encode,
 };
 
-pub(super) const TIME: u64 = 1_770_000_000;
-pub(super) const LIMIT: Duration = Duration::from_secs(20);
+pub(crate) const TIME: u64 = 1_770_000_000;
+pub(crate) const LIMIT: Duration = Duration::from_secs(20);
 
-pub(super) fn pass() -> Passphrase {
+pub(crate) fn pass() -> Passphrase {
     Passphrase::new("correct horse battery".to_string())
 }
 
-pub(super) struct World {
-    pub(super) dir: TempDir,
-    pub(super) store: RootStore,
+pub(crate) struct World {
+    pub(crate) dir: TempDir,
+    pub(crate) store: RootStore,
 }
 
-pub(super) struct Device {
-    pub(super) key_file: PathBuf,
-    pub(super) proof: DeviceProof,
+pub(crate) struct Device {
+    pub(crate) key_file: PathBuf,
+    pub(crate) proof: DeviceProof,
 }
 
 impl World {
-    pub(super) fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let dir = TempDir::new(name);
         let store = RootStore::cheap(&dir.file("root"));
         store.init(&pass()).unwrap();
         Self { dir, store }
     }
 
-    pub(super) fn device(&self, name: &str) -> Device {
+    pub(crate) fn device(&self, name: &str) -> Device {
         let key_file = self.dir.file(&format!("{name}.key"));
         let node = Identity::load_or_create(&key_file).unwrap().id();
         let proof = self
@@ -66,12 +66,12 @@ impl World {
         Device { key_file, proof }
     }
 
-    pub(super) fn list(&self, seeds: &[u8]) -> RelayList {
+    pub(crate) fn list(&self, seeds: &[u8]) -> RelayList {
         let keys: Vec<_> = seeds.iter().map(|seed| relay_key(*seed)).collect();
         self.store.set_relays(&keys, Some(&pass())).unwrap()
     }
 
-    pub(super) fn known(&self, list: &RelayList, records: &[AddressRecord]) -> OwnRelays {
+    pub(crate) fn known(&self, list: &RelayList, records: &[AddressRecord]) -> OwnRelays {
         let mut known = OwnRelays::default();
         known
             .take_list(list.clone(), &self.store.key_log().unwrap())
@@ -82,7 +82,7 @@ impl World {
         known
     }
 
-    pub(super) fn files(&self, name: &str) -> (PathBuf, PathBuf) {
+    pub(crate) fn files(&self, name: &str) -> (PathBuf, PathBuf) {
         (
             self.dir.file(&format!("{name}.relays")),
             self.dir.file(&format!("{name}.addresses")),
@@ -91,7 +91,7 @@ impl World {
 }
 
 impl Device {
-    pub(super) fn config(&self, discovery: Discovery, relays: OwnRelays) -> NodeConfig {
+    pub(crate) fn config(&self, discovery: Discovery, relays: OwnRelays) -> NodeConfig {
         NodeConfig {
             identity: Identity::load_or_create(&self.key_file).unwrap(),
             discovery,
@@ -115,21 +115,21 @@ impl Device {
         }
     }
 
-    pub(super) async fn relay_only(&self, relays: OwnRelays) -> Node {
+    pub(crate) async fn relay_only(&self, relays: OwnRelays) -> Node {
         let adjust = Box::new(|builder: iroh::endpoint::Builder| builder.clear_ip_transports());
         Node::bind_adjusted(self.config(Discovery::OwnRelays, relays), adjust)
             .await
             .unwrap()
     }
 
-    pub(super) async fn on_own_relays(&self, relays: OwnRelays) -> Node {
+    pub(crate) async fn on_own_relays(&self, relays: OwnRelays) -> Node {
         Node::bind(self.config(Discovery::OwnRelays, relays))
             .await
             .unwrap()
     }
 }
 
-pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let waiting = async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -140,14 +140,14 @@ pub(super) async fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-pub(super) async fn online(node: &Node) {
+pub(crate) async fn online(node: &Node) {
     until("the node is online through its relay", || {
         node.own_relay_state() == Some(OwnRelayState::Online)
     })
     .await;
 }
 
-pub(super) async fn event(events: &mut Events, wanted: impl Fn(&NetEvent) -> bool) -> NetEvent {
+pub(crate) async fn event(events: &mut Events, wanted: impl Fn(&NetEvent) -> bool) -> NetEvent {
     let waiting = async {
         loop {
             let event = events.next().await.unwrap();
@@ -161,7 +161,7 @@ pub(super) async fn event(events: &mut Events, wanted: impl Fn(&NetEvent) -> boo
         .expect("the event did not come in time")
 }
 
-pub(super) fn dead_address() -> SocketAddr {
+pub(crate) fn dead_address() -> SocketAddr {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap()
 }
@@ -348,7 +348,7 @@ async fn a_dial_never_names_a_relay_that_the_node_does_not_use() {
     assert_eq!(foreign.visitors(), 1);
 }
 
-pub(super) async fn send_relays(from: &Node, to: &Node, bytes: &[u8]) {
+pub(crate) async fn send_relays(from: &Node, to: &Node, bytes: &[u8]) {
     let conn = from.connect(to.id()).await.unwrap();
     greet(&conn, from.hello()).await.unwrap();
     let (mut send, mut recv) = conn.open_bi().await.unwrap();
@@ -358,7 +358,7 @@ pub(super) async fn send_relays(from: &Node, to: &Node, bytes: &[u8]) {
     let _ = tokio::time::timeout(LIMIT, recv.read_to_end(64 * 1024)).await;
 }
 
-pub(super) fn local(device: &Device, directory: &LocalDirectory, relays: OwnRelays) -> NodeConfig {
+pub(crate) fn local(device: &Device, directory: &LocalDirectory, relays: OwnRelays) -> NodeConfig {
     device.config(Discovery::Local(directory.clone()), relays)
 }
 
@@ -499,7 +499,7 @@ async fn a_device_refuses_what_its_person_did_not_sign_and_what_is_not_newer() {
     assert_eq!(node.own_relays(), known);
 }
 
-pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+pub(crate) fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -512,7 +512,7 @@ pub(super) fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-pub(super) fn rotated(device: &Device, bundle: &RotationBundle) -> Device {
+pub(crate) fn rotated(device: &Device, bundle: &RotationBundle) -> Device {
     Device {
         key_file: device.key_file.clone(),
         proof: bundle.proof_for(device.proof.cert().node()).unwrap(),

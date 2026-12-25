@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use tokio::task::JoinSet;
+use tokio::{sync::broadcast::error::RecvError, task::JoinSet};
 
 use iroh::{
     SecretKey,
@@ -15,7 +15,7 @@ use iroh::{
 
 use super::{CLOSED, Outcome, Syncer, TIMED_OUT};
 use crate::{
-    device_cert::DeviceCert,
+    device_cert::{DeviceCert, DeviceRole},
     device_proof::DeviceProof,
     error::{Error, Result},
     event::NetEvent,
@@ -28,6 +28,7 @@ use crate::{
     hello::{Refusal, friend::now},
     id::NodeId,
     issued::IssuedDevice,
+    own_devices::MAX_DEVICES,
     person::PersonId,
     ping::PEER_TIMEOUT,
     probe::{ONE_LIMIT, greeted},
@@ -37,6 +38,7 @@ use crate::{
 
 pub(crate) const MALFORMED: &str = "the list of friends of the peer is not well formed";
 pub(crate) const TOO_MANY: &str = "the peer sent more friends than a person can have";
+pub(crate) const DEVICES_MALFORMED: &str = "the devices that the peer named are not well formed";
 pub(crate) const NOT_CHECKED: &str = "the friends of the peer could not be checked";
 
 const VERSION: u8 = 0x01;
@@ -44,6 +46,49 @@ const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(120);
 
 pub(crate) fn root_frame(root: &[u8; 32]) -> Vec<u8> {
     [&[VERSION][..], root].concat()
+}
+
+pub(crate) fn devices_frame(nodes: &[NodeId]) -> Vec<u8> {
+    let nodes = nodes.get(..MAX_DEVICES).unwrap_or(nodes);
+    let count = u16::try_from(nodes.len()).unwrap_or(u16::MAX);
+    let mut bytes = count.to_be_bytes().to_vec();
+    for node in nodes {
+        bytes.extend_from_slice(node.as_bytes());
+    }
+    bytes
+}
+
+pub(crate) fn devices_of(frame: &[u8]) -> Outcome<Vec<NodeId>> {
+    let (count, body) = frame.split_first_chunk::<2>().ok_or(DEVICES_MALFORMED)?;
+    let count = usize::from(u16::from_be_bytes(*count));
+    let (chunks, rest) = body.as_chunks::<32>();
+    if !rest.is_empty() || chunks.len() != count || count > MAX_DEVICES {
+        return Err(DEVICES_MALFORMED);
+    }
+    let mut nodes: Vec<NodeId> = Vec::with_capacity(count);
+    for chunk in chunks {
+        if nodes.last().is_some_and(|last| last.as_bytes() >= chunk) {
+            return Err(DEVICES_MALFORMED);
+        }
+        nodes.push(NodeId::from_bytes(chunk).ok_or(DEVICES_MALFORMED)?);
+    }
+    Ok(nodes)
+}
+
+async fn devices(recv: &mut RecvStream) -> Outcome<Vec<NodeId>> {
+    let head: [u8; 2] = array(recv).await?;
+    let count = usize::from(u16::from_be_bytes(head));
+    if count > MAX_DEVICES {
+        return Err(DEVICES_MALFORMED);
+    }
+    let mut frame = head.to_vec();
+    frame.resize(2 + count * 32, 0);
+    let body = frame.get_mut(2..).ok_or(DEVICES_MALFORMED)?;
+    recv.read_exact(body).await.map_err(|error| match error {
+        ReadExactError::FinishedEarly(_) => DEVICES_MALFORMED,
+        ReadExactError::ReadError(_) => CLOSED,
+    })?;
+    devices_of(&frame)
 }
 
 pub(crate) fn digests_frame(digests: &[Digest]) -> Outcome<Vec<u8>> {
@@ -230,14 +275,16 @@ impl Syncer {
         (source, taken): (Source, &mut Taken),
     ) -> Outcome<()> {
         let mine = self.friends.root();
-        let theirs = if opener {
-            write(send, &[&[FRIENDS][..], &root_frame(&mine)].concat()).await?;
-            root(recv).await?
+        let named = devices_frame(&self.devices_for(source));
+        let (theirs, heard) = if opener {
+            write(send, &[&[FRIENDS][..], &root_frame(&mine), &named].concat()).await?;
+            (root(recv).await?, devices(recv).await?)
         } else {
-            let theirs = root(recv).await?;
-            write(send, &root_frame(&mine)).await?;
+            let theirs = (root(recv).await?, devices(recv).await?);
+            write(send, &[root_frame(&mine), named].concat()).await?;
             theirs
         };
+        self.hear_devices(source, heard).await;
         if theirs == mine {
             return send.finish().map_err(|_| CLOSED);
         }
@@ -255,6 +302,32 @@ impl Syncer {
             self.take_friends(recv, source, taken).await?;
             write(send, &self.records_for(&held, &theirs)?).await?;
             send.finish().map_err(|_| CLOSED)
+        }
+    }
+
+    fn names_devices(&self, source: Source) -> bool {
+        let full = |proof: Arc<DeviceProof>| *proof.cert().role() == DeviceRole::Full;
+        source == Source::FullRole && self.own.proof().is_some_and(full)
+    }
+
+    pub(crate) fn devices_for(&self, source: Source) -> Vec<NodeId> {
+        if !self.names_devices(source) {
+            return Vec::new();
+        }
+        let mut met = self.registry.devices().met_nodes();
+        met.retain(|node| !self.registry.revokes(node));
+        met
+    }
+
+    pub(crate) async fn hear_devices(&self, source: Source, mut heard: Vec<NodeId>) {
+        if !self.names_devices(source) {
+            return;
+        }
+        let own = NodeId::new(self.endpoint.id());
+        heard.retain(|node| *node != own && !self.registry.revokes(node));
+        let devices = self.registry.devices().clone();
+        if devices.heard(&heard) {
+            let _ = tokio::task::spawn_blocking(move || devices.store()).await;
         }
     }
 
@@ -330,6 +403,29 @@ impl Syncer {
         if news {
             self.spread_friends(from);
         }
+    }
+
+    /// Makes the one round of dials of a node that starts. A node on own relays waits for
+    /// the event that says that an own relay answered, because before that it reaches no
+    /// device. If no relay answers, the node makes no round.
+    pub(crate) fn spread_friends_at_start(self: &Arc<Self>, own_relays: bool) {
+        if !own_relays {
+            return self.spread_friends(None);
+        }
+        let mut events = self.events.subscribe();
+        let syncer = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok(NetEvent::OwnRelayOnline { .. }) => break,
+                    Err(RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+            if let Some(syncer) = syncer.upgrade() {
+                syncer.spread_friends(None);
+            }
+        });
     }
 
     /// Dials each device of the own person that this node remembers and has no connection
@@ -420,7 +516,10 @@ impl Syncer {
 mod tests {
     use iroh::SecretKey;
 
-    use super::{certs_frame, digests_frame, news, records_frame, root_frame};
+    use super::{
+        DEVICES_MALFORMED, certs_frame, devices_frame, devices_of, digests_frame, news,
+        records_frame, root_frame,
+    };
     use crate::{
         device_proof::testing::proof_of,
         friend::{
@@ -529,7 +628,45 @@ mod tests {
     }
 
     #[test]
-    fn two_devices_in_step_exchange_34_and_33_bytes() {
+    fn the_frame_of_the_devices_that_a_device_names_is_pinned() {
+        let named = |seed: u8| NodeId::new(SecretKey::from_bytes(&[seed; 32]).public());
+        let mut all: Vec<NodeId> = (0..=64u8).map(named).collect();
+        all.sort_by_key(|node| *node.as_bytes());
+        let (one, full) = (devices_frame(&[named(10)]), devices_frame(&all));
+        let golden_one = "000143a72e714401762df66b68c26dfbdf2682aaec9f2474eca4613e424a0fbafd3c";
+
+        assert_eq!(devices_frame(&[]), [0, 0]);
+        assert_eq!(hex(&one), golden_one);
+        assert_eq!(full.len(), 2 + 64 * 32);
+        assert_eq!(full[..2], [0, 64]);
+        assert_eq!(devices_of(&[0, 0]), Ok(vec![]));
+        assert_eq!(devices_of(&one), Ok(vec![named(10)]));
+        assert_eq!(devices_of(&full).unwrap(), all[..64]);
+    }
+
+    #[test]
+    fn a_frame_of_devices_that_is_short_unsorted_doubled_or_too_long_is_refused() {
+        let named = |seed: u8| NodeId::new(SecretKey::from_bytes(&[seed; 32]).public());
+        let mut all: Vec<NodeId> = (0..=64u8).map(named).collect();
+        all.sort_by_key(|node| *node.as_bytes());
+        let two = devices_frame(&all[..2]);
+        let unsorted = devices_frame(&[all[1], all[0]]);
+        let doubled = devices_frame(&[all[0], all[0]]);
+        let mut too_many = vec![0, 65];
+        for node in &all {
+            too_many.extend_from_slice(node.as_bytes());
+        }
+
+        crate::short_input::each_proper_prefix_is_refused(&two, |prefix| {
+            devices_of(prefix).is_err()
+        });
+        for wrong in [unsorted, doubled, too_many, [two, vec![0]].concat()] {
+            assert_eq!(devices_of(&wrong), Err(DEVICES_MALFORMED));
+        }
+    }
+
+    #[test]
+    fn two_devices_in_step_exchange_36_and_35_bytes_and_32_more_for_each_device_they_name() {
         let (one, other) = (book(), book());
         for record in [removed(0x22, 1), removed(0x33, 2), added(1)] {
             one.take(record.clone(), own().log(), Source::Own).unwrap();
@@ -538,8 +675,18 @@ mod tests {
 
         assert_eq!(one.root(), other.root());
         assert_ne!(one.root(), book().root());
-        assert_eq!(1 + root_frame(&one.root()).len(), 34);
-        assert_eq!(root_frame(&other.root()).len(), 33);
+        let named = |count: u8| -> Vec<NodeId> {
+            let mut nodes: Vec<NodeId> = (0..count)
+                .map(|seed| NodeId::new(SecretKey::from_bytes(&[seed; 32]).public()))
+                .collect();
+            nodes.sort_by_key(|node| *node.as_bytes());
+            nodes
+        };
+        let opener = |count| 1 + root_frame(&one.root()).len() + devices_frame(&named(count)).len();
+        let acceptor = |count| root_frame(&other.root()).len() + devices_frame(&named(count)).len();
+        assert_eq!([opener(0), acceptor(0)], [36, 35]);
+        assert_eq!([opener(2), acceptor(2)], [100, 99]);
+        assert_eq!([opener(64), acceptor(64)], [2084, 2083]);
         assert!(news(&one.digests(), &other.digests()).is_empty());
     }
 

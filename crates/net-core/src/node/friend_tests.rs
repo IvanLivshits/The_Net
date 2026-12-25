@@ -12,7 +12,7 @@ use crate::{
     },
     error::Error,
     event::{Events, NetEvent},
-    friend::{FriendName, FriendPing, FriendTrust},
+    friend::{FriendName, FriendPing, FriendTrust, book::Source},
     fs::testing::TempDir,
     hello::{Head, friend::known_frame, greet, head_frame},
     identity::Identity,
@@ -902,7 +902,6 @@ async fn a_change_reaches_a_device_that_never_met_its_maker_through_a_device_tha
     befriend(&one, &bob, "Bob", "Alice").await;
 
     has_friends(&three, &["Bob"]).await;
-    assert!(!one.registry.devices().nodes().contains(&three.id()));
 }
 
 #[tokio::test]
@@ -961,4 +960,235 @@ async fn a_device_that_was_off_takes_the_change_when_it_starts_with_no_action_of
     let laptop = world.remembering(ALICE, "laptop").await;
 
     has_friends(&laptop, &["Bob"]).await;
+}
+
+impl World {
+    async fn remembering_with(&self, name: &str, proof: impl Fn(&Identity) -> DeviceProof) -> Node {
+        let identity = Identity::load_or_create(&self.dir.file(&format!("{name}.key"))).unwrap();
+        let setup = Setup {
+            proof: Some(proof(&identity)),
+            list: None,
+            friends_dir: Some(self.dir.file(&format!("{name}.friends"))),
+            devices_file: Some(self.dir.file(&format!("{name}.devices"))),
+        };
+        self.node(identity, setup).await
+    }
+}
+
+fn knows(node: &Node, other: &Node) -> bool {
+    node.registry.devices().nodes().contains(&other.id())
+}
+
+async fn all_online(probes: Vec<crate::probe::Probe>) {
+    for probe in probes {
+        assert!(
+            matches!(probe.status(), ProbeStatus::Online { .. }),
+            "{probe:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_devices_that_met_only_the_root_machine_bring_each_other_a_friend_after_one_check() {
+    let world = World::new("friend-named");
+    let (desk, one, two) = (
+        world.remembering(ALICE, "desk").await,
+        world.remembering(ALICE, "one").await,
+        world.remembering(ALICE, "two").await,
+    );
+    let (bob, carol) = (world.device(BOB).await, world.device(CAROL).await);
+
+    meet_once(&one, &desk).await;
+    all_at_rest(&[&desk, &one]).await;
+    let pairing = within(two.dial(desk.id())).await.unwrap();
+    eventually("the second device did not hear of the first", || {
+        knows(&two, &one)
+    })
+    .await;
+    drop(pairing);
+    all_at_rest(&[&desk, &one, &two]).await;
+    assert!(!knows(&one, &two));
+    assert_eq!(two.registry.devices().met_nodes(), [desk.id()]);
+
+    all_online(within(desk.probe(&[one.id(), two.id()], LIMIT)).await).await;
+    eventually("the first device did not hear of the second", || {
+        knows(&one, &two)
+    })
+    .await;
+    all_at_rest(&[&desk, &one, &two]).await;
+    desk.close().await;
+
+    befriend(&one, &bob, "Bob", "Alice").await;
+    has_friends(&two, &["Bob"]).await;
+    all_at_rest(&[&one, &two]).await;
+    befriend(&two, &carol, "Carol", "Alice").await;
+    eventually(
+        "the friend of the second device did not reach the first",
+        || names(&one).contains(&"Carol".to_string()),
+    )
+    .await;
+    assert!(one.registry.devices().met_nodes().contains(&two.id()));
+    assert!(two.registry.devices().met_nodes().contains(&one.id()));
+}
+
+#[tokio::test]
+async fn a_device_gives_on_only_the_devices_that_it_met_itself() {
+    let world = World::new("friend-named-once");
+    let (desk, one, two, three) = (
+        world.remembering(ALICE, "desk").await,
+        world.remembering(ALICE, "one").await,
+        world.remembering(ALICE, "two").await,
+        world.remembering(ALICE, "three").await,
+    );
+    meet_once(&one, &desk).await;
+    all_at_rest(&[&desk, &one]).await;
+    let pairing = within(two.dial(desk.id())).await.unwrap();
+    eventually("the second device did not hear of the first", || {
+        knows(&two, &one)
+    })
+    .await;
+    drop(pairing);
+    all_at_rest(&[&desk, &one, &two]).await;
+
+    all_online(within(three.probe(&[two.id()], LIMIT)).await).await;
+    all_at_rest(&[&two, &three]).await;
+
+    assert!(knows(&three, &two) && knows(&three, &desk));
+    assert!(!knows(&three, &one));
+    assert!(knows(&two, &three) && knows(&two, &one) && knows(&two, &desk));
+}
+
+#[tokio::test]
+async fn a_device_with_the_limited_role_names_no_device_and_takes_none() {
+    let world = World::new("friend-named-limited");
+    let desk = world.remembering(ALICE, "desk").await;
+    let phone = world.remembering(ALICE, "phone").await;
+    let tablet = world
+        .remembering_with("tablet", |identity| limited(ALICE, identity))
+        .await;
+    meet_once(&phone, &desk).await;
+    all_at_rest(&[&desk, &phone]).await;
+    assert!(knows(&desk, &phone));
+
+    all_online(within(tablet.probe(&[desk.id()], LIMIT)).await).await;
+    all_online(within(desk.probe(&[phone.id(), tablet.id()], LIMIT)).await).await;
+    all_at_rest(&[&desk, &phone, &tablet]).await;
+
+    assert_eq!(tablet.registry.devices().nodes(), [desk.id()]);
+    assert!(knows(&desk, &tablet));
+    assert!(knows(&phone, &tablet));
+    assert!(tablet.syncer.devices_for(Source::FullRole).is_empty());
+    assert!(desk.syncer.devices_for(Source::LimitedRole).is_empty());
+    tablet
+        .syncer
+        .hear_devices(Source::FullRole, vec![phone.id()])
+        .await;
+    desk.syncer
+        .hear_devices(Source::LimitedRole, vec![Identity::generate().id()])
+        .await;
+    assert_eq!(tablet.registry.devices().nodes(), [desk.id()]);
+    assert_eq!(desk.registry.devices().nodes().len(), 2);
+}
+
+#[tokio::test]
+async fn a_device_on_the_revocation_list_is_not_taken_from_another_device_and_not_named() {
+    let world = World::new("friend-named-revoked");
+    let (desk, phone, laptop) = (
+        world.remembering(ALICE, "desk").await,
+        world.remembering(ALICE, "phone").await,
+        world.remembering(ALICE, "laptop").await,
+    );
+    let stranger = Identity::generate().id();
+    meet_once(&phone, &desk).await;
+    meet_once(&laptop, &desk).await;
+    all_at_rest(&[&desk, &phone, &laptop]).await;
+    assert_eq!(desk.syncer.devices_for(Source::FullRole).len(), 2);
+
+    let list = list_with(ALICE, &[], 1, &[laptop.id(), stranger]);
+    assert!(desk.update_revocation_list(list).await.unwrap());
+    desk.syncer
+        .hear_devices(Source::FullRole, vec![stranger, laptop.id(), desk.id()])
+        .await;
+
+    assert_eq!(desk.syncer.devices_for(Source::FullRole), [phone.id()]);
+    assert_eq!(desk.registry.devices().nodes(), [phone.id()]);
+}
+
+#[tokio::test]
+async fn a_node_with_a_file_of_a_friend_of_version_1_starts_and_has_no_friend_from_it() {
+    let world = World::new("friend-old-version");
+    let phone = world.remembering(ALICE, "phone").await;
+    let bob = world.device(BOB).await;
+    befriend(&phone, &bob, "Bob", "Alice").await;
+    all_at_rest(&[&phone]).await;
+    phone.close().await;
+    let file = world
+        .dir
+        .file("phone.friends")
+        .join(format!("{}.friend", person(BOB)));
+    let mut bytes = std::fs::read(&file).unwrap();
+    assert_eq!(bytes[0], 0x02);
+    bytes[0] = 0x01;
+    std::fs::write(&file, &bytes).unwrap();
+
+    let phone = world.remembering(ALICE, "phone").await;
+    let mut events = phone.events();
+
+    assert!(phone.friends().is_empty());
+    let skipped = within(async {
+        loop {
+            if let Some(NetEvent::FriendFileSkipped { path, reason }) = events.next().await {
+                return (path, reason);
+            }
+        }
+    })
+    .await;
+    assert_eq!(skipped.0, file);
+    assert_eq!(
+        skipped.1,
+        "the version of the record of a friend is not known"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn a_device_that_was_reset_and_paired_to_another_person_starts_with_no_friend() {
+    let world = World::new("friend-reset");
+    let locations = crate::Locations {
+        key_file: world.dir.file("node.key"),
+        root_dir: world.dir.file("root"),
+    };
+    let start = |person: u8| {
+        let identity = Identity::load_or_create(&locations.key_file).unwrap();
+        let setup = Setup {
+            proof: Some(proof_of(person, identity.id())),
+            list: None,
+            friends_dir: Some(locations.friends_dir()),
+            devices_file: Some(locations.devices_file()),
+        };
+        world.node(identity, setup)
+    };
+    let (device, bob) = (start(ALICE).await, world.device(BOB).await);
+    befriend(&device, &bob, "Bob", "Alice").await;
+    all_at_rest(&[&device]).await;
+    let old = device.id();
+    device.close().await;
+    assert_eq!(
+        std::fs::read_dir(locations.friends_dir()).unwrap().count(),
+        2
+    );
+
+    locations.reset_device().unwrap();
+    assert!(!locations.friends_dir().exists());
+    assert!(!locations.devices_file().exists());
+
+    let device = start(CAROL).await;
+    let mut events = device.events();
+    assert_ne!(device.id(), old);
+    assert!(device.friends().is_empty());
+    let first = within(events.next()).await;
+    assert!(
+        !matches!(first, Some(NetEvent::FriendFileSkipped { .. })),
+        "{first:?}"
+    );
 }
