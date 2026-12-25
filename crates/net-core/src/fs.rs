@@ -9,6 +9,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAX_SECRET: u64 = 4096;
+const STAGED: &str = ".tmp";
 
 pub(crate) fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
@@ -232,8 +233,13 @@ fn not_the_target(error: io::Error) -> io::Error {
 
 fn tmp_path(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".tmp");
+    name.push(STAGED);
     PathBuf::from(name)
+}
+
+#[cfg(any(feature = "relay", test))]
+pub(crate) fn is_staged(path: &Path) -> bool {
+    path.as_os_str().to_string_lossy().ends_with(STAGED)
 }
 
 #[cfg(test)]

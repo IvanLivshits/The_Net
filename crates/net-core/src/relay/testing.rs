@@ -105,6 +105,27 @@ use iroh_relay::server::{
 use super::AddressRecord;
 use crate::id::NodeId;
 
+const FIRST_PORT: u32 = 20_000;
+const PORTS: u32 = 10_000;
+const STRIDE: u32 = 257;
+
+fn both_free(port: u16) -> bool {
+    let v4 = std::net::Ipv4Addr::LOCALHOST;
+    std::net::TcpListener::bind((v4, port)).is_ok() && std::net::UdpSocket::bind((v4, port)).is_ok()
+}
+
+pub(crate) fn free_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let offset = (std::process::id() % PORTS) * STRIDE;
+    loop {
+        let step = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let port = u16::try_from(FIRST_PORT + (offset + step) % PORTS).unwrap();
+        if both_free(port) {
+            return port;
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Door {
     members: Vec<EndpointId>,

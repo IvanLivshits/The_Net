@@ -18,7 +18,7 @@ use super::{
     publish::PortMapping,
     reach::{AddressSource, RelayReach, RelayStatus},
     server::{Admission, RelayServer, RelayServerConfig},
-    testing::{TestRelay, relay_key, secret},
+    testing::{TestRelay, free_port, relay_key, secret},
 };
 use crate::{
     config::Discovery,
@@ -32,16 +32,6 @@ use crate::{
     root_store::RootStore,
     sync::relays::encode,
 };
-
-fn free_port() -> u16 {
-    loop {
-        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = tcp.local_addr().unwrap().port();
-        if UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
-            return port;
-        }
-    }
-}
 
 async fn serve(world: &World, locations: Option<Locations>) -> RelayServer {
     RelayServer::spawn(RelayServerConfig {
@@ -1512,6 +1502,14 @@ fn has_ipv6_beyond_loopback(test: &str) -> bool {
         );
     }
     routed
+}
+
+#[test]
+fn the_ports_of_the_tests_differ_and_are_outside_the_range_that_the_system_gives() {
+    let ports: std::collections::BTreeSet<u16> = (0..200).map(|_| free_port()).collect();
+
+    assert_eq!(ports.len(), 200);
+    assert!(ports.iter().all(|port| (20_000..30_000).contains(port)));
 }
 
 fn free_port_of_both_families() -> u16 {

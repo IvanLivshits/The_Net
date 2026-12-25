@@ -519,6 +519,8 @@ fn each_warning_has_its_own_kind_and_the_severity_of_the_core() {
     assert_eq!(shown[6].severity, "info");
 }
 
+const FIXED_PHRASE: &str = "handset glimmer bonding prowess curve smile campus";
+
 #[test]
 fn no_error_and_no_debug_text_holds_the_passphrase_or_the_phrase() {
     let dir = TempDir::new("secrets");
@@ -540,11 +542,7 @@ fn no_error_and_no_debug_text_holds_the_passphrase_or_the_phrase() {
         planting.start(&store, secret("tiny one"), secret("tiny one"))
     ));
     planting
-        .start(
-            &store,
-            secret("my secret passphrase"),
-            secret("my secret passphrase"),
-        )
+        .start_with(&store, secret("my secret passphrase"), FIXED_PHRASE)
         .unwrap();
     note(format!(
         "{:?}",
@@ -552,6 +550,7 @@ fn no_error_and_no_debug_text_holds_the_passphrase_or_the_phrase() {
     ));
     planting.name("desk".to_string()).unwrap();
     let phrase = planting.phrase().unwrap().join(" ");
+    assert_eq!(phrase, FIXED_PHRASE);
     let wrong = changed(&phrase, 3);
     for typed in [
         wrong.as_str(),

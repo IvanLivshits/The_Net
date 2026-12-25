@@ -66,8 +66,29 @@ impl Planting {
     pub fn start(
         &self,
         store: &RootStore,
+        passphrase: Zeroizing<String>,
+        repeat: Zeroizing<String>,
+    ) -> Result<(), Refusal> {
+        self.begin(store, passphrase, repeat, RecoveryPhrase::generate)
+    }
+
+    #[cfg(test)]
+    pub fn start_with(
+        &self,
+        store: &RootStore,
+        passphrase: Zeroizing<String>,
+        phrase: &str,
+    ) -> Result<(), Refusal> {
+        let repeat = passphrase.clone();
+        self.begin(store, passphrase, repeat, || RecoveryPhrase::parse(phrase))
+    }
+
+    fn begin(
+        &self,
+        store: &RootStore,
         mut passphrase: Zeroizing<String>,
         repeat: Zeroizing<String>,
+        phrase: impl FnOnce() -> Result<RecoveryPhrase, Error>,
     ) -> Result<(), Refusal> {
         self.cancel();
         match store.status() {
@@ -80,7 +101,7 @@ impl Planting {
         }
         let passphrase = Passphrase::new(std::mem::take(&mut *passphrase));
         passphrase.check_new()?;
-        let phrase = RecoveryPhrase::generate()?;
+        let phrase = phrase()?;
         *self.draft() = Some(Draft {
             passphrase,
             phrase,
