@@ -58,7 +58,9 @@ bridge commands and an event stream.
   `connection.rs`, `peer.rs`, `hello.rs` (the hello handshake and catch-up),
   `hello/friend.rs` (the hello with a device of a friend), `access.rs` (a peer is an own
   device, a friend or unknown), `service.rs` (the service-byte dispatch after hello, and
-  who may use each service), `ping.rs`, `probe.rs` (which own devices are online).
+  who may use each service), `ping.rs`, `probe.rs` (which own devices are online),
+  `call.rs` (a call with a friend: the signals, the one call of a device, the frames of
+  sound in datagrams) with `node/calls.rs`.
 - **Friends.** `friend.rs` (the signed entry, the name, the result of a ping),
   `friend/record.rs` (what a device stores for a friend, and the digest of the sync),
   `friend/book.rs` (the list in memory and its files), `friend/signers.rs` (the
@@ -118,8 +120,8 @@ Two separate byte namespaces. Do not mix them.
 
 **Hello-stream services** (`service.rs`), on a connection that the hello admitted. Each
 service names its audience in `service::audience`. Only the ping is for everyone that the
-hello admitted, so a friend gets the ping and nothing else. Each other service is for own
-devices only:
+hello admitted. The call is for friends only. So a friend gets the ping and the call and
+nothing else. Each other service is for own devices only:
 
 | Byte | Name | What it carries |
 | --- | --- | --- |
@@ -131,6 +133,7 @@ devices only:
 | 0x06 | relays | the relay list and the address records |
 | 0x08 | reach | a device's report that it reached a relay from outside |
 | 0x0B | friends | the list of friends: one hash first, then digests, then the certificates of the signers and only the records that the other side lacks. What a record says about the friend is taken only from a device with the full role, and on trust until a device of the friend shows its key log from the first record. A dial and a probe of an own device start it, and so does a node after a change of its friends and when it starts: it dials the own devices that it remembers |
+| 0x0C | call | the signals of a call with a friend, one byte each: offer, ringing, accept, decline, busy, hang-up with a reason. The sound goes in datagrams of the same connection: `0x0C`, a sequence number of 4 bytes, the frame. [ADR 0013](adr/0013-calls.md). |
 
 **The relay control channel** (`relay/control.rs`, ALPN `thenet/relay-control/0`), on an
 endpoint keyed by the relay key, for a relay on a machine without the root keys. It

@@ -392,7 +392,7 @@ After the hello, each side of a connection can open bidirectional streams, and e
 
 - A node resets a stream with a service byte that it does not know, with the error code 2. The connection stays open, and the node emits no event.
 - A node without a device proof does not know the services `0x02` to `0x05`.
-- Each service names who may use it. The ping is for each peer that the hello admitted. Each other service is for own devices only, also the later ones (`0x06`, `0x08`, `0x0B`). A friend that opens one of them gets the same reset as for an unknown byte.
+- Each service names who may use it. The ping is for each peer that the hello admitted. The call (`0x0C`) is for friends only. Each other service is for own devices only, also the later ones (`0x06`, `0x08`, `0x0B`). A friend that opens one of them gets the same reset as for an unknown byte.
 - A node waits at most 5 seconds for the service byte.
 - A node of a version before the service byte cannot ping a node of this version.
 

@@ -232,7 +232,7 @@ An invite of a node on own relays ([ADR 0011](adr/0011-own-relay.md)):
 
 Friends ([ADR 0012](adr/0012-friends.md)):
 
-- A friend is another person whose devices my devices accept. A friend gets an answer to a ping, and no other service. Each service names who may use it, and a service that names nobody is for own devices only.
+- A friend is another person whose devices my devices accept. A friend gets an answer to a ping and can call, and gets no other service. Each service names who may use it, and a service that names nobody is for own devices only.
 - What a friend learns from a hello with one of my devices: my `PersonId`, the records of my key log from the number that it holds, the certificate of that device with its name, its role and its `NodeId`, and my revocation list, which holds the `NodeId` of each device that I revoked. A friend also learns the IP address of the device, as each peer of a connection does, and with a ping that the device is online at that moment.
 - A friend does not learn my list of friends, my other devices that it never met, my relay list or my address records. It gets no share, no bundle and no list of the sync between own devices.
 - A friend cannot add a device to my person, cannot sign for me and cannot change my list of friends. Each entry of my list needs the signature of one of my devices with the full role.
@@ -260,6 +260,18 @@ Friends ([ADR 0012](adr/0012-friends.md)):
 - A device with the limited role cannot add or remove a friend, so a stolen limited device can do none of this. My devices take nothing about a friend from it: no hash of a key log, no device and no revoked `NodeId`.
 - The list of friends lies on each device in files for the owner only, not encrypted. Someone who reads the disk of one device learns who my friends are, with the names that I gave them.
 - On real networks a ping of a friend works only while both persons use the public services and neither has a relay of their own, until task 4.2.1 is done. With the public services, the relays and the lookup servers of n0 see that devices of the two persons talk.
+
+Calls ([ADR 0013](adr/0013-calls.md)):
+
+- A friend can call me. What a friend learns from a call that it did not learn from a ping: nothing about my address and nothing about my being online. A ping already shows both, and it shows the address of a direct path before I answer anything. A call shows one thing more: which of my devices have the app open, because only those ring.
+- A friend can make my devices ring. What bounds it: a device holds one call at a time; a call rings for 45 seconds; after a call that I did not take, the same person cannot make that device ring for 10 seconds; and I can remove the friend. There is no way to refuse the calls of one friend and keep the friend.
+- A friend hears nothing before I accept. My device gives its app no frame and opens no microphone before the accept, and the device of the caller does the same. Frames that a changed app of the caller sends while my device rings are dropped.
+- A friend in a call can send datagrams as fast as its line allows. My device keeps at most 50 frames that the app did not read and drops the rest. A frame is 1000 bytes at most.
+- The sound is encrypted from device to device, as each connection is. A relay in the path and each network on the way see the size and the time of each packet. With a codec that changes its bitrate, that shows when someone speaks. The app uses a constant bitrate.
+- The friend can record the call. Nothing can prevent that.
+- A device of a friend that the friend revoked during a call loses the call when my device learns of the revocation, at most one second later. My device learns of it only from a hello with another device of that friend.
+- A stolen device of mine with the full role can take the calls of my friends and call them in my name, until I revoke it. This is the same as for the ping.
+- On real networks a call works only while both persons use the public services, as the ping does, until task 4.2.1 is done. The relays and the lookup servers of n0 then see that devices of the two persons talk, and for how long. On a path through a relay, the relay carries the encrypted sound.
 
 Cryptography:
 
