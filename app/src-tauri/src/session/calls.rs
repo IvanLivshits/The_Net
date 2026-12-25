@@ -5,7 +5,7 @@ use std::{
 
 use net_core::{Call, CallEnd, CallSender, Calls, Error, Node, PersonId, Route};
 use serde::Serialize;
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 use super::{AppEvent, NO_NODE, Session, friends::person_of, sentence};
 
@@ -86,6 +86,7 @@ pub(super) struct CallDesk {
     frames: Option<FrameSink>,
     placing: Option<JoinHandle<()>>,
     taking: Option<JoinHandle<()>>,
+    runtime: Option<Handle>,
 }
 
 fn path(call: &Call) -> (Option<&'static str>, Option<u64>) {
@@ -144,17 +145,20 @@ impl Session {
         let friend = person_of(&person)?;
         self.off()?;
         let (stop, stopped) = oneshot::channel();
-        {
+        let runtime = {
             let mut inner = self.inner();
             if inner.calls.view.holds_the_line() {
                 return Err(sentence(&Error::InACall.to_string()));
             }
+            let runtime = inner.calls.runtime.clone();
+            let runtime = runtime.ok_or_else(|| NO_NODE.to_string())?;
             inner.calls.stop = Some(stop);
-        }
+            runtime
+        };
         self.show(CallView::Calling {
             person: person.clone(),
         });
-        let placing = tokio::spawn(place(node, (friend, person), stopped, Arc::downgrade(self)));
+        let placing = runtime.spawn(place(node, (friend, person), stopped, Arc::downgrade(self)));
         self.inner().calls.placing = Some(placing);
         Ok(())
     }
@@ -181,7 +185,9 @@ impl Session {
 
     pub(super) fn take_calls(self: &Arc<Self>, node: &Node) {
         let taking = tokio::spawn(take(node.calls(), Arc::downgrade(self)));
-        if let Some(old) = self.inner().calls.taking.replace(taking) {
+        let mut inner = self.inner();
+        inner.calls.runtime = Some(Handle::current());
+        if let Some(old) = inner.calls.taking.replace(taking) {
             old.abort();
         }
     }

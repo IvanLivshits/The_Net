@@ -78,6 +78,7 @@ fn each_end_of_a_call_has_a_sentence_of_its_own_that_names_no_command() {
         CallEnd::Declined,
         CallEnd::Busy,
         CallEnd::NoAnswer,
+        CallEnd::Missed,
         CallEnd::Unreachable,
         CallEnd::TooSoon,
         CallEnd::Cancelled,

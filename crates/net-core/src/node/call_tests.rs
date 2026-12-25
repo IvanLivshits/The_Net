@@ -143,7 +143,7 @@ async fn a_call_that_nobody_answers_ends_on_both_sides_when_the_ringing_time_is_
     let (made, withdrawn) = within(async { tokio::join!(alice.call(person(BOB)), ringing) }).await;
 
     assert_eq!(made.unwrap().unwrap_err(), CallEnd::NoAnswer);
-    assert_eq!(withdrawn, CallEnd::NoAnswer);
+    assert_eq!(withdrawn, CallEnd::Missed);
 }
 
 #[tokio::test]

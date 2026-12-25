@@ -74,6 +74,8 @@ pub enum CallEnd {
     Busy,
     /// A device of the friend rang, and nobody answered in 45 seconds.
     NoAnswer,
+    /// This device rang, and the person did not answer in 45 seconds.
+    Missed,
     /// No device of the friend could be reached, or none takes calls now.
     Unreachable,
     /// The friend did not take a call of this person less than 10 seconds ago.
@@ -101,6 +103,7 @@ impl CallEnd {
             Self::Declined => "The friend declined the call.",
             Self::Busy => "The friend is in another call.",
             Self::NoAnswer => "The friend did not answer.",
+            Self::Missed => "You did not answer the call.",
             Self::Unreachable => "No device of the friend could be reached.",
             Self::TooSoon => {
                 "The friend did not take the last call. A new call can start in a few seconds."
@@ -309,7 +312,7 @@ impl Switchboard {
                 datagram = conn.read_datagram() => rings = datagram.is_ok(),
                 () = &mut ringing => {
                     farewell(&mut send, &[HANGUP, NO_ANSWER]).await;
-                    end = CallEnd::NoAnswer;
+                    end = CallEnd::Missed;
                     rings = false;
                 }
             }

@@ -50,6 +50,23 @@ async fn ended(machine: &mut Machine) -> String {
     }
 }
 
+#[tokio::test]
+async fn a_call_starts_from_a_thread_that_is_outside_the_runtime() {
+    let mut pair = friends("call-thread").await;
+    let session = Arc::clone(&pair.alice.session);
+    let bob = pair.bob_id.clone();
+
+    let started = std::thread::spawn(move || session.call_start(bob))
+        .join()
+        .unwrap();
+
+    assert_eq!(started, Ok(()));
+    let incoming = CallView::Incoming {
+        person: pair.alice_id.clone(),
+    };
+    assert_eq!(view(&mut pair.bob, |_| true).await, incoming);
+}
+
 async fn rings(pair: &mut Pair) {
     pair.alice.session.call_start(pair.bob_id.clone()).unwrap();
     let calling = CallView::Calling {
