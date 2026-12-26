@@ -133,11 +133,11 @@ All in `crates/net-cli/src`.
 ## The app, by file
 
 - **The bridge**, in `app/src-tauri/src`. `main.rs` holds the commands of the window, one
-  small function each, and the start of the app. `build.rs` lists the same commands, and
+  small function each, and the start of the app. `build.rs` lists the same commands and gives the three values of the shared relay to the build, and
   `capabilities/main.json` gives the window a permission for each and nothing else.
   `session.rs` is the one node of the app and what the commands do with it, with
   `session/state.rs` (what the session holds and the events that it sends to the screens),
-  `session/friends.rs` and `session/calls.rs` (the one call: it opens the sound of
+  `session/friends.rs`, `session/shared.rs` (the shared relay of the build: its sentences and the place of a join) and `session/calls.rs` (the one call: it opens the sound of
   `net-voice` after the accept and closes it at each end). `plant.rs` makes or restores an
   identity, `bridge.rs` holds the types that cross to the screens, `qr.rs` draws the QR
   code. The tests are in `tests.rs` and `tests/`.

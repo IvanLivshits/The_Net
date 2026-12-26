@@ -31,7 +31,7 @@ Keys on the device:
 - `NET_ROOT_PASSPHRASE` gives the passphrase to scripts and tests. Other processes of the same user can read the environment.
 - `node.key` is not encrypted. A thief who has the device can act as this node.
 - A user who can write the directory of a key file can replace the file. The Net warns about such a directory at each start and does not refuse it.
-- Only Unix limits the key files to their owner (modes `0600` and `0700`). On Windows the files keep the permissions of their directory. Windows: not tested.
+- Only Unix limits the key files to their owner (modes `0600` and `0700`). On Windows the files keep the permissions of their directory. The CI runs the tests of the core, of the sound and of the command line on Windows; nothing limits the key files there.
 - An identity from an older version has `next.key` next to `current.key`, and the same passphrase opens both. There a rotation does not protect against the theft of the device: the thief has both keys. `net root phrase start` or `net root quorum start` takes `next.key` off the machine ([ADR 0008](adr/0008-recovery.md)).
 - In phrase mode the machine holds no next key. A thief of the machine with the passphrase has the current root key and cannot rotate. The person rotates with the phrase on that machine or on a copy of the root directory, and the thief is locked out. Without the root directory, `net root recover` restores the identity on a new machine with the phrase and a device.
 - In phrase mode the phrase alone gives the next key to someone who has the key log, and the log is public. Whoever reads the phrase can rotate first.
@@ -201,6 +201,7 @@ The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
 | `0x05` request for a share | Needs a request that verifies against the key log, and the approval of the person on the device that holds the share. The proof alone gives nothing |
 | `0x06` relay list and records | Reads the addresses of the relays. Can spread a false record only with a relay key, which a stolen relay machine also has |
 | `0x08` report of reach | Can tell the node of a relay machine that the relay is confirmed. The false state ends after 24 hours |
+| `0x0B` friends list | Reads the friends of the person. The section on friends says what a stolen device with the full role can do to the list |
 
 - The same thief sees the network addresses of the devices when a direct path is made, and reaches each service that a later part adds. It cannot issue or revoke a device, rotate the root key or read a share. For a rented machine the recommendation is relay-only.
 - The port mapping. The relay asks the router of its network to open one TCP port and one UDP port. The requests go only to that router. After that, anyone on the internet can connect to the relay port. The relay admits only the node keys of the person and the guest of a live invite, after the TLS handshake. Not limited: the rate of handshakes from strangers.
@@ -268,7 +269,7 @@ Friends ([ADR 0012](adr/0012-friends.md)):
 - A change of the friends now starts dials between my devices with no action of mine: after a change, and one time when a node starts. With the public services, the relays and the lookup servers of n0 see these dials, as they see each other dial.
 - A device with the limited role cannot add or remove a friend, so a stolen limited device can do none of this. My devices take nothing about a friend from it: no hash of a key log, no device and no revoked `NodeId`.
 - The list of friends lies on each device in files for the owner only, not encrypted. Someone who reads the disk of one device learns who my friends are, with the names that I gave them.
-- On real networks a ping of a friend works only while both persons use the public services and neither has a relay of their own, until task 4.2.1 is done. With the public services, the relays and the lookup servers of n0 see that devices of the two persons talk.
+- On real networks a ping of a friend works while both persons are on the same shared relay, or while both use the public services and neither has a relay of their own. Two persons with a relay of their own each do not reach each other. The shared relay sees that devices of the two persons talk; with the public services, the relays and the lookup servers of n0 see it.
 
 Calls ([ADR 0013](adr/0013-calls.md)):
 
@@ -280,7 +281,7 @@ Calls ([ADR 0013](adr/0013-calls.md)):
 - The friend can record the call. Nothing can prevent that.
 - A device of a friend that the friend revoked during a call loses the call when my device learns of the revocation, at most one second later. My device learns of it only from a hello with another device of that friend.
 - A stolen device of mine with the full role can take the calls of my friends and call them in my name, until I revoke it. This is the same as for the ping.
-- On real networks a call works only while both persons use the public services, as the ping does, until task 4.2.1 is done. The relays and the lookup servers of n0 then see that devices of the two persons talk, and for how long. On a path through a relay, the relay carries the encrypted sound.
+- On real networks a call works where the ping of a friend works: on the same shared relay, or with the public services on both sides. The shared relay, or the relays and the lookup servers of n0, then see that devices of the two persons talk, and for how long. On a path through a relay, the relay carries the encrypted sound.
 
 Cryptography:
 

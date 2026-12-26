@@ -4,8 +4,10 @@ Devices connect to each other by public key instead of IP address. A node is
 identified by its key. The Net finds where it sits in the network.
 
 The Net is built on [iroh](https://github.com/n0-computer/iroh). It is at an
-early stage: phase 1 of the roadmap. Today it can do one thing, which is to
-connect two nodes by key and exchange pings.
+early stage. Today a person has an identity with several devices, a recovery
+phrase and a relay, adds friends, and calls a friend. The command line `net`
+does all of it but the sound of a call, and the desktop app in `app/` does
+the main flows with windows.
 
 The formats can change between versions. Until 1.0, all devices update together:
 a device with an older version does not connect to a device with a newer one.
@@ -273,7 +275,7 @@ With `--qr`, the command also draws the invite as a QR code, for a device that h
 
 After your answer the new device stores its proof next to its node key and prints the person, the device, the role and the name.
 
-`net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Two nodes exchange their proofs when they connect, and each prints a line for the other: `peer <key> person <id>`. A node with a proof talks only to the devices of its person and rejects every other node. A node without a proof is open: it talks to every node, and the person of such a peer is `none`. `net listen` prints its policy in the `access` line.
+`net listen` and `net dial` read the stored proof at start. `net listen` then prints a `person` line. Two nodes exchange their proofs when they connect, and each prints a line for the other: `peer <key> person <id>`. A node with a proof talks to the devices of its person. A device of a friend gets an answer to a ping and to a call, and nothing else. The node rejects every other node. A node without a proof is open: it talks to every node, and the person of such a peer is `none`. `net listen` prints its policy in the `access` line.
 
 A node keeps the revocation list of its person in the file `~/.thenet/node.revoked`. `net device revoke` writes this file on the machine that holds the root keys, and a `net listen` that runs there takes the new list within a few seconds. When two of your devices connect, the one with the newer list gives it to the other, and that device stores it. `net listen` and `net dial` print `revocation list v2 from <key>` for a list from another device and `revocation list v2 from file` for a list from the file. A node with the list rejects each device on it, and `net listen` prints `[x] <key> rejected: the peer is a revoked device`. A device that was off gets the list when it next connects to one of your devices that has it. A node does not start if the list is damaged, belongs to another person, or names the node itself. A running node that takes a list with its own name stops.
 

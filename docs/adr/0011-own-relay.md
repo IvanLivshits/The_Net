@@ -193,7 +193,7 @@ Part 3 as built:
 - The check from outside. The relay cannot see the source address of a client: `iroh-relay` does not give it. So the device reports. A device says "I reached relay K at address A of record N" only when all of this holds: it is connected to the relay through A, A is an outside address, the device has at least one public address of its own, and none of its addresses is on the network of A (the same IPv4 address, or the same `/64` for IPv6). The last two rules stop a false success through hairpin NAT: a device at home that reaches the outside address through its own router has either no public address of its own, or the address of the relay.
 - The limit of this rule: a device learns its public address from the UDP port of the relay. If the UDP port is not reachable, or the device is behind a carrier NAT that the relay shares with it, the device says nothing. The state then stays `NotTested`. The rule can miss a success, and it does not invent one.
 - The report goes to the node of the relay machine, over a connection of The Net, with the service byte `0x08`. Each device sends it after the hello of each connection. The node takes it only from a device of the same person, only for its own relay key, only for the number of its current record, and only for an outside address of that record. It writes `node.relay-seen`, and the relay reads and removes the file. `RelayServer::ask_devices` dials the devices of the registry, so that an online device reports at once. `net relay serve` calls it 15 seconds after the start and then every 10 minutes while the state is `NotTested`.
-- A confirmation ends when its address leaves the record. It does not end with time: the status shows when it was made.
+- A confirmation ends when its address leaves the record. The first version did not end it with time. Now it ends after 24 hours: see "The time limit of a confirmation" below.
 - `net relay status` reads `node.relay-status`, which the relay writes at each change. A lock of the operating system on `node.relay-running.<process id>.<start time>` tells whether a relay process runs, as for the marker of a node.
 - The sentence for a device whose relay is silent now says only what the device knows: "This device cannot reach its relay. It cannot reach your other devices until it can." The relay may run and serve other devices.
 - `net relay serve --no-port-mapping` asks no router. A debug build also reads `NET_TEST_NO_PORT_MAPPING`, and the tests of the command line set it for each process, so no test can ask a router.
@@ -471,7 +471,7 @@ The task list is not in the repository, so this is a proposal.
 | 4.1.3a | The consent switch: the public relays and the n0 lookup are off until the person turns them on | done |
 | 4.1.3b | The order "own first", and the delivery of an address record through a public relay | deferred, see point 8 |
 
-A relay serves only the devices of its person, and grants to other people come with part 5. So a tester cannot use the relay of another tester. For a live test, each tester needs a reachable relay of their own, or consent to the public relays. A tester behind carrier NAT without IPv6 has only the second way, or a VPS.
+A relay serves only the devices of its person, and grants to other people come with part 5. So a tester cannot use the relay of another tester. For a live test, each tester needs a reachable relay of their own, or consent to the public relays. A tester behind carrier NAT without IPv6 has only the second way, or a VPS. Task 4.2.1 added a third way: the shared relay of point 7a, which serves the devices of each person, so the testers need no relay of their own and no public relay.
 
 What this means for the order:
 
@@ -486,7 +486,7 @@ What this means for the order:
 - Today the spike takes `iroh-relay` with `server` and `test-utils` as a dev-dependency of `net-core`. The release binary of `net` is the same file, byte for byte, with and without it.
 - The feature `server` brings `serde_json` into the build of the tests of `net-core`. Four older tests compared bytes with `[]`, and the compiler could no longer find the type. They now compare with `[0u8; 0]`.
 - The flag `--relay` and `Discovery::Public { relay }` keep the n0 lookup. They work only without own relays: a device with a relay list and an address record ignores the flag and uses its own relays.
-- The first version finds only the devices of the same person.
+- The first version found only the devices of the same person. Two persons on the same shared relay now reach each other (point 7a).
 - With the own relay down, two devices on the same local network cannot open a new connection. They have no way to learn the local address of each other. mDNS (`iroh-mdns-address-lookup`) fixes this. It is a new dependency and a later decision. Pairing is the one exception, because the invite carries a local address.
 - The invite grows, and its QR code grows from version 6 to version 8 or 9.
 - A relay machine holds a relay key without a passphrase.
