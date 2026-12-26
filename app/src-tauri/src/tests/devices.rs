@@ -233,7 +233,7 @@ async fn a_removed_device_that_was_away_learns_it_when_it_dials_an_own_device() 
 async fn a_removed_device_that_already_learned_it_gets_the_refusal_when_it_dials_an_own_device() {
     let directory = LocalDirectory::new();
     let mut desk = Machine::root("devices-learned-desk", &directory).await;
-    let mut tablet = paired(&mut desk, "tablet", &directory).await;
+    let tablet = paired(&mut desk, "tablet", &directory).await;
     let tablet_node = tablet.node();
     tablet.session.stop().await;
     desk.session
