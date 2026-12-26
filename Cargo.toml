@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/net-core", "crates/net-cli"]
+members = ["crates/net-core", "crates/net-cli", "crates/net-voice"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,6 +29,7 @@ anyhow = "1.0.105"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
+cpal = "0.18.2"
 data-encoding = "2.11.1"
 ed25519-dalek = "3.0.0"
 getrandom = "0.4.3"
@@ -36,10 +37,12 @@ iroh = "1.5.0"
 iroh-relay = "1.5.0"
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 n0-future = "0.3.2"
+opus = "0.4.0"
 portmapper = "0.20.2"
 qrcode = { version = "0.15.0", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
 rpassword = "7.5.5"
+rtrb = "0.4.1"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring", "std"] }
 sha2 = { version = "0.11.3", default-features = false, features = ["zeroize"] }
