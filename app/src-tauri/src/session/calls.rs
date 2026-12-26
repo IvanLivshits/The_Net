@@ -4,7 +4,7 @@ use std::{
 };
 
 use net_core::{Call, CallEnd, CallSender, Calls, Error, Node, PersonId, Route};
-use net_voice::{Devices, Voice};
+use net_voice::{Devices, Voice, VoiceError};
 use serde::Serialize;
 use tokio::{
     runtime::Handle,
@@ -128,25 +128,35 @@ impl Session {
         devices.unwrap_or_else(default_sound)
     }
 
-    async fn open_sound(&self, sender: CallSender) -> Result<Arc<Voice>, String> {
+    async fn open_sound(
+        &self,
+        sender: CallSender,
+    ) -> Result<(Arc<Voice>, oneshot::Receiver<()>), String> {
         let devices = self.sound();
         #[cfg(test)]
         if let Some(percent) = self.inner().calls.loss {
             sender.lose(percent);
         }
+        let (lost, device_lost) = oneshot::channel();
         let started = spawn_blocking(move || {
-            Voice::start(&*devices, move |frame| {
-                let _ = sender.send(frame);
-            })
+            Voice::start(
+                &*devices,
+                move |frame| {
+                    let _ = sender.send(frame);
+                },
+                move || {
+                    let _ = lost.send(());
+                },
+            )
         })
         .await;
         let voice = match started {
             Ok(Ok(voice)) => Arc::new(voice),
             Ok(Err(error)) => return Err(sentence(&error.to_string())),
-            Err(_) => return Err(sentence(&net_voice::VoiceError::Start.to_string())),
+            Err(_) => return Err(sentence(&VoiceError::Start.to_string())),
         };
         self.inner().calls.voice = Some(Arc::clone(&voice));
-        Ok(voice)
+        Ok((voice, device_lost))
     }
 
     async fn close_sound(&self, voice: Option<Arc<Voice>>) {
@@ -314,8 +324,8 @@ async fn talk(
     let Some(opening) = session.upgrade() else {
         return;
     };
-    let voice = match opening.open_sound(call.sender()).await {
-        Ok(voice) => voice,
+    let (voice, mut device_lost) = match opening.open_sound(call.sender()).await {
+        Ok(opened) => opened,
         Err(text) => {
             call.hang_up();
             opening.end_call(person, &text);
@@ -336,19 +346,23 @@ async fn talk(
         tokio::select! {
             frame = call.recv() => {
                 let Some((seq, bytes)) = frame else {
-                    break call.end().unwrap_or(CallEnd::Lost);
+                    break call.end().unwrap_or(CallEnd::Lost).explain().to_string();
                 };
                 voice.heard(seq, bytes);
             }
             _ = &mut stopped => {
                 call.hang_up();
-                break CallEnd::HungUp;
+                break CallEnd::HungUp.explain().to_string();
+            }
+            Ok(()) = &mut device_lost => {
+                call.hang_up();
+                break sentence(&VoiceError::Lost.to_string());
             }
             _ = looking.tick() => showing(&call),
         }
     };
     if let Some(session) = session.upgrade() {
         session.close_sound(Some(voice)).await;
-        session.end_call(person, end.explain());
+        session.end_call(person, &end);
     }
 }
