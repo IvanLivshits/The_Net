@@ -378,7 +378,19 @@ impl Node {
     /// peer has no new certificate for it, the error is [`Error::NotReissued`]. A node whose
     /// public services are off gives [`Error::PublicServicesOff`] at once, as [`Node::join`]
     /// and [`Node::recover`] do.
+    ///
+    /// A node that knows that its person removed it stops, so each dial of it fails. The
+    /// error is then [`Error::RejectedByPeer`], also when the removal came from another
+    /// connection while this dial was on its way.
     pub async fn dial(&self, id: NodeId) -> Result<Connection> {
+        let dialed = self.dial_and_greet(id).await;
+        if dialed.is_err() && self.registry.revokes(&self.id()) {
+            return Err(Error::RejectedByPeer);
+        }
+        dialed
+    }
+
+    async fn dial_and_greet(&self, id: NodeId) -> Result<Connection> {
         let mut outcome = self.attempt(id).await?;
         if outcome.as_ref().is_err_and(Refusal::is_catch_up) {
             outcome = self.attempt(id).await?;
