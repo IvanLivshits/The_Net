@@ -76,6 +76,9 @@ jobs:
       - name: Test the core
         run: cargo test -p net-core --locked
 
+      - name: Test the sound
+        run: cargo test -p net-voice --locked
+
       - name: Test the command line
         timeout-minutes: 20
         run: cargo test -p net-cli --locked
