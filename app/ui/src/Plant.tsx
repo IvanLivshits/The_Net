@@ -13,6 +13,7 @@ import {
 } from "./bridge";
 import { type Choose, Consent } from "./Consent";
 import { type Event, type Flow, PLANT_STEPS, plantStep } from "./flow";
+import { SharedNoticeStep } from "./Join";
 import { StepScreen } from "./Screen";
 import {
   FailedStep,
@@ -22,7 +23,7 @@ import {
   PlantingStep,
   RepeatStep,
 } from "./Steps";
-import { stepText } from "./wording";
+import { TEXT, stepText } from "./wording";
 
 type Send = (event: Event) => void;
 
@@ -133,6 +134,18 @@ export function Plant({
             choose={choose}
             onAnswered={() => send({ type: "relays_answered" })}
             onCancel={cancel}
+          />
+        </StepScreen>
+      );
+    case "notice":
+      return (
+        <StepScreen>
+          <SharedNoticeStep
+            title={TEXT.plantSharedTitle}
+            count={count}
+            text={flow.text}
+            onCancel={cancel}
+            onDone={() => send({ type: "continued" })}
           />
         </StepScreen>
       );

@@ -492,6 +492,7 @@ fn no_sentence_of_a_node_on_the_shared_relay_says_that_the_relay_is_its_own() {
         OwnRelayState::SharedUnreachable.explain(),
         SharedRelay::NOTICE,
         SharedRelay::NOT_USED,
+        SharedRelay::NO_PUBLIC_RELAY,
     ];
     let both = [
         OwnRelayState::Unreachable.explain().to_string(),

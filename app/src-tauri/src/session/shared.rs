@@ -9,13 +9,18 @@ pub(super) fn told(
     shared: Option<&SharedRelay>,
     locations: &Locations,
 ) -> Services {
-    services.shared = shared.map(|relay| {
-        let relays = match locations.proof_file().exists() {
-            true => locations.own_relays().ok(),
-            false => None,
-        };
-        relay.line_for(relays.as_ref())
-    });
+    let Some(relay) = shared else {
+        return services;
+    };
+    let relays = match locations.proof_file().exists() {
+        true => locations.own_relays().ok(),
+        false => None,
+    };
+    services.shared = Some(relay.line_for(relays.as_ref()));
+    if relays.is_some_and(|relays| relay.is_used_by(&relays)) {
+        services.uses_shared = true;
+        services.notice.without = SharedRelay::NO_PUBLIC_RELAY;
+    }
     services
 }
 

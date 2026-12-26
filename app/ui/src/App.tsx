@@ -228,7 +228,7 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
       onRelays={() => setRelaying(true)}
       grown={grown}
       checking={checking}
-      onPlant={() => send({ type: "open" })}
+      onPlant={() => send({ type: "open", notice: services?.shared ?? null })}
       onJoin={() => hinted((hint) => sendJoining({ type: "open", hint }))}
       onAdd={() => sendPairing({ type: "open" })}
       onFriends={() => sendFriends({ type: "open" })}

@@ -44,6 +44,7 @@ export const TEXT = {
     "On the device that holds your identity, choose \"Add a device\". Copy the invite from there and paste it here.",
   joinInvite: "Invite",
   joinSharedTitle: "The relay of this invite",
+  plantSharedTitle: "The relay of this device",
   joinConnecting: "Looking for your other device",
   joinCodeTitle: "Check the 6 digits",
   joinCodeWhy:

@@ -16,18 +16,20 @@ import { Buttons, FailedStep, NameStep, Refused, Step } from "./Steps";
 import { TEXT, stepText } from "./wording";
 
 export function SharedNoticeStep({
+  title,
   count,
   text,
   onDone,
   onCancel,
 }: {
+  title: string;
   count?: string;
   text: string;
   onDone: () => void;
   onCancel: () => void;
 }) {
   return (
-    <Step title={TEXT.joinSharedTitle} why={text} count={count} onSubmit={onDone}>
+    <Step title={title} why={text} count={count} onSubmit={onDone}>
       <Buttons done={TEXT.next} onCancel={onCancel} />
     </Step>
   );
@@ -198,6 +200,7 @@ export function Join({
       return (
         <StepScreen>
           <SharedNoticeStep
+            title={TEXT.joinSharedTitle}
             count={count}
             text={joining.text}
             onCancel={cancel}

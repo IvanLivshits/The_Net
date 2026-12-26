@@ -3,8 +3,8 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::time::Duration;
 
 use net_core::{
-    Discovery, Identity, Invite, LocalDirectory, OwnRelayState, RelaySecret, RelayServer,
-    RelayServerConfig, SharedRelay,
+    Discovery, Identity, Invite, LocalDirectory, OwnRelayState, PublicServices, RelaySecret,
+    RelayServer, RelayServerConfig, SharedRelay,
 };
 use tokio::time::timeout;
 
@@ -114,6 +114,31 @@ async fn a_person_who_plants_with_the_built_in_relay_starts_on_it_and_reads_what
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_identity_planted_on_a_build_with_the_shared_relay_is_online_through_it_with_no_choice_for_public_services()
+ {
+    let relay = shared_relay("shared-no-choice-relay").await;
+    let discovery = Discovery::Public { relay: None };
+    let fresh = Machine::of_a_build(
+        "shared-no-choice-before",
+        discovery,
+        Some(relay.shared.clone()),
+    );
+    let before = fresh.session.services().await.unwrap();
+
+    let machine = planted_on("shared-no-choice", &relay).await;
+
+    assert_eq!(before.shared, Some(SharedRelay::NOTICE));
+    assert!(!before.uses_shared);
+    assert_eq!(before.notice.without, PublicServices::notice().without);
+    assert!(!machine.locations().services_file().exists());
+    let services = machine.session.services().await.unwrap();
+    assert_eq!(services.choice, "unset");
+    assert!(services.uses_shared);
+    assert_eq!(services.notice.without, SharedRelay::NO_PUBLIC_RELAY);
+    relay.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_build_without_a_shared_relay_plants_as_before_and_says_nothing_of_one() {
     let machine = Machine::of_a_build("shared-none", Discovery::Public { relay: None }, None);
     let store = machine.dir.small();
@@ -157,6 +182,8 @@ async fn an_identity_that_is_not_on_the_shared_relay_reads_that_it_does_not_reac
         .await;
     let services = machine.session.services().await.unwrap();
     assert_eq!(services.shared, Some(SharedRelay::NOT_USED));
+    assert!(!services.uses_shared);
+    assert_eq!(services.notice.without, PublicServices::notice().without);
     assert!(machine.locations().own_relays().unwrap().list().is_none());
     relay.server.shutdown().await;
 }
