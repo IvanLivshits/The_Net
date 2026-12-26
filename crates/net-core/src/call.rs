@@ -517,7 +517,13 @@ impl Call {
         tokio::select! {
             biased;
             _ = ended(&mut self.end) => None,
-            frame = self.frames.recv() => frame,
+            frame = self.frames.recv() => match frame {
+                Some(frame) => Some(frame),
+                None => {
+                    ended(&mut self.end).await;
+                    None
+                }
+            },
         }
     }
 
