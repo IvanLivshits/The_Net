@@ -287,6 +287,34 @@ async fn when_one_side_hangs_up_the_other_side_learns_it_and_gets_no_more_frames
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_reason_of_the_end_is_known_at_the_moment_when_a_call_gives_no_more_frames() {
+    let (_world, alice, bob) = friends("call-end-known").await;
+    let mut calls = bob.calls();
+    for round in 0..40 {
+        let calling = async {
+            loop {
+                match alice.call(person(BOB)).await {
+                    Err(Error::InACall) => tokio::task::yield_now().await,
+                    made => break made,
+                }
+            }
+        };
+        let accepting = async { rings(&mut calls).await.accept().await };
+        let (made, taken) = within(async { tokio::join!(calling, accepting) }).await;
+        let (at_alice, mut at_bob) = (made.unwrap().unwrap(), taken.unwrap());
+        let reading = tokio::spawn(async move {
+            while at_bob.recv().await.is_some() {}
+            at_bob.end()
+        });
+
+        at_alice.hang_up();
+
+        let end = within(reading).await.unwrap();
+        assert_eq!(end, Some(CallEnd::PeerHungUp), "{round}");
+    }
+}
+
 #[tokio::test]
 async fn a_call_that_is_dropped_ends_as_a_call_that_was_hung_up() {
     let (_world, alice, bob) = friends("call-drop").await;

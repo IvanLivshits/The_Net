@@ -551,12 +551,12 @@ describe("the steps of adding a device", () => {
 describe("the steps of joining", () => {
   it("ask for the invite in a field that does not check the spelling", () => {
     const html = renderToStaticMarkup(
-      <InviteFieldStep count="2 of 3" onDone={nothing} onCancel={nothing} />,
+      <InviteFieldStep count="1 of 4" onDone={nothing} onCancel={nothing} />,
     );
 
     expect(html).toContain("<textarea");
     expect(html).toContain('spellCheck="false"');
-    expect(html).toContain("2 of 3");
+    expect(html).toContain("1 of 4");
   });
 
   it("wait for the other device, and then show the same 6 digits", () => {
@@ -584,11 +584,14 @@ describe("the steps of joining", () => {
       );
 
     expect(frame({ step: "closed" })).toBe("");
-    expect(frame({ step: "relays", hint: "tablet" })).toContain("1 of 4");
+    expect(frame({ step: "invite", hint: "tablet" })).toContain("1 of 4");
+    expect(frame({ step: "invite", hint: "tablet" })).not.toContain('role="alert"');
+    const refused = frame({ step: "invite", hint: "tablet", refusal: "This is not an invite." });
+    expect(refused).toContain('role="alert">This is not an invite.<');
+    expect(frame({ step: "relays", hint: "tablet" })).toContain("2 of 4");
     expect(frame({ step: "relays", hint: "tablet" })).toContain(`>${TEXT.relaysUse}</button>`);
-    expect(frame({ step: "name", hint: "tablet" })).toContain("2 of 4");
+    expect(frame({ step: "name", hint: "tablet" })).toContain("3 of 4");
     expect(frame({ step: "name", hint: "tablet" })).toContain(TEXT.joinNameWhy);
-    expect(frame({ step: "invite", name: "tablet" })).toContain("3 of 4");
     expect(frame({ step: "waiting", name: "tablet", code: "042917" })).toContain("4 of 4");
     const blocked = frame({ step: "blocked", hint: "tablet" });
     expect(blocked).toContain(TEXT.joinBlockedTitle);
@@ -604,6 +607,38 @@ describe("the steps of joining", () => {
     expect(failed).toContain(TEXT.joinFailedTitle);
     expect(failed).toContain("did not approve this device");
     expect(failed).toContain(`>${TEXT.again}</button>`);
+  });
+
+  it("show the notice and no consent for an invite of the shared relay, and the consent for another invite", () => {
+    const frame = (joining: Parameters<typeof Join>[0]["joining"]) =>
+      renderToStaticMarkup(
+        <Join
+          joining={joining}
+          send={nothing}
+          services={{ ...SERVICES, shared: SHARED }}
+          problem={null}
+          choose={choose}
+          onJoined={nothing}
+        />,
+      );
+
+    const told = frame({ step: "notice", hint: "tablet", text: SHARED });
+    expect(told).toContain("2 of 4");
+    expect(told).toContain(TEXT.joinSharedTitle);
+    expect(told).toContain(`<p class="step-why">${SHARED}</p>`);
+    expect(told).toContain(`>${TEXT.next}</button>`);
+    expect(told).toContain(`>${TEXT.cancel}</button>`);
+    expect(told).not.toContain(TEXT.relaysTitle);
+    expect(told).not.toContain(TEXT.relaysUse);
+    expect(told).not.toContain(SERVICES.notice.operator);
+
+    const asked = frame({ step: "relays", hint: "tablet" });
+    expect(asked).toContain("2 of 4");
+    expect(asked).toContain(TEXT.relaysTitle);
+    expect(asked).toContain(SERVICES.notice.operator);
+    expect(asked).toContain(`>${TEXT.relaysUse}</button>`);
+    expect(asked).toContain(`>${TEXT.relaysNotNow}</button>`);
+    expect(asked).not.toContain(SHARED);
   });
 
   it("ask for the passphrase and the name to finish a machine without a proof", () => {

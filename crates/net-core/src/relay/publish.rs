@@ -16,6 +16,7 @@ use super::{
         AddressSource, OwnV6, RelayListsStatus, RelayReach, RelayStatus, Seen, Served, find_with,
         is_outside, own_v6,
     },
+    server::Door,
 };
 use crate::{id::NodeId, locations::Locations, pair::routed};
 
@@ -210,6 +211,7 @@ pub(crate) struct Publisher {
     confirmed: Option<(NodeId, u64, SocketAddr, Instant)>,
     written: Option<RelayStatus>,
     status: watch::Sender<RelayStatus>,
+    pub(crate) door: Option<Arc<Door>>,
     #[cfg(test)]
     pub(crate) passes: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -304,6 +306,7 @@ impl Publisher {
             running: true,
             lists: None,
             notes: Vec::new(),
+            shared: None,
         });
         let publisher = Self {
             key,
@@ -321,6 +324,7 @@ impl Publisher {
             confirmed: None,
             written: None,
             status,
+            door: None,
             #[cfg(test)]
             passes: Arc::default(),
         };
@@ -418,6 +422,7 @@ impl Publisher {
             running: true,
             lists: stepped.lists,
             notes: found.notes,
+            shared: self.door.as_ref().map(|door| door.shared_status()),
         };
         if self.written.as_ref() != Some(&status) {
             if let Some(base) = base_of(&self.locations) {

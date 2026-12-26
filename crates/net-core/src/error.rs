@@ -726,6 +726,13 @@ pub enum Error {
     #[error("the shared relay of this build is not valid: {0}")]
     InvalidSharedRelay(&'static str),
 
+    /// The machine holds root keys or is a device of a person, and a shared relay was
+    /// asked for on it.
+    #[error(
+        "a shared relay runs on a machine of its own, and this machine holds root keys or is a device of a person"
+    )]
+    SharedRelayNeedsOwnMachine,
+
     /// The node runs on the own relays of its person, and no relay answers now.
     #[error("no relay of this device answers, so this device cannot reach another device now")]
     OwnRelayUnreachable,
