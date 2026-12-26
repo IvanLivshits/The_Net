@@ -171,6 +171,7 @@ describe("the question for an identity from before the choice", () => {
     choice,
     line: "",
     notice: { operator: "", sees: [], cannot_see: [], without: "" },
+    shared: null,
   });
   const device: IdentityState = {
     state: "present",

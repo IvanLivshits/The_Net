@@ -42,7 +42,9 @@ const SERVICES: Services = {
     cannot_see: ["The content. Your devices encrypt it from end to end."],
     without: "Without these servers your devices cannot reach each other.",
   },
+  shared: null,
 };
+const SHARED = "This device connects through the relay of The Net project.";
 const choose = async () => ({ ok: true as const, value: SERVICES });
 
 const OTHER = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9";
@@ -317,8 +319,8 @@ describe("the screen of an identity", () => {
     expect(line("ownrelay", "This device is online through your own relay.")).toContain(
       "This device is online through your own relay<",
     );
-    expect(line("ownrelaydown", "This device cannot reach your own relay.")).toContain(
-      "This device cannot reach your own relay<",
+    expect(line("ownrelaydown", "This device cannot reach its relay.")).toContain(
+      "This device cannot reach its relay<",
     );
     expect(line("starting")).toContain("Starting");
     expect(line("failed", "This device is revoked.")).toContain(
@@ -482,7 +484,7 @@ describe("the steps of adding a device", () => {
   });
 
   it("show the note of the core when the invite works only on the local network", () => {
-    const note = "This device cannot reach your relay. Pair the device on the same local network.";
+    const note = "This device cannot reach its relay. Pair the device on the same local network.";
     const html = renderToStaticMarkup(
       <InviteStep invite={{ ...INVITE, note }} onCopy={nothing} onCancel={nothing} />,
     );
@@ -735,6 +737,23 @@ describe("the frame of a step", () => {
     expect(frame({ step: "passphrase" })).not.toContain("<svg");
     expect(frame({ step: "repeat" })).not.toContain("<svg");
     expect(frame({ step: "planting" })).toContain('class="roots growing"');
+  });
+});
+
+describe("the sentence about the shared relay of a build", () => {
+  it("is on the screen of the identity and in the choice, and a build without the relay shows none", () => {
+    const told = { ...SERVICES, shared: SHARED };
+    const screen = (services: Services) =>
+      renderToStaticMarkup(
+        <Screen identity={present()} node={{ state: "ownrelay", message: null }} services={services} />,
+      );
+    const step = (services: Services) =>
+      renderToStaticMarkup(<ConsentStep services={services} onUse={nothing} onOther={nothing} />);
+
+    expect(screen(told)).toContain(`<p class="quiet shared-relay">${SHARED}</p>`);
+    expect(step(told)).toContain(`<p class="step-why shared-relay">${SHARED}</p>`);
+    expect(screen(SERVICES)).not.toContain("shared-relay");
+    expect(step(SERVICES)).not.toContain("shared-relay");
   });
 });
 

@@ -68,6 +68,17 @@ impl SharedRelay {
         &self.record
     }
 
+    /// The sentence about this relay for a device: [`SharedRelay::NOTICE`] for a device
+    /// that uses the relay and for a machine that is no device of a person yet, which
+    /// gives `None`, and [`SharedRelay::NOT_USED`] for a device whose relay list does not
+    /// name the relay.
+    pub fn line_for(&self, relays: Option<&OwnRelays>) -> &'static str {
+        match relays {
+            Some(relays) if !self.is_used_by(relays) => Self::NOT_USED,
+            _ => Self::NOTICE,
+        }
+    }
+
     /// Tells if the relay list in `relays` names this relay.
     pub fn is_used_by(&self, relays: &OwnRelays) -> bool {
         relays.list().is_some_and(|list| list.contains(&self.key()))

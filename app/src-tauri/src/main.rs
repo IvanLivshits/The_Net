@@ -9,7 +9,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use net_core::{Discovery, Locations, RootStore};
+use net_core::{Discovery, Locations, RootStore, SharedRelay};
 use tauri::{Manager, State, ipc::Channel};
 use zeroize::Zeroizing;
 
@@ -90,14 +90,16 @@ async fn plant_finish(
 ) -> Result<IdentityState, Refusal> {
     let draft = planting.take_checked()?;
     let (store, locations) = (session.store().clone(), session.locations().clone());
-    let planted =
-        tauri::async_runtime::spawn_blocking(move || finish(&store, &locations, draft, now()))
-            .await
-            .unwrap_or_else(|error| {
-                Err(Refusal::Core {
-                    message: error.to_string(),
-                })
-            })?;
+    let shared = session.shared_relay().cloned();
+    let planted = tauri::async_runtime::spawn_blocking(move || {
+        finish(&store, &locations, draft, shared.as_ref(), now())
+    })
+    .await
+    .unwrap_or_else(|error| {
+        Err(Refusal::Core {
+            message: error.to_string(),
+        })
+    })?;
     session.start().await;
     Ok(planted)
 }
@@ -237,10 +239,24 @@ fn call_mute(session: Shared<'_>, muted: bool) {
     session.call_mute(muted);
 }
 
+fn shared_relay() -> Option<SharedRelay> {
+    let key = option_env!("NET_SHARED_RELAY_KEY")?;
+    let address = option_env!("NET_SHARED_RELAY_ADDRESS")?;
+    let record = option_env!("NET_SHARED_RELAY_RECORD")?;
+    match SharedRelay::from_build(key, address, record) {
+        Ok(relay) => Some(relay),
+        Err(error) => {
+            eprintln!("{error}");
+            None
+        }
+    }
+}
+
 fn main() -> tauri::Result<()> {
     let locations = Locations::from_env();
     let store = RootStore::new(&locations.root_dir);
-    let session = Session::new(locations, store, Discovery::Public { relay: None });
+    let discovery = Discovery::Public { relay: None };
+    let session = Session::with_shared_relay(locations, store, discovery, shared_relay());
     tauri::Builder::default()
         .manage(Planting::default())
         .manage(session)

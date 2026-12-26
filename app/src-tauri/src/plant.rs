@@ -3,7 +3,9 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use net_core::{DeviceName, Error, Identity, Locations, Passphrase, RecoveryPhrase, RootStore};
+use net_core::{
+    DeviceName, Error, Identity, Locations, Passphrase, RecoveryPhrase, RootStore, SharedRelay,
+};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -178,6 +180,7 @@ pub fn finish(
     store: &RootStore,
     locations: &Locations,
     draft: Draft,
+    shared: Option<&SharedRelay>,
     now: u64,
 ) -> Result<IdentityState, Refusal> {
     let Draft {
@@ -192,6 +195,9 @@ pub fn finish(
     store.init_with_phrase(&passphrase, &phrase, now)?;
     let node = Identity::load_or_create(&locations.key_file)?.id();
     store.own_device(node, &locations.proof_file(), name, now, Some(&passphrase))?;
+    if let Some(relay) = shared {
+        locations.use_shared_relay(store, relay, node, Some(&passphrase))?;
+    }
     Ok(read_identity(store, locations, now))
 }
 

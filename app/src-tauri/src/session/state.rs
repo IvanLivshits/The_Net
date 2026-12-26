@@ -49,6 +49,15 @@ pub(crate) fn message_for(state: NodeState, without_list: bool) -> Option<String
     }
 }
 
+pub(crate) fn relay_message(state: NodeState, relay: Option<OwnRelayState>) -> Option<String> {
+    match state {
+        NodeState::OwnRelay | NodeState::OwnRelayDown => {
+            relay.map(|relay| relay.explain().to_string())
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn message_of(state: NodeState) -> Option<String> {
     let text = match state {
         NodeState::NoRelay => PublicServices::explain(Some(PublicServices::Off)),
