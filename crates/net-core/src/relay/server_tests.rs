@@ -43,6 +43,7 @@ async fn serve(world: &World, locations: Option<Locations>) -> RelayServer {
         addresses: Vec::new(),
         mapping: PortMapping::Off,
         confirmed_for: RelayReach::CONFIRMED_FOR,
+        places: super::server::MAX_CLIENTS,
     })
     .await
     .unwrap()
@@ -99,6 +100,7 @@ async fn the_relay_serves_tls_on_its_key_with_one_port_number_and_plain_http_on_
         addresses: Vec::new(),
         mapping: PortMapping::Off,
         confirmed_for: RelayReach::CONFIRMED_FOR,
+        places: super::server::MAX_CLIENTS,
     })
     .await;
     assert!(matches!(busy, Err(Error::RelayStart(_))), "{busy:?}");
@@ -460,6 +462,7 @@ async fn publishing(
         addresses: addresses.to_vec(),
         mapping,
         confirmed_for: RelayReach::CONFIRMED_FOR,
+        places: super::server::MAX_CLIENTS,
     })
     .await
     .unwrap()
@@ -1342,6 +1345,7 @@ async fn a_confirmation_ends_after_its_time_and_a_restart_takes_no_old_report() 
             addresses: given.to_vec(),
             mapping: PortMapping::Off,
             confirmed_for: SHORT,
+            places: super::server::MAX_CLIENTS,
         })
     };
     let base = locations.guests_file();

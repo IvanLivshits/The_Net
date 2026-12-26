@@ -70,6 +70,13 @@ pub const CLIENT_BYTES_PER_SECOND: u32 = 4 * 1024 * 1024;
 pub const CLIENT_BURST_BYTES: u32 = 8 * 1024 * 1024;
 /// How many invites a relay holds a guest token for at one time.
 pub const MAX_GUESTS: usize = 16;
+/// The number of node keys that a shared relay serves at one time.
+pub const MAX_CLIENTS: usize = 256;
+/// The bytes in a second that a shared relay reads from one client.
+pub const SHARED_CLIENT_BYTES_PER_SECOND: u32 = 128 * 1024;
+/// The bytes that a shared relay reads from one client in one burst.
+pub const SHARED_CLIENT_BURST_BYTES: u32 = 256 * 1024;
+const FULL: &str = "the relay serves as many devices as it can";
 const ASK_AT_ONCE: usize = 8;
 const PROBE: Duration = Duration::from_secs(3);
 
@@ -117,6 +124,7 @@ pub struct RelayServerConfig {
     /// [`PortMapping::Off`]: the relay asks a router only when the caller says so.
     pub mapping: PortMapping,
     pub(crate) confirmed_for: Duration,
+    pub(crate) places: usize,
 }
 
 impl RelayServerConfig {
@@ -134,6 +142,7 @@ impl RelayServerConfig {
             addresses: Vec::new(),
             mapping: PortMapping::Off,
             confirmed_for: RelayReach::CONFIRMED_FOR,
+            places: MAX_CLIENTS,
         }
     }
 
@@ -151,6 +160,24 @@ impl RelayServerConfig {
             addresses: Vec::new(),
             mapping: PortMapping::Off,
             confirmed_for: RelayReach::CONFIRMED_FOR,
+            places: MAX_CLIENTS,
+        }
+    }
+
+    /// A configuration for a shared relay, with the default address and the default port.
+    /// The relay serves each node key, of each person, as [`Admission::Open`] says. It
+    /// needs no root keys and no list, only its own key.
+    pub fn shared(secret: RelaySecret, locations: Locations) -> Self {
+        Self {
+            secret,
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: Self::DEFAULT_PORT,
+            admission: Admission::Open,
+            locations: Some(locations),
+            addresses: Vec::new(),
+            mapping: PortMapping::Off,
+            confirmed_for: RelayReach::CONFIRMED_FOR,
+            places: MAX_CLIENTS,
         }
     }
 }
@@ -218,18 +245,25 @@ pub enum Admission {
     /// endpoint on the relay key for that, and for the guest of an invite. The endpoint is
     /// reachable only through the relay itself.
     Lists(Locations),
+    /// The relay is shared: it serves each node key, of each person, and it reads no
+    /// list. It serves at most [`MAX_CLIENTS`] node keys at one time and reads at most
+    /// [`SHARED_CLIENT_BYTES_PER_SECOND`] from each. Its endpoint on the relay key answers
+    /// the announcement of an invite and stores nothing. It takes no pack and no report.
+    Open,
 }
 
 #[derive(Debug)]
 pub(crate) struct Door {
     own: EndpointId,
     admission: Admission,
+    places: usize,
     members: RwLock<HashSet<EndpointId>>,
     state: Mutex<State>,
 }
 
 fn members_of(admission: &Admission) -> Result<HashSet<EndpointId>> {
     let store = match admission {
+        Admission::Open => return Ok(HashSet::new()),
         Admission::Registry(store) => store,
         Admission::Lists(locations) => {
             let lists = locations.relay_lists()?.ok_or(Error::NoRelayLists)?;
@@ -251,8 +285,23 @@ fn members_of(admission: &Admission) -> Result<HashSet<EndpointId>> {
 }
 
 impl Door {
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self.admission, Admission::Open)
+    }
+
+    fn has_a_place_for(&self, id: &EndpointId) -> bool {
+        if !self.is_open() || *id == self.own {
+            return true;
+        }
+        self.state.lock().is_ok_and(|state| {
+            let others = state.connected.keys().filter(|key| **key != self.own);
+            state.connected.contains_key(id) || others.count() < self.places
+        })
+    }
+
     pub(crate) fn is_member(&self, id: &EndpointId) -> bool {
         *id == self.own
+            || self.is_open()
             || self
                 .members
                 .read()
@@ -357,6 +406,13 @@ struct Entrance(Arc<Door>);
 impl AccessControl for Entrance {
     async fn on_connect(&self, request: &ClientRequest) -> Access {
         let (door, id) = (&self.0, request.endpoint_id());
+        if !door.has_a_place_for(&id) {
+            #[cfg(test)]
+            door.state.lock().unwrap().refused.push(id);
+            return Access::Deny {
+                reason: Some(FULL.to_string()),
+            };
+        }
         if !door.is_member(&id) && door.may_reload() {
             door.reload().await;
         }
@@ -458,21 +514,28 @@ impl RelayServer {
             .map_err(|error| Error::RelayStart(error.to_string()))??;
         let desk_locations = match &config.admission {
             Admission::Lists(locations) => Some(locations.clone()),
+            Admission::Open => config.locations.clone(),
             Admission::Registry(_) => None,
         };
+        let open = matches!(config.admission, Admission::Open);
         let own = iroh::SecretKey::from_bytes(config.secret.0.as_bytes()).public();
         let door = Arc::new(Door {
             own,
             admission: config.admission,
+            places: config.places,
             members: RwLock::new(members),
             state: Mutex::new(State::default()),
         });
 
         let limits = || {
             let mut limits = Limits::default();
-            if let Some(rate) = NonZeroU32::new(CLIENT_BYTES_PER_SECOND) {
+            let (rate, burst) = match open {
+                true => (SHARED_CLIENT_BYTES_PER_SECOND, SHARED_CLIENT_BURST_BYTES),
+                false => (CLIENT_BYTES_PER_SECOND, CLIENT_BURST_BYTES),
+            };
+            if let Some(rate) = NonZeroU32::new(rate) {
                 let mut limit = ClientRateLimit::new(rate);
-                limit.max_burst_bytes = NonZeroU32::new(CLIENT_BURST_BYTES);
+                limit.max_burst_bytes = NonZeroU32::new(burst);
                 limits.client_rx = Some(limit);
             }
             limits

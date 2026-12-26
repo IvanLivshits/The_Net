@@ -246,7 +246,12 @@ impl Locations {
     }
 
     pub(crate) fn relay_record_of(&self, relay: RelayKey) -> Result<Option<AddressRecord>> {
-        let log = self.trusted_log()?;
+        let log = match self.trusted_log() {
+            Err(Error::ProofMissing { .. }) => {
+                return crate::relay::lone_record(&self.addresses_file(), relay);
+            }
+            log => log?,
+        };
         let relays = OwnRelays::load(&self.relays_file(), &self.addresses_file(), &log)?;
         let record = relays.records().iter().find(|held| held.relay() == relay);
         Ok(record.cloned())
@@ -355,15 +360,21 @@ impl Locations {
     /// the node holds, whichever is higher. The relay list of the node must name the
     /// relay: otherwise the error is [`Error::RelayNotListed`]. The list is checked with
     /// the key log of the device proof, or with the key log of an imported pack on a
-    /// machine without a proof. A machine with neither gives [`Error::ProofMissing`].
+    /// machine without a proof. A machine with neither is the machine of a shared relay:
+    /// it holds no list, and its file holds the record of its own relay alone.
     pub fn sign_relay_record(
         &self,
         secret: &RelaySecret,
         addresses: &[SocketAddr],
         now: u64,
     ) -> Result<Option<AddressRecord>> {
-        let log = self.trusted_log()?;
         let (list_file, records_file) = (self.relays_file(), self.addresses_file());
+        let log = match self.trusted_log() {
+            Err(Error::ProofMissing { .. }) => {
+                return crate::relay::sign_lone_record(&records_file, secret, addresses, now);
+            }
+            log => log?,
+        };
         let mut relays = OwnRelays::load(&list_file, &records_file, &log)?;
         let relay = secret.public();
         let held = relays.records().iter().find(|held| held.relay() == relay);

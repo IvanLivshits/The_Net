@@ -149,6 +149,7 @@ pub enum RelayCmd {
     #[cfg(feature = "relay")]
     #[command(about = "Run the relay of this machine and its node, until Ctrl-C. \
                  On a machine without the root keys it runs the relay alone, with the lists of `net relay import`. \
+                 With `--shared` it runs a relay for each person, and needs only the key of the relay. \
                  Here `--port` is the port of the relay, for TCP and for UDP [default: 7842]")]
     Serve {
         #[arg(
@@ -164,6 +165,12 @@ pub enum RelayCmd {
             help = "Do not ask the router of this network to open a port. Without an address the relay then serves only the devices on this network"
         )]
         no_port_mapping: bool,
+        #[arg(
+            long,
+            help = "Serve the devices of each person, not only your own. The relay reads no list and runs no node. \
+                    It serves at most 256 devices at one time and reads at most 128 KiB in a second from each"
+        )]
+        shared: bool,
     },
     #[command(
         about = "Print what the relay of this machine said about itself last: its addresses and whether a device reached it from outside"

@@ -817,6 +817,7 @@ pub(crate) mod admitted;
 mod admitted_tests;
 pub(crate) mod control;
 pub(crate) mod lists;
+mod lone;
 pub(crate) mod names;
 pub(crate) mod net;
 #[cfg(test)]
@@ -825,6 +826,7 @@ pub(crate) mod tls;
 
 pub use admitted::{AdmittedList, RelayPack};
 pub use lists::RelayLists;
+pub(crate) use lone::{lone_record, sign_lone_record};
 pub use net::{InvitePlaces, OwnRelayState};
 
 #[cfg(test)]
@@ -842,5 +844,7 @@ pub(crate) mod reach;
 pub mod server;
 #[cfg(test)]
 mod server_tests;
+#[cfg(test)]
+pub(crate) mod shared_tests;
 #[cfg(test)]
 mod tests;
