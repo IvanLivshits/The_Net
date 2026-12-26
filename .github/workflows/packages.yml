@@ -1,7 +1,8 @@
 name: packages
 
-# Builds the packages of the app and puts them into a draft release. A person
-# publishes the release by hand. Each action is pinned to a commit hash: a tag
+# Builds the package of the app for Windows and puts it into a draft release. A
+# person publishes the release by hand. The packages for Linux and macOS are off:
+# ADR 0010 says how to put them back. Each action is pinned to a commit hash: a tag
 # can be moved to other code, and a hash cannot.
 
 on:
@@ -32,18 +33,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - system: linux
-            os: ubuntu-22.04
-            bundles: appimage,deb
-            target: ""
-          - system: macos
-            os: macos-15
-            bundles: dmg
-            target: universal-apple-darwin
           - system: windows
             os: windows-2025
             bundles: nsis
-            target: ""
     steps:
       - name: Keep the line endings of the repository
         run: git config --global core.autocrlf false
@@ -63,15 +55,6 @@ jobs:
         run: |
           rustup toolchain install
           rustup show active-toolchain
-          if [ "${{ matrix.target }}" = universal-apple-darwin ]; then
-            rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          fi
-
-      - name: Install the web view of Linux
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libasound2-dev file
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -83,40 +66,24 @@ jobs:
 
       - name: Build the packages
         working-directory: app
-        run: |
-          if [ -n "${{ matrix.target }}" ]; then
-            npx --prefix ui tauri build --bundles "${{ matrix.bundles }}" --target "${{ matrix.target }}"
-          else
-            npx --prefix ui tauri build --bundles "${{ matrix.bundles }}"
-          fi
-
-      - name: Compare the downloaded tools with their pinned SHA-256
-        if: runner.os == 'Linux'
-        run: |
-          python3 app/scripts/tools.py app/scripts/tools.sha256 "$HOME/.cache/tauri" \
-            app/target/release/bundle/appimage/*.AppImage
+        run: npx --prefix ui tauri build --bundles "${{ matrix.bundles }}"
 
       - name: Check the release binary and the front end
         working-directory: app/ui
-        run: |
-          binary=the-net
-          if [ "${{ runner.os }}" = Windows ]; then binary=the-net.exe; fi
-          npm run check:release -- "../target/${{ matrix.target }}/release/$binary"
+        run: npm run check:release -- ../target/release/the-net.exe
 
       - name: Collect the packages and their SHA-256
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: bash app/scripts/collect.sh "$VERSION" "app/target/${{ matrix.target }}/release/bundle" out
+        run: bash app/scripts/collect.sh "$VERSION" app/target/release/bundle out
 
       - name: List the tools that the bundler downloaded
         run: |
-          for dir in "$HOME/.cache/tauri" "$LOCALAPPDATA/tauri" "$HOME/Library/Caches/tauri"; do
-            [ -d "$dir" ] || continue
+          dir="$LOCALAPPDATA/tauri"
+          if [ -d "$dir" ]; then
             echo "tools in $dir"
-            find "$dir" -maxdepth 3 -type f | sort | while read -r file; do
-              if command -v sha256sum >/dev/null; then sha256sum "$file"; else shasum -a 256 "$file"; fi
-            done
-          done
+            find "$dir" -maxdepth 3 -type f | sort | while read -r file; do sha256sum "$file"; done
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -156,7 +123,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           {
-            echo "Packages of the app, version $VERSION. They are not signed."
+            echo "Package of the app for Windows, version $VERSION. It is not signed."
             echo "app/README.md tells how to check a file, how to install it and how to open it."
             echo
             echo '```'

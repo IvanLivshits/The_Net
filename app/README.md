@@ -47,7 +47,7 @@ To try the app on another identity, set `NET_KEY_FILE` and `NET_ROOT_DIR`, as fo
 
 ## Install a package
 
-The packages are on the release page of the repository. They are not signed, so macOS and Windows warn at the first start. The app has no update check: a new version is a new download.
+The release page of the repository has the package for Windows. The packages for Linux and macOS are not built for a release now: build them on your machine with `npm run app:bundle`. The lines for them below tell how to install such a file. No package is signed, so macOS and Windows warn at the first start. The app has no update check: a new version is a new download.
 
 | System | File |
 |---|---|
