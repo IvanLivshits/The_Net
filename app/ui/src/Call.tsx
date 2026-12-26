@@ -4,50 +4,23 @@ import {
   type CallView,
   callAnswer,
   callDismiss,
-  callFrames,
   callHangUp,
-  callSend,
-  callSetup,
+  callMute,
   friendsList,
 } from "./bridge";
-import { CallSound } from "./sound/call";
-import { DEFAULT_SETUP, type SoundSetup, startSound } from "./sound/engine";
 import { TEXT } from "./wording";
 
-async function setup(): Promise<SoundSetup> {
-  const asked = await callSetup();
-  if (!asked.ok) {
-    return DEFAULT_SETUP;
-  }
-  return {
-    frameMs: asked.value.frame_ms ?? DEFAULT_SETUP.frameMs,
-    bufferFrames: asked.value.buffer_frames ?? DEFAULT_SETUP.bufferFrames,
-  };
-}
-
-let sound: CallSound | null = null;
-
-function soundOfCalls(failed: () => void): CallSound {
-  if (sound === null) {
-    const made = new CallSound(startSound, setup, callSend, failed);
-    callFrames((seq, data) => made.frame(seq, data));
-    sound = made;
-  }
-  return sound;
-}
-
-export function pathText(view: Extract<CallView, { kind: "talking" }>): string {
+function pathText(view: Extract<CallView, { kind: "talking" }>): string {
   const route =
     view.route === "direct" ? TEXT.callDirect : view.route === "relay" ? TEXT.callRelay : null;
   const delay = view.ms === null ? null : TEXT.callDelay(view.ms);
   return [route, delay].filter((part) => part !== null).join(", ");
 }
 
-export function CallBarView({
+function CallBarView({
   call,
   name,
   muted,
-  problem,
   onAccept,
   onDecline,
   onHangUp,
@@ -57,7 +30,6 @@ export function CallBarView({
   call: CallView;
   name: string;
   muted: boolean;
-  problem: string | null;
   onAccept: () => void;
   onDecline: () => void;
   onHangUp: () => void;
@@ -104,7 +76,7 @@ export function CallBarView({
       ) : null}
       {call.kind === "ended" ? (
         <>
-          <span className="call-line">{problem ?? call.text}</span>
+          <span className="call-line">{call.text}</span>
           <button type="button" className="button outlined" onClick={onClose}>
             {TEXT.callClose}
           </button>
@@ -117,20 +89,13 @@ export function CallBarView({
 export function CallBar({ call }: { call: CallView }) {
   const [names, setNames] = useState<Record<string, string>>({});
   const [muted, setMuted] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
   const person = call.kind === "none" ? null : call.person;
 
   useEffect(() => {
-    const calls = soundOfCalls(() => {
-      setProblem(TEXT.callNoMicrophone);
-      void callHangUp();
-    });
-    calls.show(call);
-    if (call.kind === "calling" || call.kind === "incoming") {
-      setProblem(null);
+    if (call.kind !== "talking") {
       setMuted(false);
     }
-  }, [call]);
+  }, [call.kind]);
 
   useEffect(() => {
     if (person !== null && names[person] === undefined) {
@@ -147,12 +112,11 @@ export function CallBar({ call }: { call: CallView }) {
       call={call}
       name={person === null ? "" : (names[person] ?? TEXT.callFriend)}
       muted={muted}
-      problem={problem}
       onAccept={() => void callAnswer(true)}
       onDecline={() => void callAnswer(false)}
       onHangUp={() => void callHangUp()}
       onMute={() => {
-        soundOfCalls(() => undefined).mute(!muted);
+        void callMute(!muted);
         setMuted(!muted);
       }}
       onClose={() => void callDismiss()}

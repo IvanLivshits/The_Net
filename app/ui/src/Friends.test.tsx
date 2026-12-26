@@ -102,9 +102,10 @@ vi.mock("./bridge", () => {
       call("call_dismiss");
       return told(null);
     },
-    callSetup: () => told({ frame_ms: null, buffer_frames: null }),
-    callFrames: () => undefined,
-    callSend: () => undefined,
+    callMute: (muted: boolean) => {
+      call(`call_mute ${muted}`);
+      return told(null);
+    },
   };
 });
 
@@ -563,5 +564,99 @@ describe("the screens of the friends, by clicks and typing", () => {
 
     await click("Ping", row("Bob"));
     expect(rows()).toEqual([["Bob", "Answered in 42 ms, just now"]]);
+  });
+});
+
+describe("the call bar", () => {
+  const bar = () => host.querySelector(".call-bar") as Element;
+  const line = () => bar().querySelector(".call-line")?.textContent ?? "";
+  const barButtons = () => [...bar().querySelectorAll("button")].map((found) => found.textContent);
+  const callsOf = (prefix: string) => fake.state.calls.filter((call) => call.startsWith(prefix));
+
+  beforeEach(() => {
+    fake.state.friends = [friend(BOB, "Bob")];
+  });
+
+  it("is not on the screen while there is no call", async () => {
+    await open();
+
+    expect(host.querySelector(".call-bar")).toBeNull();
+    expect((row("Bob").querySelectorAll("button")[1] as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("starts a call from the row of a friend and stops it while it rings", async () => {
+    await open();
+    await click("Call", row("Bob"));
+    expect(callsOf("call_start")).toEqual([`call_start ${BOB}`]);
+
+    await told({ kind: "call", call: { kind: "calling", person: BOB } });
+    expect(line()).toBe("Calling Bob");
+    expect(barButtons()).toEqual(["Stop calling"]);
+    expect((row("Bob").querySelectorAll("button")[1] as HTMLButtonElement).disabled).toBe(true);
+
+    await click("Stop calling", bar());
+    expect(callsOf("call_hang_up")).toEqual(["call_hang_up"]);
+  });
+
+  it("shows who calls, and accepts or declines with one click", async () => {
+    await open();
+    await told({ kind: "call", call: { kind: "incoming", person: BOB } });
+    expect(line()).toBe("Bob calls you");
+    expect(barButtons()).toEqual(["Accept", "Decline"]);
+
+    await click("Accept", bar());
+    await click("Decline", bar());
+
+    expect(callsOf("call_answer")).toEqual(["call_answer true", "call_answer false"]);
+  });
+
+  it("shows the path and the delay of a call, mutes, and hangs up", async () => {
+    await open();
+    await told({
+      kind: "call",
+      call: { kind: "talking", person: BOB, route: "direct", ms: 12 },
+    });
+    expect(line()).toBe("In a call with Bob. Direct connection, 12 ms there and back");
+    expect(barButtons()).toEqual(["Mute", "Hang up"]);
+
+    await click("Mute", bar());
+    expect(barButtons()).toEqual(["Unmute", "Hang up"]);
+    await click("Unmute", bar());
+    expect(callsOf("call_mute")).toEqual(["call_mute true", "call_mute false"]);
+
+    await told({ kind: "call", call: { kind: "talking", person: BOB, route: "relay", ms: null } });
+    expect(line()).toBe("In a call with Bob. Through a relay");
+
+    await click("Hang up", bar());
+    expect(callsOf("call_hang_up")).toEqual(["call_hang_up"]);
+  });
+
+  it("starts the next call with the microphone on after a muted call", async () => {
+    await open();
+    const talking = { kind: "talking", person: BOB, route: "direct", ms: 1 } as const;
+    await told({ kind: "call", call: talking });
+    await click("Mute", bar());
+
+    await told({ kind: "call", call: { kind: "ended", person: BOB, text: "You ended the call." } });
+    await told({ kind: "call", call: talking });
+
+    expect(barButtons()).toEqual(["Mute", "Hang up"]);
+  });
+
+  it("shows the sentence of the end of a call until the person closes it", async () => {
+    await open();
+    await told({
+      kind: "call",
+      call: { kind: "ended", person: BOB, text: "The friend did not answer." },
+    });
+    expect(line()).toBe("The friend did not answer.");
+    expect(barButtons()).toEqual(["Close"]);
+    expect((row("Bob").querySelectorAll("button")[1] as HTMLButtonElement).disabled).toBe(false);
+
+    await click("Close", bar());
+    expect(callsOf("call_dismiss")).toEqual(["call_dismiss"]);
+
+    await told({ kind: "call", call: { kind: "none" } });
+    expect(host.querySelector(".call-bar")).toBeNull();
   });
 });

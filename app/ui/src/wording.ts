@@ -139,7 +139,6 @@ export const TEXT = {
   callDirect: "Direct connection",
   callRelay: "Through a relay",
   callDelay: (ms: number) => `${ms} ms there and back`,
-  callNoMicrophone: "The microphone did not open, so the call ended.",
   pinging: "Pinging",
   notPinged: "Not pinged yet",
   friendInviteTitle: "Give this invite to your friend",

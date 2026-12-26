@@ -26,7 +26,7 @@ mod friends;
 mod state;
 
 use calls::CallDesk;
-pub use calls::{CallSetup, CallView, call_setup};
+pub use calls::CallView;
 use friends::Friends;
 pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
 pub use state::NodeState;

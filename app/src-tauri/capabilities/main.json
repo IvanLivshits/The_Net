@@ -34,9 +34,6 @@
     "allow-call-answer",
     "allow-call-hang-up",
     "allow-call-dismiss",
-    "allow-call-view",
-    "allow-call-setup",
-    "allow-call-frames",
-    "allow-call-send"
+    "allow-call-mute"
   ]
 }

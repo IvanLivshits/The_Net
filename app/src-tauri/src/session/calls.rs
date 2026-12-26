@@ -4,14 +4,17 @@ use std::{
 };
 
 use net_core::{Call, CallEnd, CallSender, Calls, Error, Node, PersonId, Route};
+use net_voice::{Devices, Voice};
 use serde::Serialize;
-use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
+use tokio::{
+    runtime::Handle,
+    sync::oneshot,
+    task::{JoinHandle, spawn_blocking},
+};
 
 use super::{AppEvent, NO_NODE, Session, friends::person_of, sentence};
 
 const LOOK: Duration = Duration::from_secs(1);
-
-pub type FrameSink = Arc<dyn Fn(u32, Vec<u8>) + Send + Sync>;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -44,37 +47,15 @@ impl CallView {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct CallSetup {
-    pub frame_ms: Option<u32>,
-    pub buffer_frames: Option<u32>,
-}
-
-#[cfg(debug_assertions)]
-fn test_number(name: &str) -> Option<u32> {
-    std::env::var(name).ok()?.parse().ok()
-}
-
-pub fn call_setup() -> CallSetup {
-    #[cfg(debug_assertions)]
+fn default_sound() -> Arc<dyn Devices> {
+    #[cfg(test)]
     {
-        CallSetup {
-            frame_ms: test_number("NET_TEST_CALL_FRAME_MS"),
-            buffer_frames: test_number("NET_TEST_CALL_BUFFER_FRAMES"),
-        }
+        Arc::new(net_voice::memory::Memory::default())
     }
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(test))]
     {
-        CallSetup::default()
+        Arc::new(net_voice::System)
     }
-}
-
-fn with_test_loss(sender: CallSender) -> CallSender {
-    #[cfg(debug_assertions)]
-    if let Some(percent) = test_number("NET_TEST_CALL_LOSS") {
-        sender.lose(u8::try_from(percent).unwrap_or(100));
-    }
-    sender
 }
 
 #[derive(Default)]
@@ -82,8 +63,10 @@ pub(super) struct CallDesk {
     view: CallView,
     stop: Option<oneshot::Sender<()>>,
     answer: Option<oneshot::Sender<bool>>,
-    sender: Option<CallSender>,
-    frames: Option<FrameSink>,
+    voice: Option<Arc<Voice>>,
+    sound: Option<Arc<dyn Devices>>,
+    #[cfg(test)]
+    loss: Option<u8>,
     placing: Option<JoinHandle<()>>,
     taking: Option<JoinHandle<()>>,
     runtime: Option<Handle>,
@@ -118,7 +101,6 @@ impl Session {
             let mut inner = self.inner();
             inner.calls.stop = None;
             inner.calls.answer = None;
-            inner.calls.sender = None;
         }
         let text = text.to_string();
         self.show(CallView::Ended { person, text });
@@ -128,16 +110,48 @@ impl Session {
         self.inner().calls.view.clone()
     }
 
-    pub fn call_frames(&self, sink: FrameSink) {
-        self.inner().calls.frames = Some(sink);
+    pub fn call_mute(&self, muted: bool) {
+        if let Some(voice) = &self.inner().calls.voice {
+            voice.mute(muted);
+        }
     }
 
-    pub fn call_send(&self, frame: &[u8]) -> Result<(), String> {
-        let sender = self.inner().calls.sender.clone();
-        sender
-            .ok_or(Error::CallEnded)
-            .and_then(|sender| sender.send(frame))
-            .map_err(|error| sentence(&error.to_string()))
+    #[cfg(test)]
+    pub fn set_sound(&self, devices: Arc<dyn Devices>, loss: Option<u8>) {
+        let mut inner = self.inner();
+        inner.calls.sound = Some(devices);
+        inner.calls.loss = loss;
+    }
+
+    fn sound(&self) -> Arc<dyn Devices> {
+        let devices = self.inner().calls.sound.clone();
+        devices.unwrap_or_else(default_sound)
+    }
+
+    async fn open_sound(&self, sender: CallSender) -> Result<Arc<Voice>, String> {
+        let devices = self.sound();
+        #[cfg(test)]
+        if let Some(percent) = self.inner().calls.loss {
+            sender.lose(percent);
+        }
+        let started = spawn_blocking(move || {
+            Voice::start(&*devices, move |frame| {
+                let _ = sender.send(frame);
+            })
+        })
+        .await;
+        let voice = match started {
+            Ok(Ok(voice)) => Arc::new(voice),
+            Ok(Err(error)) => return Err(sentence(&error.to_string())),
+            Err(_) => return Err(sentence(&net_voice::VoiceError::Start.to_string())),
+        };
+        self.inner().calls.voice = Some(Arc::clone(&voice));
+        Ok(voice)
+    }
+
+    async fn close_sound(&self, voice: Option<Arc<Voice>>) {
+        let kept = self.inner().calls.voice.take();
+        let _ = spawn_blocking(move || drop((voice, kept))).await;
     }
 
     pub fn call_start(self: &Arc<Self>, person: String) -> Result<(), String> {
@@ -197,7 +211,6 @@ impl Session {
             let mut inner = self.inner();
             inner.calls.stop = None;
             inner.calls.answer = None;
-            inner.calls.sender = None;
             (
                 inner.calls.placing.take(),
                 inner.calls.taking.take(),
@@ -208,6 +221,7 @@ impl Session {
             task.abort();
             let _ = task.await;
         }
+        self.close_sound(None).await;
         if let CallView::Calling { person }
         | CallView::Incoming { person }
         | CallView::Talking { person, .. } = view
@@ -297,6 +311,18 @@ async fn talk(
     mut stopped: oneshot::Receiver<()>,
     session: &Weak<Session>,
 ) {
+    let Some(opening) = session.upgrade() else {
+        return;
+    };
+    let voice = match opening.open_sound(call.sender()).await {
+        Ok(voice) => voice,
+        Err(text) => {
+            call.hang_up();
+            opening.end_call(person, &text);
+            return;
+        }
+    };
+    drop(opening);
     let showing = |call: &Call| {
         let (route, ms) = path(call);
         if let Some(session) = session.upgrade() {
@@ -304,9 +330,6 @@ async fn talk(
             session.show(CallView::Talking { person, route, ms });
         }
     };
-    if let Some(session) = session.upgrade() {
-        session.inner().calls.sender = Some(with_test_loss(call.sender()));
-    }
     showing(&call);
     let mut looking = tokio::time::interval(LOOK);
     let end = loop {
@@ -315,10 +338,7 @@ async fn talk(
                 let Some((seq, bytes)) = frame else {
                     break call.end().unwrap_or(CallEnd::Lost);
                 };
-                let sink = session.upgrade().and_then(|session| session.inner().calls.frames.clone());
-                if let Some(sink) = sink {
-                    sink(seq, bytes);
-                }
+                voice.heard(seq, bytes);
             }
             _ = &mut stopped => {
                 call.hang_up();
@@ -328,6 +348,7 @@ async fn talk(
         }
     };
     if let Some(session) = session.upgrade() {
+        session.close_sound(Some(voice)).await;
         session.end_call(person, end.explain());
     }
 }

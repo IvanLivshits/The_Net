@@ -4,6 +4,7 @@ use net_core::{
     DeviceProof, Discovery, Error, Identity, Invite, LocalDirectory, Locations, Node, NodeId,
     PairFailure, PairSide, Passphrase, RootStore,
 };
+use net_voice::memory::Memory;
 use tokio::{
     sync::mpsc::{UnboundedReceiver, unbounded_channel},
     task::JoinHandle,
@@ -26,6 +27,7 @@ pub(super) struct Machine {
     pub(super) dir: TempDir,
     pub(super) session: Arc<Session>,
     pub(super) events: UnboundedReceiver<AppEvent>,
+    pub(super) sound: Memory,
 }
 
 impl Machine {
@@ -36,6 +38,8 @@ impl Machine {
     pub(super) fn with(name: &str, discovery: Discovery) -> Self {
         let dir = TempDir::new(name);
         let session = Session::new(dir.locations(), dir.small(), discovery);
+        let sound = Memory::default();
+        session.set_sound(Arc::new(sound.clone()), None);
         let (sender, events) = unbounded_channel();
         session.listen(Arc::new(move |event| {
             let _ = sender.send(event);
@@ -44,6 +48,7 @@ impl Machine {
             dir,
             session,
             events,
+            sound,
         }
     }
 

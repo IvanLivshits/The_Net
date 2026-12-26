@@ -10,19 +10,15 @@ mod tests;
 use std::sync::Arc;
 
 use net_core::{Discovery, Locations, RootStore};
-use tauri::{
-    Manager, State,
-    ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
-    webview::{PermissionKind, PermissionResponse},
-};
+use tauri::{Manager, State, ipc::Channel};
 use zeroize::Zeroizing;
 
 use crate::{
     bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
-        Answered, AppEvent, CallSetup, CallView, FriendCode, FriendInvite, FriendRow, InviteShown,
-        Pinged, Probed, Session, call_setup as setup_of_calls, now,
+        Answered, AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, Pinged, Probed,
+        Session, now,
     },
 };
 
@@ -237,31 +233,8 @@ fn call_dismiss(session: Shared<'_>) {
 }
 
 #[tauri::command]
-fn call_view(session: Shared<'_>) -> CallView {
-    session.call_view()
-}
-
-#[tauri::command]
-fn call_setup() -> CallSetup {
-    setup_of_calls()
-}
-
-#[tauri::command]
-fn call_frames(session: Shared<'_>, channel: Channel<InvokeResponseBody>) {
-    session.call_frames(Arc::new(move |seq, frame| {
-        let mut bytes = Vec::with_capacity(4 + frame.len());
-        bytes.extend_from_slice(&seq.to_be_bytes());
-        bytes.extend_from_slice(&frame);
-        let _ = channel.send(InvokeResponseBody::Raw(bytes));
-    }));
-}
-
-#[tauri::command]
-fn call_send(session: Shared<'_>, request: Request<'_>) -> Result<(), String> {
-    match request.body() {
-        InvokeBody::Raw(frame) => session.call_send(frame),
-        InvokeBody::Json(_) => session.call_send(&[]),
-    }
+fn call_mute(session: Shared<'_>, muted: bool) {
+    session.call_mute(muted);
 }
 
 fn main() -> tauri::Result<()> {
@@ -271,10 +244,6 @@ fn main() -> tauri::Result<()> {
     tauri::Builder::default()
         .manage(Planting::default())
         .manage(session)
-        .on_permission_request(|_, kind| match kind {
-            PermissionKind::Microphone => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
-        })
         .setup(|app| {
             let session = Arc::clone(app.state::<Arc<Session>>().inner());
             tauri::async_runtime::spawn(async move { session.start().await });
@@ -312,10 +281,7 @@ fn main() -> tauri::Result<()> {
             call_answer,
             call_hang_up,
             call_dismiss,
-            call_view,
-            call_setup,
-            call_frames,
-            call_send
+            call_mute
         ])
         .run(tauri::generate_context!())
 }

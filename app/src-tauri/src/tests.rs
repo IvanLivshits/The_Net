@@ -699,7 +699,7 @@ fn the_window_may_call_each_command_of_the_bridge_and_nothing_else() {
         ']',
     );
 
-    assert_eq!(commands.len(), 35);
+    assert_eq!(commands.len(), 32);
     assert_eq!(handled, commands);
     assert_eq!(built, commands);
     assert_eq!(
