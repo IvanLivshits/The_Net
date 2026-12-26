@@ -230,6 +230,39 @@ async fn a_removed_device_that_was_away_learns_it_when_it_dials_an_own_device() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_removed_device_that_already_learned_it_gets_the_refusal_when_it_dials_an_own_device() {
+    let directory = LocalDirectory::new();
+    let mut desk = Machine::root("devices-learned-desk", &directory).await;
+    let tablet = paired(&mut desk, "tablet", &directory).await;
+    let tablet_node = tablet.node();
+    tablet.session.stop().await;
+    desk.session
+        .device_remove(tablet_node.to_string(), "tablet".into(), secret(PASSPHRASE))
+        .await
+        .unwrap();
+    let config = {
+        let locations = tablet.locations();
+        let identity = net_core::Identity::load_or_create(&locations.key_file).unwrap();
+        locations
+            .node_config(identity, Discovery::Local(directory.clone()))
+            .unwrap()
+    };
+    let node = net_core::Node::bind(config).await.unwrap();
+    let mut events = node.events();
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), events.next()).await {
+            Ok(Some(net_core::NetEvent::ThisDeviceRevoked { .. })) => break,
+            Ok(Some(_)) => {}
+            other => panic!("the start of the node did not bring the removal: {other:?}"),
+        }
+    }
+
+    let error = node.dial(desk.node()).await.unwrap_err();
+
+    assert!(matches!(error, net_core::Error::RejectedByPeer), "{error}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_healthy_device_resets_to_a_first_run_and_the_root_machine_does_not() {
     let directory = LocalDirectory::new();
     let mut desk = Machine::root("devices-reset-desk", &directory).await;

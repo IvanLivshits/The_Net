@@ -5,9 +5,10 @@ use std::{
 };
 
 use crate::{
-    RATE, Voice,
+    FRAME, RATE, Voice,
     jitter::{Jitter, Pulled},
-    memory::{Memory, level},
+    memory::{Memory, level, level_at},
+    resample::Rate,
 };
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -90,16 +91,26 @@ struct Line {
 }
 
 fn line(lost_of_100: u32) -> Line {
+    line_at(lost_of_100, (RATE, RATE), Some(1000.0))
+}
+
+fn line_at(lost_of_100: u32, (says_at, hears_at): (u32, u32), tone: Option<f32>) -> Line {
     let (said, heard) = (Memory::default(), Memory::default());
-    said.says(Some(1000.0));
-    let listener = Arc::new(Voice::start(&heard, |_| {}).unwrap());
+    said.runs_at(says_at);
+    heard.runs_at(hears_at);
+    said.says(tone);
+    let listener = Arc::new(Voice::start(&heard, |_| {}, || {}).unwrap());
     let sizes = Arc::new(Mutex::new(Vec::new()));
     let (wire, arriving) = channel::<Vec<u8>>();
     let seen = Arc::clone(&sizes);
-    let speaker = Voice::start(&said, move |frame| {
-        seen.lock().unwrap().push(frame.len());
-        let _ = wire.send(frame.to_vec());
-    })
+    let speaker = Voice::start(
+        &said,
+        move |frame| {
+            seen.lock().unwrap().push(frame.len());
+            let _ = wire.send(frame.to_vec());
+        },
+        || {},
+    )
     .unwrap();
     let to = Arc::clone(&listener);
     thread::spawn(move || {
@@ -200,7 +211,7 @@ fn a_muted_side_sends_silence() {
 fn the_devices_are_open_while_the_voice_lives_and_closed_when_it_is_dropped() {
     let memory = Memory::default();
 
-    let voice = Voice::start(&memory, |_| {}).unwrap();
+    let voice = Voice::start(&memory, |_| {}, || {}).unwrap();
     assert!(memory.is_open());
     drop(voice);
 
@@ -213,7 +224,7 @@ fn a_voice_does_not_start_when_the_devices_do_not_open() {
     let memory = Memory::default();
     memory.breaks();
 
-    let started = Voice::start(&memory, |_| {});
+    let started = Voice::start(&memory, |_| {}, || {});
 
     assert!(started.is_err());
     assert!(!memory.is_open());
@@ -241,4 +252,168 @@ fn a_tone_that_starts_after_silence_keeps_its_level() {
         .iter()
         .fold(0.0_f32, |peak, s| peak.max(s.abs()));
     assert!(peak < 0.7, "{peak}");
+}
+
+const CD: u32 = 44_100;
+
+fn impulse_delay(rate: &mut Rate, pieces: usize) -> usize {
+    let mut made = Vec::new();
+    let mut fed = 0;
+    for _ in 0..pieces {
+        let input: Vec<f32> = (0..rate.needs())
+            .map(|at| if fed + at == 1000 { 1.0 } else { 0.0 })
+            .collect();
+        fed += input.len();
+        made.extend_from_slice(rate.run(&input));
+    }
+    let peak = made
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .unwrap()
+        .0;
+    let on_time = 1000 * made.len() / fed;
+    peak - on_time
+}
+
+#[test]
+fn the_same_rate_on_both_sides_passes_the_samples_with_no_change_and_no_delay() {
+    let mut rate = Rate::to_frames(RATE, RATE, FRAME).unwrap();
+    let samples: Vec<f32> = (0..FRAME).map(|at| at as f32).collect();
+
+    assert_eq!(rate.needs(), FRAME);
+    assert_eq!(rate.run(&samples), samples);
+    assert_eq!(rate.delay(), 0);
+}
+
+#[test]
+fn the_microphone_side_gives_whole_frames_and_a_click_comes_out_as_late_as_it_says() {
+    let mut rate = Rate::to_frames(CD, RATE, FRAME).unwrap();
+    let input = vec![0.0; rate.needs()];
+    assert_eq!(rate.run(&input).len(), FRAME);
+
+    let said = rate.delay();
+    let measured = impulse_delay(&mut rate, 20);
+
+    assert!(measured.abs_diff(said) <= 2, "{measured} and {said}");
+    assert!(said <= 48, "{said} samples at 48 kHz are over 1 ms");
+}
+
+#[test]
+fn the_speaker_side_takes_whole_frames_and_a_click_comes_out_as_late_as_it_says() {
+    let mut rate = Rate::from_frames(RATE, CD, FRAME).unwrap();
+    assert_eq!(rate.needs(), FRAME);
+
+    let said = rate.delay();
+    let measured = impulse_delay(&mut rate, 20);
+
+    assert!(measured.abs_diff(said) <= 2, "{measured} and {said}");
+    assert!(said <= 44, "{said} samples at 44.1 kHz are over 1 ms");
+}
+
+#[test]
+fn a_tone_keeps_its_frequency_when_one_side_runs_at_44100_and_the_other_at_48000() {
+    for (says_at, hears_at) in [(CD, RATE), (RATE, CD)] {
+        let line = line_at(0, (says_at, hears_at), Some(1000.0));
+
+        let heard = after_a_second_of_sound(&line.heard);
+
+        let tone = level_at(&heard, 1000.0, hears_at);
+        let other = level_at(&heard, 1400.0, hears_at);
+        assert!(tone > 0.3, "{says_at} to {hears_at}: {tone}");
+        assert!(other < 0.03, "{says_at} to {hears_at}: {other}");
+        let quiet = heard
+            .windows(48)
+            .filter(|w| w.iter().all(|s| s.abs() < 0.01));
+        assert_eq!(quiet.count(), 0, "{says_at} to {hears_at}");
+    }
+}
+
+fn mouth_to_ear(rates: (u32, u32)) -> Duration {
+    let line = line_at(0, rates, None);
+    let start = Instant::now();
+    while line.heard.heard().len() < SECOND / 2 {
+        assert!(
+            start.elapsed() < LIMIT,
+            "no half second of silence in 10 seconds"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    line.said.says(Some(1000.0));
+    loop {
+        let heard = line.heard.heard();
+        if let Some(first) = heard.iter().position(|sample| sample.abs() > 0.05) {
+            let played = Duration::from_secs_f64(first as f64 / f64::from(rates.1));
+            let at = line.heard.opened_at().unwrap() + played;
+            return at.saturating_duration_since(line.said.spoke_at().unwrap());
+        }
+        assert!(start.elapsed() < LIMIT, "no tone in 10 seconds");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn best_of_3(rates: (u32, u32)) -> Duration {
+    (0..3).map(|_| mouth_to_ear(rates)).min().unwrap()
+}
+
+#[test]
+fn a_side_at_44100_adds_no_more_delay_than_its_resampler_and_one_frame_of_the_buffer() {
+    let resampler = Duration::from_millis(1);
+    let one_frame = Duration::from_millis(10);
+
+    let same = best_of_3((RATE, RATE));
+    let from_cd = best_of_3((CD, RATE));
+    let to_cd = best_of_3((RATE, CD));
+
+    eprintln!(
+        "mouth to ear in memory: 48 to 48 {same:?}, 44.1 to 48 {from_cd:?}, 48 to 44.1 {to_cd:?}"
+    );
+    assert!(
+        from_cd <= same + resampler + one_frame,
+        "{from_cd:?} {same:?}"
+    );
+    assert!(to_cd <= same + resampler + one_frame, "{to_cd:?} {same:?}");
+}
+
+#[test]
+fn a_device_that_goes_away_runs_the_sign_of_the_loss_one_time() {
+    let memory = Memory::default();
+    let (sign, signs) = channel();
+    let voice = Voice::start(&memory, |_| {}, move || sign.send(()).unwrap()).unwrap();
+
+    memory.fails();
+
+    assert_eq!(signs.recv_timeout(LIMIT), Ok(()));
+    drop(voice);
+    assert!(signs.try_recv().is_err());
+    assert!(!memory.is_open());
+}
+
+#[test]
+fn frames_of_random_bytes_from_the_other_side_do_not_stop_the_sound() {
+    let heard = Memory::default();
+    let listener = Voice::start(&heard, |_| {}, || {}).unwrap();
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    for seq in 0..5000_u32 {
+        let size = 1 + (random() % 1000) as usize;
+        let frame = (0..size).map(|_| random() as u8).collect();
+        listener.heard(seq, frame);
+        if seq % 100 == 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let before = heard.heard().len();
+    let start = Instant::now();
+    while heard.heard().len() < before + SECOND / 10 {
+        assert!(start.elapsed() < LIMIT, "the speaker stopped");
+        thread::sleep(Duration::from_millis(20));
+    }
 }

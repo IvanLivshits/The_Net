@@ -12,15 +12,19 @@ use opus::{Application, Bitrate, Channels, Decoder, Encoder};
 use rtrb::{Consumer, Producer};
 
 use crate::{
-    FRAME, JITTER_FRAMES, RATE, VoiceError,
+    FRAME, JITTER_FRAMES, Lost, RATE, VoiceError,
     jitter::{Jitter, Pulled},
+    resample::Rate,
 };
 
 const BITRATE: i32 = 32_000;
 const PACKET: usize = 400;
 const POLL: Duration = Duration::from_millis(1);
-const PLAYOUT: usize = FRAME;
-const BACKLOG: usize = FRAME * 4;
+const BACKLOG_FRAMES: usize = 4;
+
+fn frames_of(rate: u32, frames: usize) -> usize {
+    usize::try_from(rate / 100).map_or(FRAME, |frame| frame * frames)
+}
 
 pub(crate) struct Work {
     capture: Consumer<f32>,
@@ -28,6 +32,12 @@ pub(crate) struct Work {
     frames: Receiver<(u32, Vec<u8>)>,
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    lost: Lost,
+    backlog: usize,
+    playout: usize,
+    to_codec: Rate,
+    to_speaker: Rate,
+    raw: Vec<f32>,
     encoder: Encoder,
     decoder: Decoder,
     jitter: Jitter,
@@ -36,8 +46,9 @@ pub(crate) struct Work {
 impl Work {
     pub(crate) fn new(
         (capture, playback): (Consumer<f32>, Producer<f32>),
+        (microphone, speaker): (u32, u32),
         frames: Receiver<(u32, Vec<u8>)>,
-        (stop, muted): (Arc<AtomicBool>, Arc<AtomicBool>),
+        (stop, muted, lost): (Arc<AtomicBool>, Arc<AtomicBool>, Lost),
     ) -> Result<Self, VoiceError> {
         let mut encoder =
             Encoder::new(RATE, Channels::Mono, Application::Voip).map_err(|_| VoiceError::Start)?;
@@ -52,14 +63,24 @@ impl Work {
             frames,
             stop,
             muted,
+            lost,
+            backlog: frames_of(microphone, BACKLOG_FRAMES),
+            playout: frames_of(speaker, 1),
+            to_codec: Rate::to_frames(microphone, RATE, FRAME)?,
+            to_speaker: Rate::from_frames(RATE, speaker, FRAME)?,
+            raw: Vec::new(),
             encoder,
             decoder,
             jitter: Jitter::new(JITTER_FRAMES),
         })
     }
 
-    pub(crate) fn run(mut self, mut send: impl FnMut(&[u8])) {
+    pub(crate) fn run(mut self, mut send: impl FnMut(&[u8]), lost: impl FnOnce()) {
         while !self.stop.load(Ordering::Relaxed) {
+            if self.lost.is_reported() {
+                lost();
+                return;
+            }
             self.say(&mut send);
             while let Ok((seq, frame)) = self.frames.try_recv() {
                 self.jitter.push(seq, frame);
@@ -70,19 +91,27 @@ impl Work {
     }
 
     fn say(&mut self, send: &mut impl FnMut(&[u8])) {
-        while self.capture.slots() > BACKLOG {
+        while self.capture.slots() > self.backlog {
             let _ = self.capture.pop();
         }
-        let mut samples = [0.0_f32; FRAME];
         let mut packet = [0_u8; PACKET];
-        while self.capture.slots() >= FRAME {
-            for sample in &mut samples {
-                *sample = self.capture.pop().unwrap_or(0.0);
+        loop {
+            let needed = self.to_codec.needs();
+            if self.capture.slots() < needed {
+                return;
             }
-            if self.muted.load(Ordering::Relaxed) {
-                samples = [0.0; FRAME];
+            self.raw.clear();
+            for _ in 0..needed {
+                self.raw.push(self.capture.pop().unwrap_or(0.0));
             }
-            if let Ok(size) = self.encoder.encode_float(&samples, &mut packet)
+            let silence = [0.0_f32; FRAME];
+            let samples = if self.muted.load(Ordering::Relaxed) {
+                &silence
+            } else {
+                self.to_codec.run(&self.raw)
+            };
+            if samples.len() == FRAME
+                && let Ok(size) = self.encoder.encode_float(samples, &mut packet)
                 && let Some(frame) = packet.get(..size)
             {
                 send(frame);
@@ -92,7 +121,7 @@ impl Work {
 
     fn play(&mut self) {
         let mut samples = [0.0_f32; FRAME];
-        while self.held() < PLAYOUT {
+        while self.held() < self.playout {
             let decoded = match self.jitter.pull() {
                 Pulled::Wait => return,
                 Pulled::Frame(frame) => self.decoder.decode_float(&frame, &mut samples, false),
@@ -101,8 +130,8 @@ impl Work {
             if decoded.is_err() {
                 samples = [0.0; FRAME];
             }
-            for sample in samples {
-                let _ = self.playback.push(sample);
+            for sample in self.to_speaker.run(&samples) {
+                let _ = self.playback.push(*sample);
             }
         }
     }

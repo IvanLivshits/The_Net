@@ -13,6 +13,7 @@ The app is a Cargo workspace of its own, with its own `Cargo.lock`. The checks o
 - Node.js 22.12 or later, with npm.
 - The web view of your system:
   - Linux (Debian, Ubuntu): `sudo apt install libwebkit2gtk-4.1-dev librsvg2-dev build-essential`
+- For the sound of a call: `cmake` on each system, and on Linux the headers of ALSA, `sudo apt install libasound2-dev cmake`.
   - macOS: the Xcode command line tools, `xcode-select --install`. The web view is part of the system.
   - Windows: the Microsoft C++ Build Tools. WebView2 is part of Windows 10 and 11.
 
@@ -121,6 +122,19 @@ You need two computers and the internet. The test takes about 10 minutes.
 9. The second computer says "This device was removed from your identity". Choose "Reset this device" and confirm. The app shows the first screen again.
 
 Tell the maintainer the system and its version, each step that did not do what this list says, and what the screen showed.
+
+## A first call between two machines
+
+Two persons, each on a computer with a microphone and the internet. Linux or Windows.
+
+1. Each person installs the package ("Install a package" above) and starts the app.
+2. Each person chooses "Plant a new identity", then "Use the public relays", gives a passphrase and a name, and writes down the 7 words.
+3. Both choose "Friends". The first person chooses "Add a friend", copies the invite and sends it to the second person. The invite works one time, for 10 minutes.
+4. The second person chooses "I have an invite" and pastes it. Both screens show 6 digits. Compare them, give a name for the friend, and choose "They match" on both computers.
+5. The first person chooses "Call" in the row of the friend. The second person chooses "Accept". The bar on top shows "Direct connection" or "Through a relay" and the delay.
+6. "Mute" stops the microphone. "Hang up" ends the call.
+
+The app uses the default microphone and the default speaker of the system. The app must be open on both computers. Use headphones: the app does not remove echo.
 
 ## What the app does
 

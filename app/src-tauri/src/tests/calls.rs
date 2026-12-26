@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use net_core::{CallEnd, Error, LocalDirectory};
 use net_voice::{
     RATE, VoiceError,
-    memory::{Memory, level},
+    memory::{Memory, level_at},
 };
 
 use super::{
@@ -90,8 +90,6 @@ async fn talks(pair: &mut Pair) {
     }
 }
 
-const SECOND: usize = RATE as usize;
-
 fn microphones_are_closed(pair: &Pair) {
     assert!(!pair.alice.sound.is_open(), "the microphone of the caller");
     assert!(
@@ -100,15 +98,20 @@ fn microphones_are_closed(pair: &Pair) {
     );
 }
 
+fn level(memory: &Memory, samples: &[f32], hertz: f32) -> f32 {
+    level_at(samples, hertz, memory.rate())
+}
+
 async fn second_of_sound(memory: &Memory) -> Vec<f32> {
+    let second = memory.rate() as usize;
     let found = async {
         loop {
             let heard = memory.heard();
             let from = heard.iter().position(|sample| sample.abs() > 0.05);
             if let Some(from) = from
-                && heard.len() >= from + SECOND
+                && heard.len() >= from + second
             {
-                return heard[from + SECOND / 2..from + SECOND].to_vec();
+                return heard[from + second / 2..from + second].to_vec();
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -118,8 +121,9 @@ async fn second_of_sound(memory: &Memory) -> Vec<f32> {
         .expect("a second of sound")
 }
 
-async fn tones_cross(name: &str, loss: Option<u8>) {
+async fn tones_cross(name: &str, loss: Option<u8>, rate_of_the_caller: u32) {
     let mut pair = friends(name).await;
+    pair.alice.sound.runs_at(rate_of_the_caller);
     for (machine, hertz) in [(&pair.alice, 1000.0), (&pair.bob, 1400.0)] {
         machine.sound.says(Some(hertz));
         let devices = Arc::new(machine.sound.clone());
@@ -145,18 +149,12 @@ async fn tones_cross(name: &str, loss: Option<u8>) {
         second_of_sound(&pair.alice.sound),
         second_of_sound(&pair.bob.sound)
     );
-    assert!(level(&at_bob, 1000.0) > 0.25, "{}", level(&at_bob, 1000.0));
-    assert!(level(&at_bob, 1400.0) < 0.05, "{}", level(&at_bob, 1400.0));
-    assert!(
-        level(&at_alice, 1400.0) > 0.25,
-        "{}",
-        level(&at_alice, 1400.0)
-    );
-    assert!(
-        level(&at_alice, 1000.0) < 0.05,
-        "{}",
-        level(&at_alice, 1000.0)
-    );
+    let bob_hears = |hertz| level(&pair.bob.sound, &at_bob, hertz);
+    let alice_hears = |hertz| level(&pair.alice.sound, &at_alice, hertz);
+    assert!(bob_hears(1000.0) > 0.25, "{}", bob_hears(1000.0));
+    assert!(bob_hears(1400.0) < 0.05, "{}", bob_hears(1400.0));
+    assert!(alice_hears(1400.0) > 0.25, "{}", alice_hears(1400.0));
+    assert!(alice_hears(1000.0) < 0.05, "{}", alice_hears(1000.0));
     assert_eq!(
         pair.alice.session.call_start(pair.bob_id.clone()),
         Err(sentence(&Error::InACall.to_string()))
@@ -180,12 +178,33 @@ async fn tones_cross(name: &str, loss: Option<u8>) {
 #[tokio::test]
 async fn a_tone_crosses_a_call_in_both_directions_and_nothing_is_heard_before_the_accept_or_after_the_end()
  {
-    tones_cross("call-tones", None).await;
+    tones_cross("call-tones", None, RATE).await;
+}
+
+#[tokio::test]
+async fn the_tones_cross_a_call_with_the_same_frequency_when_one_side_runs_at_44100() {
+    tones_cross("call-tones-44100", None, 44_100).await;
+}
+
+#[tokio::test]
+async fn a_device_that_goes_away_in_a_call_ends_it_on_both_sides_and_closes_both_microphones() {
+    let mut pair = friends("call-device-lost").await;
+    talks(&mut pair).await;
+    assert!(pair.alice.sound.is_open() && pair.bob.sound.is_open());
+
+    pair.alice.sound.fails();
+
+    assert_eq!(
+        ended(&mut pair.alice).await,
+        sentence(&VoiceError::Lost.to_string())
+    );
+    assert_eq!(ended(&mut pair.bob).await, CallEnd::PeerHungUp.explain());
+    microphones_are_closed(&pair);
 }
 
 #[tokio::test]
 async fn the_tones_still_cross_a_call_that_loses_5_frames_of_100() {
-    tones_cross("call-tones-loss", Some(5)).await;
+    tones_cross("call-tones-loss", Some(5), RATE).await;
 }
 
 #[tokio::test]
@@ -200,7 +219,12 @@ async fn a_muted_side_is_not_heard_and_is_heard_again_after_it() {
     let quiet = async {
         loop {
             let heard = pair.bob.sound.heard();
-            if level(&heard[heard.len().saturating_sub(SECOND / 5)..], 1000.0) < 0.01 {
+            if level(
+                &pair.bob.sound,
+                &heard[heard.len().saturating_sub(9600)..],
+                1000.0,
+            ) < 0.01
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -213,7 +237,12 @@ async fn a_muted_side_is_not_heard_and_is_heard_again_after_it() {
     let loud = async {
         loop {
             let heard = pair.bob.sound.heard();
-            if level(&heard[heard.len().saturating_sub(SECOND / 5)..], 1000.0) > 0.25 {
+            if level(
+                &pair.bob.sound,
+                &heard[heard.len().saturating_sub(9600)..],
+                1000.0,
+            ) > 0.25
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

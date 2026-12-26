@@ -22,7 +22,7 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 - Only the last job can write to the repository. It makes the release with the `gh` command of the runner and the token of the run.
 - Each package has a file with its SHA-256, in the form that `sha256sum -c` reads. The notes of the release list all the sums.
 - Linux: an AppImage and a `.deb`, for x86-64. The build runs on Ubuntu 22.04, so the AppImage starts on systems with glibc 2.35 or later.
-- The sound of a call uses the ALSA library of the system. The `.deb` names `libasound2` as a dependency. Task 3.2.1 did not build the packages, so it did not check if the AppImage holds the library or takes it from the system.
+- The sound of a call uses the ALSA library of the system, `libasound.so.2`. The `.deb` names `libasound2` as a dependency. The AppImage does not hold the library: the bundler leaves it out, as it does for each library that must fit the sound system of the machine. So the AppImage needs it on the machine, and each desktop Linux with sound has it. The Windows program imports only libraries of Windows, with `mmdevapi.dll` for the sound. Opus is compiled into the program on each system. Task 3.2.2 built the packages in CI and read them: the `Depends` line of the `.deb`, the files of the AppImage, and the imports of the Windows program.
 - macOS: one universal `.dmg` for Apple silicon and Intel. A tester does not have to know the processor of the machine. The cost is the size: the file holds the program two times.
 - Windows: an NSIS installer. It installs for one user and needs no administrator. An `.msi` needs the WiX tools and installs for the machine.
 
@@ -73,7 +73,7 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 - The version of the app is in one place: `[workspace.package]` of `app/Cargo.toml`. The configuration of Tauri and `package.json` have no version.
 - The settings for development are in `tauri.dev.conf.json`: the address of the development server and its content security policy. Only `npm run app` reads that file. So the release binary does not hold the address.
 - `npm run check:release` reads the release binary and the built front end. It fails if the binary holds `NET_TEST_SMALL_RECOVERY` or the address of the development server. It fails if the front end holds a source map, a test, a source file or a font licence less. The CI runs it on each system.
-- The licences of the fonts are in the front end and also as files next to the app, in `licenses`.
+- The licences of the fonts and of libopus are in the front end and also as files next to the app, in `licenses`. libopus has the BSD licence with 3 clauses, which asks for its text with each binary.
 - The app has no developer tools: the `devtools` feature of Tauri is off.
 
 ### The icon

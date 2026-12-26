@@ -4,7 +4,7 @@ use std::{
     f32::consts::TAU,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -12,9 +12,9 @@ use std::{
 
 use rtrb::{Consumer, Producer};
 
-use crate::{Devices, RATE, Stream, VoiceError};
+use crate::{Devices, Lost, RATE, Stream, VoiceError};
 
-const STEP: usize = 240;
+const TICKS_IN_A_SECOND: u64 = 200;
 const TICK: Duration = Duration::from_millis(5);
 const LOUD: f32 = 0.5;
 
@@ -25,6 +25,19 @@ struct State {
     open: AtomicUsize,
     opened: AtomicUsize,
     broken: AtomicBool,
+    fails: AtomicBool,
+    rate: AtomicU32,
+    opened_at: Mutex<Option<Instant>>,
+    spoke_at: Mutex<Option<Instant>>,
+}
+
+impl State {
+    fn rate(&self) -> u32 {
+        match self.rate.load(Ordering::SeqCst) {
+            0 => RATE,
+            rate => rate,
+        }
+    }
 }
 
 /// The microphone says a tone or silence. The speaker keeps each sample that it plays.
@@ -37,7 +50,11 @@ struct Running {
     state: Arc<State>,
 }
 
-impl Stream for Running {}
+impl Stream for Running {
+    fn rates(&self) -> (u32, u32) {
+        (self.state.rate(), self.state.rate())
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -53,6 +70,13 @@ impl Memory {
     /// The microphone says a tone of this frequency from now on, or silence.
     pub fn says(&self, hertz: Option<f32>) {
         *self.0.says.lock().unwrap_or_else(PoisonError::into_inner) = hertz;
+        if hertz.is_none() {
+            *self
+                .0
+                .spoke_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 
     /// Each sample that the speaker played while it was open.
@@ -78,6 +102,39 @@ impl Memory {
     pub fn breaks(&self) {
         self.0.broken.store(true, Ordering::SeqCst);
     }
+
+    /// The open devices go away now, as a microphone that is pulled out.
+    pub fn fails(&self) {
+        self.0.fails.store(true, Ordering::SeqCst);
+    }
+
+    /// The devices run at this rate from the next time that they open.
+    pub fn runs_at(&self, rate: u32) {
+        self.0.rate.store(rate, Ordering::SeqCst);
+    }
+
+    /// Samples in one second of the microphone and of the speaker.
+    pub fn rate(&self) -> u32 {
+        self.0.rate()
+    }
+
+    /// When the devices opened the last time.
+    pub fn opened_at(&self) -> Option<Instant> {
+        *self
+            .0
+            .opened_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// When the first sample of a tone went into the open microphone.
+    pub fn spoke_at(&self) -> Option<Instant> {
+        *self
+            .0
+            .spoke_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Devices for Memory {
@@ -85,16 +142,18 @@ impl Devices for Memory {
         &self,
         captured: Producer<f32>,
         played: Consumer<f32>,
+        lost: Lost,
     ) -> Result<Box<dyn Stream>, VoiceError> {
         if self.0.broken.load(Ordering::SeqCst) {
             return Err(VoiceError::NoMicrophone);
         }
+        self.0.fails.store(false, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::clone(&self.0);
         let stopped = Arc::clone(&stop);
         let thread = thread::Builder::new()
             .name("net-voice-memory".into())
-            .spawn(move || run(&state, captured, played, &stopped))
+            .spawn(move || run(&state, captured, played, &stopped, &lost))
             .map_err(|_| VoiceError::Start)?;
         self.0.open.fetch_add(1, Ordering::SeqCst);
         self.0.opened.fetch_add(1, Ordering::SeqCst);
@@ -106,17 +165,46 @@ impl Devices for Memory {
     }
 }
 
-fn run(state: &State, mut captured: Producer<f32>, mut played: Consumer<f32>, stop: &AtomicBool) {
-    let mut at = 0_u64;
-    let mut next = Instant::now();
+fn run(
+    state: &State,
+    mut captured: Producer<f32>,
+    mut played: Consumer<f32>,
+    stop: &AtomicBool,
+    lost: &Lost,
+) {
+    let rate = state.rate();
+    let start = Instant::now();
+    *state
+        .opened_at
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(start);
+    *state
+        .spoke_at
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    let (mut at, mut ticks) = (0_u64, 0_u64);
+    let mut next = start;
     while !stop.load(Ordering::Relaxed) {
+        if state.fails.load(Ordering::SeqCst) {
+            lost.report();
+            return;
+        }
+        ticks += 1;
+        let until = ticks * u64::from(rate) / TICKS_IN_A_SECOND;
         let says = *state.says.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut played_now = [0.0_f32; STEP];
-        for sample in &mut played_now {
-            let time = at as f32 / RATE as f32;
+        if says.is_some() {
+            state
+                .spoke_at
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(Instant::now);
+        }
+        let mut played_now = Vec::new();
+        while at < until {
+            let time = at as f32 / rate as f32;
             let said = says.map_or(0.0, |hertz| LOUD * (TAU * hertz * time).sin());
             let _ = captured.push(said);
-            *sample = played.pop().unwrap_or(0.0);
+            played_now.push(played.pop().unwrap_or(0.0));
             at += 1;
         }
         state
@@ -129,18 +217,23 @@ fn run(state: &State, mut captured: Producer<f32>, mut played: Consumer<f32>, st
     }
 }
 
-/// The level of one frequency in the samples: about the amplitude of a tone of it.
+/// The level of one frequency in samples at 48 kHz: about the amplitude of a tone of it.
 pub fn level(samples: &[f32], hertz: f32) -> f32 {
-    const WINDOW: usize = 480;
-    let k = 2.0 * (TAU * hertz / RATE as f32).cos();
+    level_at(samples, hertz, RATE)
+}
+
+/// The level of one frequency in samples at this rate. A window is 10 ms.
+pub fn level_at(samples: &[f32], hertz: f32, rate: u32) -> f32 {
+    let window = (rate / 100).max(1) as usize;
+    let k = 2.0 * (TAU * hertz / rate as f32).cos();
     let mut sum = 0.0;
     let mut windows = 0;
-    for window in samples.as_chunks::<WINDOW>().0 {
+    for piece in samples.chunks_exact(window) {
         let (mut a, mut b) = (0.0_f32, 0.0_f32);
-        for sample in window {
+        for sample in piece {
             (a, b) = (sample + k * a - b, a);
         }
-        sum += (a * a + b * b - k * a * b).max(0.0).sqrt() * 2.0 / WINDOW as f32;
+        sum += (a * a + b * b - k * a * b).max(0.0).sqrt() * 2.0 / window as f32;
         windows += 1;
     }
     if windows == 0 {
