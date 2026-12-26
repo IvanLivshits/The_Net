@@ -175,6 +175,9 @@ export const inviteAnswer = (approve: boolean, name: string) =>
   tell<null>("invite_answer", { approve, name });
 export const inviteCancel = () => tell<null>("invite_cancel");
 export const join = (name: string, invite: string) => tell<IdentityState>("join", { name, invite });
+export type JoinPlace = { shared: string | null };
+
+export const joinPlace = (invite: string) => tell<JoinPlace>("join_place", { invite });
 export const joinCancel = () => tell<null>("join_cancel");
 export const devicesProbe = () => tell<Probed>("devices_probe");
 export const deviceRemove = (device: string, name: string, passphrase: string) =>

@@ -1,8 +1,12 @@
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 
+use std::time::Duration;
+
 use net_core::{
-    Discovery, Identity, OwnRelayState, RelaySecret, RelayServer, RelayServerConfig, SharedRelay,
+    Discovery, Identity, Invite, LocalDirectory, OwnRelayState, RelaySecret, RelayServer,
+    RelayServerConfig, SharedRelay,
 };
+use tokio::time::timeout;
 
 use super::{
     Check, NOW, TempDir,
@@ -11,7 +15,7 @@ use super::{
     pairing::Machine,
     secret,
 };
-use crate::session::{AppEvent, NodeState};
+use crate::session::{AppEvent, JoinPlace, NodeState, sentence};
 
 fn free_port() -> u16 {
     loop {
@@ -196,5 +200,68 @@ async fn two_persons_who_planted_with_the_built_in_relay_become_friends_and_the_
     let pair = befriended(alice, bob).await;
 
     tones_cross_between(pair, None, 48_000).await;
+    relay.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_joins_through_the_shared_relay_with_the_choice_for_public_services_never_made()
+ {
+    let relay = shared_relay("shared-join-relay").await;
+    let mut desk = planted_on("shared-join-desk", &relay).await;
+    let discovery = Discovery::Public { relay: None };
+    let tablet = Machine::of_a_build("shared-join-tablet", discovery, Some(relay.shared.clone()));
+    let invite = desk.invite().await;
+    assert_eq!(
+        tablet.session.join_place(&invite),
+        Ok(JoinPlace {
+            shared: Some(SharedRelay::NOTICE)
+        })
+    );
+
+    let joining = tablet.join("tablet", &invite);
+    desk.request().await;
+    desk.session.invite_answer(true, "tablet".into()).unwrap();
+    joining.await.unwrap().unwrap();
+
+    assert_eq!(tablet.session.services().await.unwrap().choice, "unset");
+    assert!(!tablet.locations().services_file().exists());
+    let held = tablet.locations().own_relays().unwrap();
+    assert_eq!(held.list().unwrap().keys(), [relay.shared.key()]);
+    let answers = async {
+        loop {
+            let probed = desk.session.devices_probe().await.unwrap();
+            if probed.devices.iter().any(|device| device.online) {
+                return probed;
+            }
+        }
+    };
+    let probed = timeout(Duration::from_secs(30), answers)
+        .await
+        .expect("the root machine did not reach the new device through the relay");
+    assert_eq!(probed.devices.len(), 1);
+    relay.server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_invite_that_names_the_relay_of_the_build_gets_its_notice() {
+    let relay = shared_relay("shared-place-relay").await;
+    let desk = planted_on("shared-place-desk", &relay).await;
+    let directory = LocalDirectory::new();
+    let home = Machine::root("shared-place-home", &directory).await;
+    let (of_relay, of_home) = (desk.invite().await, home.invite().await);
+    let other = Machine::new("shared-place-other", &directory);
+    let discovery = Discovery::Public { relay: None };
+    let tablet = Machine::of_a_build("shared-place-tablet", discovery, Some(relay.shared.clone()));
+
+    assert_eq!(
+        tablet.session.join_place(&of_relay).unwrap().shared,
+        Some(SharedRelay::NOTICE)
+    );
+    assert_eq!(tablet.session.join_place(&of_home).unwrap().shared, None);
+    assert_eq!(other.session.join_place(&of_relay).unwrap().shared, None);
+    assert_eq!(
+        tablet.session.join_place("hello"),
+        Err(sentence(&Invite::parse("hello").unwrap_err().to_string()))
+    );
     relay.server.shutdown().await;
 }
