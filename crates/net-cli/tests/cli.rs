@@ -4511,7 +4511,7 @@ fn a_device_with_own_relays_does_not_need_the_public_relays() {
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("no own relay answers"),
+        stderr(&output).contains("no relay of this device answers"),
         "{}",
         stderr(&output)
     );
@@ -4965,7 +4965,7 @@ fn relay_serve_runs_the_relay_and_a_new_device_pairs_through_it_and_talks() {
     serve.arg(&address);
     let serve = Running::start(serve);
     serve.until("the relay and its node run", |out, _| {
-        out.contains("own relay: ") && out.contains("waiting for connections")
+        out.contains("relay online: ") && out.contains("waiting for connections")
     });
     let (out, err) = (serve.out(), serve.err());
     assert!(out.contains("relay    : tnr_"), "{out}");
@@ -5270,7 +5270,7 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     let serve = Running::start(serve);
     serve.until(
         "the relay of the root machine and its node run",
-        |out, _| out.contains("own relay: ") && out.contains("waiting for connections"),
+        |out, _| out.contains("relay online: ") && out.contains("waiting for connections"),
     );
     let mut invite = home();
     invite.args(["pair", "invite"]);
@@ -5440,7 +5440,7 @@ fn a_relay_without_the_root_keys_serves_two_devices_that_were_paired_at_home() {
     let listen = Running::start(listen);
     listen.until(
         "the root machine is online through the far relay",
-        |out, _| out.contains("own relay: ") && out.contains("waiting for connections"),
+        |out, _| out.contains("relay online: ") && out.contains("waiting for connections"),
     );
     listen.until("the far relay took the lists of the root machine", |out, _| {
         out.contains(&format!(
@@ -5551,7 +5551,7 @@ fn a_relay_with_an_ipv6_address_serves_a_pairing_and_a_dial_over_ipv6() {
     let serve = Running::start(serve);
     serve.until(
         "the relay with the IPv6 address and its node run",
-        |out, _| out.contains("own relay: ") && out.contains("waiting for connections"),
+        |out, _| out.contains("relay online: ") && out.contains("waiting for connections"),
     );
     let out = serve.out();
     assert!(out.contains(&format!("address  : {address}\n")), "{out}");
@@ -5633,7 +5633,7 @@ impl Home {
         serve.arg(format!("127.0.0.1:{port}"));
         let serve = Running::start(serve);
         serve.until("the relay and its node run", |out, _| {
-            out.contains("own relay: ") && out.contains("waiting for connections")
+            out.contains("relay online: ") && out.contains("waiting for connections")
         });
         let home = Self { dir, serve };
         home.pair("phone");
@@ -5692,7 +5692,7 @@ impl Home {
         listen.arg("listen");
         let listen = Running::start(listen);
         listen.until("the device listens", |out, _| {
-            out.contains("own relay: ") && out.contains("waiting for connections")
+            out.contains("relay online: ") && out.contains("waiting for connections")
         });
         listen
     }

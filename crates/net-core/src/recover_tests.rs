@@ -162,6 +162,7 @@ impl World {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            shared_relay: None,
             friends_dir: None,
             devices_file: None,
         })
@@ -831,6 +832,7 @@ async fn a_recovered_machine_runs_on_the_relay_that_the_helper_gave() {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            shared_relay: None,
             friends_dir: None,
             devices_file: None,
         }

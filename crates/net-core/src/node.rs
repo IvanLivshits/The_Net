@@ -132,7 +132,12 @@ impl Node {
             }
             None => OwnRelays::default(),
         };
-        let relays = Relays::new(known, config.relays_files, own_mode, config.places);
+        let relays = Relays::new(
+            known,
+            config.relays_files,
+            (own_mode, config.shared_relay),
+            config.places,
+        );
         let (list, devices_file) = (config.revocation, config.devices_file);
         let registry =
             tokio::task::spawn_blocking(move || Registry::new(list).remembering(devices_file))
@@ -1117,6 +1122,7 @@ mod tests {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            shared_relay: None,
             friends_dir: None,
             devices_file: None,
         }

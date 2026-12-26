@@ -65,6 +65,7 @@ async fn node(directory: &LocalDirectory, person: Option<u8>) -> Node {
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        shared_relay: None,
         friends_dir: None,
         devices_file: None,
     })
@@ -1054,6 +1055,7 @@ async fn start(directory: &LocalDirectory, identity: Identity, setup: Setup<'_>)
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        shared_relay: None,
         friends_dir: None,
         devices_file: None,
     })

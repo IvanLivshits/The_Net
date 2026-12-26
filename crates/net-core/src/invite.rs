@@ -64,7 +64,7 @@ impl Invite {
     /// One sentence for the person who shows an invite that [`Invite::is_local_only`]. It
     /// names no command and no button.
     pub const LOCAL_ONLY: &str =
-        "This device cannot reach your relay. Pair the device on the same local network.";
+        "This device cannot reach its relay. Pair the device on the same local network.";
 
     /// Makes an invite of the node `root` with a new random secret from the operating system.
     pub fn generate(root: NodeId) -> Result<Self> {

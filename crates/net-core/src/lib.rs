@@ -96,7 +96,7 @@ pub use quorum::{CollectedShares, QuorumState, ShareCall};
 pub use recover::RecoveryKit;
 pub use relay::{
     AddressRecord, AdmittedList, InvitePlaces, OwnRelayState, OwnRelays, RelayKey, RelayList,
-    RelayLists, RelayPack, RelaySecret,
+    RelayLists, RelayPack, RelaySecret, SharedRelay,
     reach::{AddressSource, RelayListsStatus, RelayNote, RelayReach, RelayStatus},
 };
 #[cfg(feature = "relay")]

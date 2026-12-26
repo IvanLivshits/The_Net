@@ -335,7 +335,7 @@ pub fn status_text(status: &RootStatus, dir: &Path) -> String {
 
 pub fn relay_addresses_not_kept(error: &Error) -> String {
     format!(
-        "note: the addresses of your relays were not stored on this machine: {error}. \
+        "note: the relay addresses were not stored on this machine: {error}. \
          Bring them with `net relay import`."
     )
 }
@@ -452,7 +452,7 @@ pub fn event_line(event: &NetEvent) -> Option<String> {
         ),
         NetEvent::OwnRelayOnline { relays } => {
             let relays: Vec<String> = relays.iter().map(ToString::to_string).collect();
-            format!("own relay: {}", relays.join(", "))
+            format!("relay online: {}", relays.join(", "))
         }
         NetEvent::OwnRelayUnreachable => {
             format!("warning: {}", OwnRelayState::Unreachable.explain())
@@ -1488,11 +1488,11 @@ mod tests {
             line(NetEvent::OwnRelayOnline {
                 relays: vec![relay]
             }),
-            format!("own relay: {relay}")
+            format!("relay online: {relay}")
         );
         assert_eq!(
             line(NetEvent::OwnRelayUnreachable),
-            "warning: This device cannot reach your own relay. \
+            "warning: This device cannot reach its relay. \
              It cannot reach your other devices until it can."
         );
         assert_eq!(

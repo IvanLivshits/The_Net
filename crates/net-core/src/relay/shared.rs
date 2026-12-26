@@ -1,0 +1,75 @@
+use std::net::SocketAddr;
+
+use data_encoding::HEXLOWER_PERMISSIVE;
+
+use super::{AddressRecord, OwnRelays, RelayKey};
+use crate::error::{Error, Result};
+
+/// The shared relay that a build of the program names: its key and its address record.
+///
+/// The project runs this relay for each person. The three values of a build are public,
+/// and no one of them is a secret. A value of this type holds only a record that the key
+/// of the relay signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedRelay {
+    record: AddressRecord,
+}
+
+impl SharedRelay {
+    /// What a person is told about the shared relay, in one sentence. It names no command
+    /// and no button.
+    pub const NOTICE: &str = "This device connects through the relay of The Net project. That server sees the address of this device and which devices it talks to, and it cannot read or hear anything.";
+
+    /// One sentence for a person whose device does not use the shared relay. It names no
+    /// command and no button.
+    pub const NOT_USED: &str =
+        "This device is not on the relay of The Net project, so it does not reach friends who are.";
+
+    /// Reads the three values of a build: the key of the relay in its text form, one
+    /// address of the relay as `IP:PORT`, and the canonical bytes of the address record of
+    /// the relay in hexadecimal.
+    ///
+    /// The record must be a valid record of that key, and it must name that address.
+    /// Otherwise the error is [`Error::InvalidSharedRelay`].
+    pub fn from_build(key: &str, address: &str, record: &str) -> Result<Self> {
+        let key: RelayKey = key
+            .trim()
+            .parse()
+            .map_err(|_| Error::InvalidSharedRelay("the key is not a relay key"))?;
+        let address: SocketAddr = address
+            .trim()
+            .parse()
+            .map_err(|_| Error::InvalidSharedRelay("the address is not an address with a port"))?;
+        let bytes = HEXLOWER_PERMISSIVE
+            .decode(record.trim().as_bytes())
+            .map_err(|_| Error::InvalidSharedRelay("the record is not hexadecimal"))?;
+        let record = AddressRecord::from_canonical_bytes(&bytes)
+            .map_err(|_| Error::InvalidSharedRelay("the record is not a valid address record"))?;
+        if record.relay() != key {
+            return Err(Error::InvalidSharedRelay(
+                "the record is of another relay key",
+            ));
+        }
+        if !record.addresses().contains(&address) {
+            return Err(Error::InvalidSharedRelay(
+                "the record does not name the address",
+            ));
+        }
+        Ok(Self { record })
+    }
+
+    /// The key of the relay.
+    pub fn key(&self) -> RelayKey {
+        self.record.relay()
+    }
+
+    /// The address record of the relay.
+    pub fn record(&self) -> &AddressRecord {
+        &self.record
+    }
+
+    /// Tells if the relay list in `relays` names this relay.
+    pub fn is_used_by(&self, relays: &OwnRelays) -> bool {
+        relays.list().is_some_and(|list| list.contains(&self.key()))
+    }
+}

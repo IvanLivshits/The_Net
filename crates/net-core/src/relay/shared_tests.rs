@@ -1,15 +1,16 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use super::{
-    OwnRelays, control,
+    AddressRecord, OwnRelayState, OwnRelays, SharedRelay, control,
     guests::{Guest, now},
     join_tests::{copy, hosted, join, new_device, relay_only},
-    net_tests::{Device, LIMIT, World, online, pass, until},
-    server::{RelayServer, RelayServerConfig},
-    testing::{free_port, secret},
+    net_tests::{Device, LIMIT, TIME, World, online, pass, until},
+    server::{RelayServer, RelayServerConfig, SHARED_CLIENT_BYTES_PER_SECOND},
+    testing::{Forwarder, free_port, secret},
 };
 use crate::{
-    config::Discovery, friend::FriendPing, locations::Locations, node::Node, person::PersonId,
+    config::Discovery, error::Error, event::Route, friend::FriendPing, identity::Identity,
+    locations::Locations, node::Node, person::PersonId,
 };
 
 pub(crate) fn machine(world: &World, name: &str) -> Locations {
@@ -34,6 +35,7 @@ pub(crate) async fn shared_at(machine: &Locations, port: u16, places: usize) -> 
 
 pub(crate) async fn through_the_relay(world: &World, device: &Device, known: &OwnRelays) -> Node {
     let mut config = device.config(Discovery::OwnRelays, known.clone());
+    config.shared_relay = Some(secret(7).public());
     let name = device.proof.cert().name().to_string();
     config.friends_dir = Some(world.dir.file(&format!("{name}.friends")));
     config.devices_file = Some(world.dir.file(&format!("{name}.devices")));
@@ -260,5 +262,257 @@ async fn the_endpoint_of_a_shared_relay_answers_an_invite_and_takes_no_pack_and_
 
     assert!(shared.guest_ends().is_empty());
     assert!(vps.relay_lists().unwrap().is_none());
+    shared.shutdown().await;
+}
+
+fn hex(record: &AddressRecord) -> String {
+    data_encoding::HEXLOWER.encode(&record.to_canonical_bytes())
+}
+
+#[test]
+fn the_three_values_of_a_build_must_fit_each_other() {
+    let at: SocketAddr = "203.0.113.7:7842".parse().unwrap();
+    let record = AddressRecord::sign(&secret(7), 3, &[at]).unwrap();
+    let key = secret(7).public().to_string();
+    let other = AddressRecord::sign(&secret(8), 3, &[at]).unwrap();
+    let mut damaged = hex(&record);
+    damaged.replace_range(80..82, if &damaged[80..82] == "00" { "01" } else { "00" });
+    let refused = |key: &str, address: &str, record: &str| {
+        let error = SharedRelay::from_build(key, address, record).unwrap_err();
+        assert!(matches!(error, Error::InvalidSharedRelay(_)), "{error}");
+        error.to_string()
+    };
+
+    let relay = SharedRelay::from_build(&key, "203.0.113.7:7842\n", &hex(&record)).unwrap();
+
+    assert_eq!((relay.key(), relay.record()), (secret(7).public(), &record));
+    assert!(refused("tnr_no", "203.0.113.7:7842", &hex(&record)).contains("not a relay key"));
+    assert!(refused(&key, "203.0.113.7", &hex(&record)).contains("not an address"));
+    assert!(refused(&key, "203.0.113.8:7842", &hex(&record)).contains("does not name"));
+    assert!(refused(&key, "203.0.113.7:7842", &hex(&other)).contains("another relay key"));
+    assert!(refused(&key, "203.0.113.7:7842", &damaged).contains("not a valid address record"));
+    assert!(refused(&key, "203.0.113.7:7842", "xyz").contains("not hexadecimal"));
+}
+
+#[test]
+fn a_person_who_takes_the_shared_relay_gets_one_signed_list_and_a_node_on_that_relay() {
+    let world = World::new("shared-plant");
+    let locations = Locations {
+        key_file: world.dir.file("node.key"),
+        root_dir: world.dir.file("root"),
+    };
+    let node = Identity::load_or_create(&locations.key_file).unwrap().id();
+    let name = "desk".parse().unwrap();
+    world
+        .store
+        .own_device(node, &locations.proof_file(), name, TIME, Some(&pass()))
+        .unwrap();
+    let at: SocketAddr = "203.0.113.7:7842".parse().unwrap();
+    let record = AddressRecord::sign(&secret(7), 3, &[at]).unwrap();
+    let relay = SharedRelay::from_build(
+        &secret(7).public().to_string(),
+        "203.0.113.7:7842",
+        &hex(&record),
+    )
+    .unwrap();
+    let before = locations.own_relays().unwrap();
+
+    locations
+        .use_shared_relay(&world.store, &relay, node, Some(&pass()))
+        .unwrap();
+    locations
+        .use_shared_relay(&world.store, &relay, node, None)
+        .unwrap();
+
+    let held = locations.own_relays().unwrap();
+    assert!(!relay.is_used_by(&before) && relay.is_used_by(&held));
+    assert_eq!(held.list().unwrap().version(), 1);
+    assert_eq!(held.list().unwrap().keys(), [relay.key()]);
+    assert_eq!(held.records(), [record]);
+    let identity = Identity::load_or_create(&locations.key_file).unwrap();
+    let config = locations
+        .node_config(identity, Discovery::Public { relay: None })
+        .unwrap();
+    assert!(matches!(config.discovery, Discovery::OwnRelays));
+}
+
+async fn rings(calls: &mut crate::call::Calls) -> crate::call::Call {
+    let request = tokio::time::timeout(LIMIT, calls.next()).await.unwrap();
+    request.unwrap().accept().await.unwrap()
+}
+
+#[tokio::test]
+async fn two_persons_on_one_shared_relay_become_friends_ping_and_call_on_a_direct_path() {
+    let (ann, ben) = (World::new("shared-two-ann"), World::new("shared-two-ben"));
+    let vps = machine(&ann, "vps");
+    let shared = shared_at(&vps, free_port(), 16).await;
+    let record = vps.own_relay_record().unwrap().unwrap();
+    let start = async |world: &World| {
+        let known = world.known(&world.list(&[7]), std::slice::from_ref(&record));
+        let device = world.device("desk");
+        let mut config = device.config(Discovery::OwnRelays, known);
+        config.shared_relay = Some(shared.key());
+        config.friends_dir = Some(world.dir.file("friends"));
+        let node = Node::bind(config).await.unwrap();
+        online(&node).await;
+        node
+    };
+    let (first, second) = (start(&ann).await, start(&ben).await);
+
+    let (of_ben, of_ann) = befriend_through_the_relay(&first, &second).await;
+
+    assert_eq!(first.own_relay_state(), Some(OwnRelayState::SharedOnline));
+    assert!(answers(&first, of_ben).await && answers(&second, of_ann).await);
+    let mut calls = second.calls();
+    let both = async { tokio::join!(first.call(of_ben), rings(&mut calls)) };
+    let (made, mut taken) = tokio::time::timeout(LIMIT, both).await.unwrap();
+    let made = made.unwrap().unwrap();
+    made.sender().send(b"frame").unwrap();
+    let heard = tokio::time::timeout(LIMIT, taken.recv()).await.unwrap();
+    assert_eq!(heard, Some((0, b"frame".to_vec())));
+    until("the call found no direct path", || {
+        matches!(made.route(), Some(Route::Direct(_)))
+    })
+    .await;
+    shared.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_call_with_no_direct_path_goes_through_the_shared_relay_far_below_its_limit() {
+    const FRAME: [u8; 40] = [7; 40];
+    const SECONDS: u64 = 4;
+    let (ann, ben) = (World::new("shared-load-ann"), World::new("shared-load-ben"));
+    let vps = machine(&ann, "vps");
+    let shared = shared_at(&vps, free_port(), 16).await;
+    let relay_at = SocketAddr::from((Ipv4Addr::LOCALHOST, shared.port()));
+    let (door_of_ann, door_of_ben) = (Forwarder::to(relay_at), Forwarder::to(relay_at));
+    let start = async |world: &World, door: &Forwarder| {
+        let record = AddressRecord::sign(&secret(7), 1, &[door.address]).unwrap();
+        let known = world.known(&world.list(&[7]), &[record]);
+        through_the_relay(world, &world.device("desk"), &known).await
+    };
+    let first = start(&ann, &door_of_ann).await;
+    let second = start(&ben, &door_of_ben).await;
+    let (of_ben, _) = befriend_through_the_relay(&first, &second).await;
+    let mut calls = second.calls();
+    let both = async { tokio::join!(first.call(of_ben), rings(&mut calls)) };
+    let (made, mut taken) = tokio::time::timeout(LIMIT, both).await.unwrap();
+    let mut made = made.unwrap().unwrap();
+    let (to_ben, to_ann) = (made.sender(), taken.sender());
+
+    let (sent_before, received_before) = door_of_ann.bytes();
+    let started = std::time::Instant::now();
+    let speaking = async {
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(10));
+        for _ in 0..SECONDS * 100 {
+            tick.tick().await;
+            to_ben.send(&FRAME).unwrap();
+            to_ann.send(&FRAME).unwrap();
+        }
+    };
+    let hearing = async |call: &mut crate::call::Call| {
+        let mut heard = 0u64;
+        while heard < SECONDS * 95 {
+            match tokio::time::timeout(LIMIT, call.recv()).await {
+                Ok(Some((_, frame))) if frame == FRAME => heard += 1,
+                other => panic!("the sound stopped after {heard} frames: {other:?}"),
+            }
+        }
+        heard
+    };
+    let (_, at_ann, at_ben) = tokio::join!(speaking, hearing(&mut made), hearing(&mut taken));
+    let seconds = started.elapsed().as_secs_f64();
+    let (sent, received) = door_of_ann.bytes();
+
+    let up = (sent - sent_before) as f64 / seconds;
+    let down = (received - received_before) as f64 / seconds;
+    eprintln!(
+        "one call through the relay: one side sends {up:.0} bytes in a second to the relay and gets {down:.0}; the limit for one node key is {SHARED_CLIENT_BYTES_PER_SECOND}"
+    );
+    assert!(at_ann >= SECONDS * 95 && at_ben >= SECONDS * 95);
+    assert!(matches!(made.route(), Some(Route::Relay(_))));
+    assert!(
+        up > 4000.0 && up < f64::from(SHARED_CLIENT_BYTES_PER_SECOND) / 4.0,
+        "{up}"
+    );
+    shared.shutdown().await;
+}
+
+#[test]
+fn no_sentence_of_a_node_on_the_shared_relay_says_that_the_relay_is_its_own() {
+    let shared = [
+        OwnRelayState::SharedOnline.explain(),
+        OwnRelayState::SharedUnreachable.explain(),
+        SharedRelay::NOTICE,
+        SharedRelay::NOT_USED,
+    ];
+    let both = [
+        OwnRelayState::Unreachable.explain().to_string(),
+        Error::OwnRelayUnreachable.to_string(),
+        crate::invite::Invite::LOCAL_ONLY.to_string(),
+        OwnRelays::NOT_TAKEN.to_string(),
+    ];
+
+    for sentence in shared {
+        assert!(
+            sentence.contains("the relay of The Net project"),
+            "{sentence}"
+        );
+        assert!(!sentence.contains("own relay"), "{sentence}");
+    }
+    for sentence in both {
+        assert!(!sentence.contains("your own relay"), "{sentence}");
+        assert!(!sentence.contains("your relay"), "{sentence}");
+    }
+    assert_eq!(
+        OwnRelayState::Online.explain(),
+        "This device is online through your own relay."
+    );
+}
+
+#[tokio::test]
+async fn the_root_machine_brings_its_lists_to_a_relay_only_if_the_relay_is_not_the_shared_one() {
+    let world = World::new("shared-no-pack");
+    let vps = machine(&world, "vps");
+    let shared = shared_at(&vps, free_port(), 16).await;
+    let record = vps.own_relay_record().unwrap().unwrap();
+    let known = world.known(&world.list(&[7]), std::slice::from_ref(&record));
+    let (desk, laptop) = (world.device("desk"), world.device("laptop"));
+    world.store.relay_pack(Some(&pass())).unwrap();
+    let on_the_root_machine = |device: &Device, shared_relay| {
+        let mut config = device.config(Discovery::OwnRelays, known.clone());
+        config.registry_dir = Some(world.dir.file("root"));
+        config.shared_relay = shared_relay;
+        Node::bind_adjusted(config, relay_only())
+    };
+    let refused = |event: &crate::event::NetEvent| {
+        matches!(event, crate::event::NetEvent::RelayRefusedLists { .. })
+    };
+
+    let unaware = on_the_root_machine(&desk, None).await.unwrap();
+    let mut events = unaware.events();
+    let started = std::time::Instant::now();
+    super::net_tests::event(&mut events, refused).await;
+    let took = started.elapsed();
+    unaware.close().await;
+
+    let aware = on_the_root_machine(&laptop, Some(shared.key()))
+        .await
+        .unwrap();
+    let mut events = aware.events();
+    online(&aware).await;
+    let nothing = tokio::time::timeout(took * 3, async {
+        while let Some(event) = events.next().await {
+            if refused(&event) {
+                return;
+            }
+        }
+    })
+    .await;
+
+    assert!(
+        nothing.is_err(),
+        "the node brought a pack to the shared relay"
+    );
     shared.shutdown().await;
 }
