@@ -388,3 +388,32 @@ fn a_device_that_goes_away_runs_the_sign_of_the_loss_one_time() {
     assert!(signs.try_recv().is_err());
     assert!(!memory.is_open());
 }
+
+#[test]
+fn frames_of_random_bytes_from_the_other_side_do_not_stop_the_sound() {
+    let heard = Memory::default();
+    let listener = Voice::start(&heard, |_| {}, || {}).unwrap();
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+
+    for seq in 0..5000_u32 {
+        let size = 1 + (random() % 1000) as usize;
+        let frame = (0..size).map(|_| random() as u8).collect();
+        listener.heard(seq, frame);
+        if seq % 100 == 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let before = heard.heard().len();
+    let start = Instant::now();
+    while heard.heard().len() < before + SECOND / 10 {
+        assert!(start.elapsed() < LIMIT, "the speaker stopped");
+        thread::sleep(Duration::from_millis(20));
+    }
+}

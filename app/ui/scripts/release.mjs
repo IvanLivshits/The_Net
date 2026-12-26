@@ -41,7 +41,12 @@ export function checkDist(dist) {
       problems.push(`${name}: holds "${ban}"`);
     }
   }
-  for (const licence of ["Marcellus-OFL.txt", "IBM-Plex-Sans-OFL.txt", "IBM-Plex-Mono-OFL.txt"]) {
+  for (const licence of [
+    "Marcellus-OFL.txt",
+    "IBM-Plex-Sans-OFL.txt",
+    "IBM-Plex-Mono-OFL.txt",
+    "libopus-BSD-3-Clause.txt",
+  ]) {
     if (!names.includes(`licenses/${licence}`)) {
       problems.push(`licenses/${licence}: missing`);
     }
