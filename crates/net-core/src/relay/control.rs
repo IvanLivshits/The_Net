@@ -151,6 +151,11 @@ pub(crate) mod desk {
                 break;
             };
             let reply = match bytes.split_first() {
+                Some((&GUEST, rest)) if door.is_open() => match Guest::from_bytes(rest) {
+                    Some(_) => TAKEN,
+                    None => REFUSED,
+                },
+                _ if door.is_open() => REFUSED,
                 Some((&GUEST, rest)) => guest(door, rest),
                 Some((&PACK, rest)) => pack(door, locations, rest).await,
                 Some((&REACH, rest)) => reach(locations, key, peer, rest).await,

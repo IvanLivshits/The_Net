@@ -91,7 +91,7 @@ use std::{
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream},
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -260,14 +260,17 @@ pub(crate) struct Forwarder {
     stopped: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     streams: Arc<Mutex<Vec<TcpStream>>>,
+    sent: Arc<AtomicU64>,
+    received: Arc<AtomicU64>,
 }
 
-fn pump(mut from: TcpStream, mut to: TcpStream) {
+fn pump(mut from: TcpStream, mut to: TcpStream, passed: Arc<AtomicU64>) {
     let mut buffer = [0u8; 16 * 1024];
     while let Ok(read) = from.read(&mut buffer) {
         if read == 0 || to.write_all(&buffer[..read]).is_err() {
             break;
         }
+        passed.fetch_add(read as u64, Ordering::SeqCst);
     }
     let _ = to.shutdown(Shutdown::Both);
     let _ = from.shutdown(Shutdown::Both);
@@ -281,6 +284,8 @@ impl Forwarder {
         let streams: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
         let paused = Arc::new(AtomicBool::new(false));
         let (flag, kept, pausing) = (stopped.clone(), streams.clone(), paused.clone());
+        let (sent, received): (Arc<AtomicU64>, Arc<AtomicU64>) = Default::default();
+        let (up, down) = (sent.clone(), received.clone());
         std::thread::spawn(move || {
             for incoming in listener.incoming() {
                 let Ok(incoming) = incoming else { break };
@@ -300,8 +305,9 @@ impl Forwarder {
                 kept.lock()
                     .unwrap()
                     .extend([incoming.try_clone().unwrap(), outgoing.try_clone().unwrap()]);
-                std::thread::spawn(move || pump(incoming, outgoing));
-                std::thread::spawn(move || pump(b, a));
+                let (up, down) = (up.clone(), down.clone());
+                std::thread::spawn(move || pump(incoming, outgoing, up));
+                std::thread::spawn(move || pump(b, a, down));
             }
         });
         Self {
@@ -309,7 +315,16 @@ impl Forwarder {
             stopped,
             paused,
             streams,
+            sent,
+            received,
         }
+    }
+
+    pub(crate) fn bytes(&self) -> (u64, u64) {
+        (
+            self.sent.load(Ordering::SeqCst),
+            self.received.load(Ordering::SeqCst),
+        )
     }
 
     pub(crate) fn pause(&self) {

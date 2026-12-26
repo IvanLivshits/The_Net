@@ -37,6 +37,7 @@ const SERVICES: Services = {
   choice: "on",
   line: "Online through public relays.",
   notice: { operator: "", sees: [], cannot_see: [], without: "" },
+  shared: null,
 };
 
 vi.mock("./bridge", () => {

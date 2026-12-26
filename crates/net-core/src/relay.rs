@@ -618,7 +618,7 @@ pub struct OwnRelays {
 impl OwnRelays {
     /// One sentence for the person after [`NetEvent::RelayListNotTaken`](crate::NetEvent):
     /// what happened and what the device needs. It names no command and no button.
-    pub const NOT_TAKEN: &str = "This device joined, but it did not get the list of your relays, so it cannot reach your other devices yet. Bring the relay list and an address record of one relay to this device from the machine that holds the root keys.";
+    pub const NOT_TAKEN: &str = "This device joined, but it did not get the relay list, so it cannot reach your other devices yet. Bring the relay list and an address record of one relay to this device from the machine that holds the root keys.";
 
     /// Reads the relay list and the address records of a device from their two files.
     ///
@@ -817,15 +817,19 @@ pub(crate) mod admitted;
 mod admitted_tests;
 pub(crate) mod control;
 pub(crate) mod lists;
+mod lone;
 pub(crate) mod names;
 pub(crate) mod net;
+mod shared;
 #[cfg(test)]
 mod store_tests;
 pub(crate) mod tls;
 
 pub use admitted::{AdmittedList, RelayPack};
 pub use lists::RelayLists;
+pub(crate) use lone::{lone_record, sign_lone_record};
 pub use net::{InvitePlaces, OwnRelayState};
+pub use shared::SharedRelay;
 
 #[cfg(test)]
 pub(crate) mod testing;
@@ -842,5 +846,7 @@ pub(crate) mod reach;
 pub mod server;
 #[cfg(test)]
 mod server_tests;
+#[cfg(test)]
+pub(crate) mod shared_tests;
 #[cfg(test)]
 mod tests;

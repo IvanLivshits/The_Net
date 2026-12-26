@@ -722,8 +722,12 @@ pub enum Error {
         found: u64,
     },
 
+    /// The values of the shared relay of a build do not fit each other.
+    #[error("the shared relay of this build is not valid: {0}")]
+    InvalidSharedRelay(&'static str),
+
     /// The node runs on the own relays of its person, and no relay answers now.
-    #[error("no own relay answers, so this device cannot reach another device now")]
+    #[error("no relay of this device answers, so this device cannot reach another device now")]
     OwnRelayUnreachable,
 
     /// The text is not a name for a friend.

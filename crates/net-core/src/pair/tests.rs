@@ -105,6 +105,7 @@ async fn node(directory: &LocalDirectory, person: Option<u8>) -> Node {
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        shared_relay: None,
         friends_dir: None,
         devices_file: None,
     })
@@ -679,6 +680,7 @@ async fn node_with_proof_file(directory: &LocalDirectory, file: std::path::PathB
         places: Default::default(),
         running_file: None,
         own_relay: None,
+        shared_relay: None,
         friends_dir: None,
         devices_file: None,
     })

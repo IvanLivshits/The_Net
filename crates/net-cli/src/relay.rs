@@ -85,6 +85,12 @@ pub const SERVE_NEEDS_LISTS: &str = "This machine holds no root keys and no list
 #[cfg(feature = "relay")]
 pub const RELAY_ONLY_WAITING: &str = "The relay serves your devices. This machine runs no node. Stop with Ctrl-C.\n\
      Carry the address record to the machine with the root keys: `net relay record FILE` here, then `net relay import FILE` there.";
+#[cfg(feature = "relay")]
+pub const SHARED_WAITING: &str = "The relay serves the devices of each person. This machine runs no node. Stop with Ctrl-C.\n\
+     A build of the app takes three values: the key and one address from the lines above, and the file of `net relay record FILE`.";
+#[cfg(feature = "relay")]
+pub const SHARED_NO_RECORD: &str = "The relay could not sign its address record, so no device would find it. \
+     The relay list of this machine does not name the key of this relay.";
 pub const NEEDS_ROOT: &str = "This command runs on the machine that holds the root keys.";
 pub const NO_RELAY_TO_EXPORT: &str = "the person has no relay, so there is nothing to export. \
      Add the key of the relay first: `net relay add KEY`.";
@@ -441,9 +447,17 @@ pub(crate) async fn relay_serve(
     port: u16,
     addresses: Vec<SocketAddr>,
     mapping: PortMapping,
+    shared: bool,
 ) -> Result<()> {
     if addresses.len() > MAX_ADDRESSES {
         bail!(TOO_MANY_ADDRESSES);
+    }
+    if shared {
+        let locations = beside(&args.key_file);
+        let file = locations.relay_key_file();
+        let secret = tokio::task::spawn_blocking(move || RelaySecret::load_or_create(&file));
+        let config = RelayServerConfig::shared(secret.await??, locations);
+        return serve_relay_only(config, port, addresses, mapping, true).await;
     }
     let dir = std::path::absolute(&args.root_dir)?;
     let now = seconds_since_epoch(SystemTime::now()).ok_or_else(|| anyhow!(CLOCK))?;
@@ -451,7 +465,7 @@ pub(crate) async fn relay_serve(
     let (root_dir, locations) = (dir.clone(), beside(&args.key_file));
     let only = tokio::task::spawn_blocking(move || relay_only_config(&root_dir, &locations));
     if let Some(config) = only.await?? {
-        return serve_relay_only(config, port, addresses, mapping).await;
+        return serve_relay_only(config, port, addresses, mapping, false).await;
     }
     let prepared = tokio::task::spawn_blocking(move || prepare_relay(&dir, &key_file, now));
     let mut config = prepared.await??;
@@ -513,10 +527,12 @@ pub(crate) async fn serve_relay_only(
     port: u16,
     addresses: Vec<SocketAddr>,
     mapping: PortMapping,
+    shared: bool,
 ) -> Result<()> {
     config.port = port;
     config.addresses = addresses;
     config.mapping = mapping;
+    let record_of = config.locations.clone();
     let server = RelayServer::spawn(config)
         .await
         .map_err(|error| anyhow!(start_refusal(&error, port)))?;
@@ -525,8 +541,19 @@ pub(crate) async fn serve_relay_only(
         server.shutdown().await;
         bail!("{}\n{}", RelayStatus::NO_ADDRESS, NO_ADDRESS);
     }
+    let signed = tokio::task::spawn_blocking(move || {
+        record_of.is_some_and(|locations| matches!(locations.own_relay_record(), Ok(Some(_))))
+    });
+    if shared && !signed.await? {
+        server.shutdown().await;
+        bail!(SHARED_NO_RECORD);
+    }
     println!("{}", status_text(&seen));
-    println!("\n{}\n", RELAY_ONLY_WAITING);
+    let waiting = match shared {
+        true => SHARED_WAITING,
+        false => RELAY_ONLY_WAITING,
+    };
+    println!("\n{waiting}\n");
     loop {
         tokio::select! {
             next = server.status_after(&seen) => {

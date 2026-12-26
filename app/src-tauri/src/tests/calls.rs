@@ -12,7 +12,7 @@ use super::{
 };
 use crate::session::{AppEvent, CallView, sentence};
 
-struct Pair {
+pub(super) struct Pair {
     alice: Machine,
     bob: Machine,
     alice_id: String,
@@ -21,8 +21,12 @@ struct Pair {
 
 async fn friends(name: &str) -> Pair {
     let directory = LocalDirectory::new();
-    let mut alice = Machine::root(&format!("{name}-alice"), &directory).await;
+    let alice = Machine::root(&format!("{name}-alice"), &directory).await;
     let bob = Machine::root(&format!("{name}-bob"), &directory).await;
+    befriended(alice, bob).await
+}
+
+pub(super) async fn befriended(mut alice: Machine, bob: Machine) -> Pair {
     met(&mut alice, &bob).await;
     let (at_alice, at_bob) = tokio::join!(
         alice.session.friend_answer(true, "Bob".into()),
@@ -122,7 +126,10 @@ async fn second_of_sound(memory: &Memory) -> Vec<f32> {
 }
 
 async fn tones_cross(name: &str, loss: Option<u8>, rate_of_the_caller: u32) {
-    let mut pair = friends(name).await;
+    tones_cross_between(friends(name).await, loss, rate_of_the_caller).await;
+}
+
+pub(super) async fn tones_cross_between(mut pair: Pair, loss: Option<u8>, rate_of_the_caller: u32) {
     pair.alice.sound.runs_at(rate_of_the_caller);
     for (machine, hertz) in [(&pair.alice, 1000.0), (&pair.bob, 1400.0)] {
         machine.sound.says(Some(hertz));

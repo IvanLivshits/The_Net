@@ -195,7 +195,7 @@ Part 3 as built:
 - The report goes to the node of the relay machine, over a connection of The Net, with the service byte `0x08`. Each device sends it after the hello of each connection. The node takes it only from a device of the same person, only for its own relay key, only for the number of its current record, and only for an outside address of that record. It writes `node.relay-seen`, and the relay reads and removes the file. `RelayServer::ask_devices` dials the devices of the registry, so that an online device reports at once. `net relay serve` calls it 15 seconds after the start and then every 10 minutes while the state is `NotTested`.
 - A confirmation ends when its address leaves the record. It does not end with time: the status shows when it was made.
 - `net relay status` reads `node.relay-status`, which the relay writes at each change. A lock of the operating system on `node.relay-running.<process id>.<start time>` tells whether a relay process runs, as for the marker of a node.
-- The sentence for a device whose relay is silent now says only what the device knows: "This device cannot reach your own relay. It cannot reach your other devices until it can." The relay may run and serve other devices.
+- The sentence for a device whose relay is silent now says only what the device knows: "This device cannot reach its relay. It cannot reach your other devices until it can." The relay may run and serve other devices.
 - `net relay serve --no-port-mapping` asks no router. A debug build also reads `NET_TEST_NO_PORT_MAPPING`, and the tests of the command line set it for each process, so no test can ask a router.
 - Checked on one home network: a router that answers none of UPnP, NAT-PMP and PCP. The relay ran with its local address alone and the state `NotReachable`. Not checked: a router that opens the port, and the report of a device from another network. The tests use a fake router and the address rule alone.
 
@@ -305,7 +305,7 @@ An own relay does not find a device. Today `bind_public` in `net-core` uses `pre
   - A device dials it again and again, with a pause that grows to 16 seconds (`build_backoff`).
   - `Endpoint::online` does not return. `net-core` reports `NetEvent::RelayUnreachable` after 10 seconds.
   - An open direct connection goes on. A new connection to a device has no path, also on the same local network.
-  - The person sees: "This device cannot reach your own relay. It cannot reach your other devices until it can." The sentence says only what the device knows: the relay may run and serve other devices. The software does not switch to a public relay without consent.
+  - The person sees: "This device cannot reach its relay. It cannot reach your other devices until it can." The sentence says only what the device knows: the relay may run and serve other devices. The software does not switch to a public relay without consent.
 - Two own relays, for example at home and on a VPS, remove this single point.
 
 ### 7. Abuse and limits
@@ -316,6 +316,24 @@ An own relay does not find a device. Today `bind_public` in `net-core` uses `pre
 - A person with a grant, later, is one more key on the list.
 - Limits that exist: `ClientRateLimit` limits the bytes per second that the relay reads from one client, and `RelayService::set_client_rate_limit` changes it at run time. A new connection has 30 seconds for the upgrade and the handshake (`http_server.rs`, `ESTABLISH_TIMEOUT`).
 - Limits that do not exist: `Limits::accept_conn_limit` and `accept_conn_burst` have no effect, as their documentation says. A stranger can open TCP connections and TLS handshakes until each one times out. The relay refuses each of them before it forwards anything. A limit of connections for each address would be our code.
+
+### 7a. The shared relay of the project
+
+Task 4.2.1 adds one relay that serves the devices of each person. A tester then needs no server of their own and no server of n0.
+
+- `net relay serve --shared` starts it. The machine needs only the relay key. It holds no root key, no device proof, no list of a person, and it runs no node.
+- The relay admits each node key. The handshake still proves the key. The relay serves at most 256 node keys at a time and refuses the next one with a reason. A key that is connected can always connect again. It reads at most 128 KiB each second from one node key, with a burst of 256 KiB. One call sends about 19 KiB each second to the relay when no direct path exists, measured in a test.
+- The control endpoint of the relay answers the announcement of an invite with "taken" and stores nothing, because the relay admits each key anyway. It refuses a pack and a report of reach.
+- The relay signs its address record with its key alone. The record is in `node.addresses`, and the sequence number grows only when the addresses change.
+- Nothing changes on the wire, in a signed format or in a stored file. For a device, the shared relay is one more key in the signed relay list of its person, with an address record.
+- A build of the app can hold three public values: the relay key, one address and the address record. They are in `app/shared-relay/`. The build script reads them, and the variables `NET_SHARED_RELAY_KEY`, `NET_SHARED_RELAY_ADDRESS` and `NET_SHARED_RELAY_RECORD` replace them. `SharedRelay::from_build` checks that the three fit each other. A build without them behaves as before.
+- When a person plants an identity or finishes the device of the root machine in such a build, the app adds the relay key to the relay list of the person and stores the record: `Locations::use_shared_relay`. The node then starts on that relay, whatever the choice for the public services is. A pairing carries the list and the record to each next device, as for an own relay.
+- A node dials each node key as "the key at my own active relay". So two persons on the same relay reach each other with no lookup service.
+- A node brings no pack and no report of reach to the shared relay.
+- A node on the shared relay says "the relay of The Net project", never "your own relay": `OwnRelayState::SharedOnline` and `SharedUnreachable`. The app shows `SharedRelay::NOTICE` next to the state line and in the step of the public relays.
+- A person with an older identity moves to the shared relay by hand, with `net relay add` and `net relay import`. Until then the app shows `SharedRelay::NOT_USED`.
+- A relay that served one person goes on for that person when it starts again with `--shared` and the same key file: the key and the record stay, so the devices need no step. A test proves it.
+- Not built: a screen to choose a relay, a second shared relay, a limit for each IP address, the delivery of a changed address of the shared relay. A new address needs a new build, or the import of the new record by hand.
 
 ### 8. Address changes
 
@@ -423,7 +441,7 @@ How the relay admits the new device:
 When the relay does not run on the root machine:
 
 - The root machine is a device, and so it has a connection to the relay. It sends the token and the end time to the relay machine over a connection of The Net. The relay machine accepts this message only from a device with a full role of the same person.
-- If the root machine cannot reach the relay machine, the invite names no relay. The person reads: "This device cannot reach your relay. Pair the device on the same local network." The pairing then uses the local address only.
+- If the root machine cannot reach the relay machine, the invite names no relay. The person reads: "This device cannot reach its relay. Pair the device on the same local network." The pairing then uses the local address only.
 
 Pairing on the same local network without the relay:
 

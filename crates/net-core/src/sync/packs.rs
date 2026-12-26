@@ -48,7 +48,8 @@ impl Syncer {
         let mut silent: HashMap<RelayKey, Instant> = HashMap::new();
         loop {
             tokio::time::sleep(LOOK).await;
-            let desks = self.relays.desks(|key| Some(*key) != here);
+            let relays = &self.relays;
+            let desks = relays.desks(|key| Some(*key) != here && !relays.is_shared(key));
             if desks.is_empty() {
                 continue;
             }

@@ -121,7 +121,8 @@ impl Syncer {
                 let fresh =
                     |(held, at): &(Report, Instant)| *held == report && at.elapsed() < REPORT_EVERY;
                 let waits = silent.get(&relay).is_some_and(|at| at.elapsed() < AGAIN);
-                if Some(relay) == here || waits || told.get(&relay).is_some_and(fresh) {
+                let skipped = Some(relay) == here || self.relays.is_shared(&relay);
+                if skipped || waits || told.get(&relay).is_some_and(fresh) {
                     continue;
                 }
                 let desks = self.relays.desks(|key| *key == relay);

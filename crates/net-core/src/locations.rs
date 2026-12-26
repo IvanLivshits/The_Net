@@ -12,9 +12,10 @@ use crate::{
     id::NodeId,
     identity::{DeviceReset, Identity},
     invite::Invite,
+    passphrase::Passphrase,
     relay::{
         AddressRecord, InvitePlaces, OwnRelays, RelayKey, RelayList, RelayLists, RelayPack,
-        RelaySecret, lists::ListFiles, reach::RelayStatus,
+        RelaySecret, SharedRelay, lists::ListFiles, reach::RelayStatus,
     },
     revocation::RevocationList,
     root_store::RootStore,
@@ -246,7 +247,12 @@ impl Locations {
     }
 
     pub(crate) fn relay_record_of(&self, relay: RelayKey) -> Result<Option<AddressRecord>> {
-        let log = self.trusted_log()?;
+        let log = match self.trusted_log() {
+            Err(Error::ProofMissing { .. }) => {
+                return crate::relay::lone_record(&self.addresses_file(), relay);
+            }
+            log => log?,
+        };
         let relays = OwnRelays::load(&self.relays_file(), &self.addresses_file(), &log)?;
         let record = relays.records().iter().find(|held| held.relay() == relay);
         Ok(record.cloned())
@@ -347,6 +353,33 @@ impl Locations {
         Ok(true)
     }
 
+    /// Makes the shared relay of the program a relay of the person, and brings its list
+    /// and its address record to this device, so that the next node of the device starts
+    /// on that relay.
+    ///
+    /// If the relay list of the person does not name the relay, the root key signs a new
+    /// list with it, as [`RootStore::add_relay`] does, and `passphrase` opens the store for
+    /// that. A list that names the relay already is not signed again. `own` is the key of
+    /// the node of this device, which must hold its device proof. The errors are those of
+    /// [`RootStore::add_relay`], [`Locations::seed_relays`] and [`Locations::keep_records`].
+    pub fn use_shared_relay(
+        &self,
+        store: &RootStore,
+        relay: &SharedRelay,
+        own: NodeId,
+        passphrase: Option<&Passphrase>,
+    ) -> Result<()> {
+        let listed = store
+            .relay_list()?
+            .is_some_and(|list| list.contains(&relay.key()));
+        if !listed {
+            store.add_relay(relay.key(), passphrase)?;
+        }
+        self.seed_relays(store, own)?;
+        self.keep_records(std::slice::from_ref(relay.record()))?;
+        Ok(())
+    }
+
     /// Signs an address record of the relay of this machine with `addresses`, and stores
     /// it next to the key of this node. Returns the record, or `None` if the record that
     /// the node holds already names these addresses.
@@ -355,15 +388,21 @@ impl Locations {
     /// the node holds, whichever is higher. The relay list of the node must name the
     /// relay: otherwise the error is [`Error::RelayNotListed`]. The list is checked with
     /// the key log of the device proof, or with the key log of an imported pack on a
-    /// machine without a proof. A machine with neither gives [`Error::ProofMissing`].
+    /// machine without a proof. A machine with neither is the machine of a shared relay:
+    /// it holds no list, and its file holds the record of its own relay alone.
     pub fn sign_relay_record(
         &self,
         secret: &RelaySecret,
         addresses: &[SocketAddr],
         now: u64,
     ) -> Result<Option<AddressRecord>> {
-        let log = self.trusted_log()?;
         let (list_file, records_file) = (self.relays_file(), self.addresses_file());
+        let log = match self.trusted_log() {
+            Err(Error::ProofMissing { .. }) => {
+                return crate::relay::sign_lone_record(&records_file, secret, addresses, now);
+            }
+            log => log?,
+        };
         let mut relays = OwnRelays::load(&list_file, &records_file, &log)?;
         let relay = secret.public();
         let held = relays.records().iter().find(|held| held.relay() == relay);
@@ -503,6 +542,7 @@ impl Locations {
             running_file: Some(self.running_file()),
             own_relay: RelaySecret::load(&self.relay_key_file())?
                 .map(|secret| (secret.public(), self.guests_file())),
+            shared_relay: None,
             friends_dir: Some(absolute(&self.friends_dir())?),
             devices_file: Some(absolute(&self.devices_file())?),
         })

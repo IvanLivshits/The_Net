@@ -122,17 +122,17 @@ describe("the texts of the app", () => {
     expect(new Set(texts).size).toBe(states.length);
     expect(nodeText("online", null)).toBe("Online through public relays");
     expect(nodeText("norelay", null)).toBe("No relay: your devices cannot reach each other");
-    expect(nodeText("ownrelay", null)).toBe("Online through your own relay");
+    expect(nodeText("ownrelay", null)).toBe("Online through its relay");
     expect(nodeText("ownrelay", "This device is online through your own relay.")).toBe(
       "This device is online through your own relay",
     );
-    expect(nodeText("ownrelaydown", null)).toBe("This device cannot reach your own relay");
+    expect(nodeText("ownrelaydown", null)).toBe("This device cannot reach its relay");
     expect(nodeText("paused", null)).toBe(
       "Another command of The Net is using this device. This one is paused until it ends",
     );
     expect(nodeText("paused", "A sentence of the core.")).toBe("A sentence of the core");
-    expect(nodeText("ownrelaydown", "This device cannot reach your own relay. A second sentence.")).toBe(
-      "This device cannot reach your own relay. A second sentence",
+    expect(nodeText("ownrelaydown", "This device cannot reach its relay. A second sentence.")).toBe(
+      "This device cannot reach its relay. A second sentence",
     );
     expect(nodeText("norelay", "No relay: a sentence of the core.")).toBe(
       "No relay: a sentence of the core",

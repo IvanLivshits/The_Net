@@ -132,7 +132,7 @@ fn planted(dir: &TempDir) -> (IdentityState, String) {
     let (planting, phrase) = named(&store);
     assert_eq!(planting.check(secret(&phrase)), Ok(Check::Matches));
     let draft = planting.take_checked().unwrap();
-    let state = finish(&store, &dir.locations(), draft, NOW).unwrap();
+    let state = finish(&store, &dir.locations(), draft, None, NOW).unwrap();
     assert!(planting.is_empty());
     (state, phrase)
 }
@@ -566,7 +566,7 @@ fn no_error_and_no_debug_text_holds_the_passphrase_or_the_phrase() {
     planting.check(secret(&phrase)).unwrap();
     let draft = planting.take_checked().unwrap();
     note(format!("{draft:?}"));
-    let state = finish(&store, &dir.locations(), draft, NOW).unwrap();
+    let state = finish(&store, &dir.locations(), draft, None, NOW).unwrap();
     note(format!("{state:?}"));
     note(serde_json::to_string(&state).unwrap());
     note(format!(
@@ -718,7 +718,14 @@ fn an_identity_made_with_the_real_cost_opens_with_a_store_of_a_release() {
     let (planting, phrase) = named(&store);
     planting.check(secret(&phrase)).unwrap();
 
-    let state = finish(&store, &locations, planting.take_checked().unwrap(), NOW).unwrap();
+    let state = finish(
+        &store,
+        &locations,
+        planting.take_checked().unwrap(),
+        None,
+        NOW,
+    )
+    .unwrap();
 
     let status = RootStore::new(&locations.root_dir).status().unwrap();
     assert_eq!(status.mode(), RootMode::Phrase);
@@ -738,3 +745,4 @@ mod devices;
 mod friends;
 mod pairing;
 mod services;
+mod shared;

@@ -76,6 +76,7 @@ impl World {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            shared_relay: None,
             friends_dir: setup.friends_dir,
             devices_file: setup.devices_file,
         })

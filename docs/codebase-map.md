@@ -89,8 +89,10 @@ own `Cargo.lock`.
 - **Rotation.** `rotation.rs`, `bundle.rs` (the bundle of re-issued certificates).
 - **Recovery and quorum.** `recovery.rs`, `quorum.rs`, `recover.rs`, `share.rs` (shares
   sealed to a device).
-- **The relay.** `relay.rs` and `relay/{admitted,control,guests,lists,net,publish,reach,
-  server,tls,names}.rs`. The `relay` Cargo feature of net-core gates the server:
+- **The relay.** `relay.rs` and `relay/{admitted,control,guests,lists,lone,net,publish,
+  reach,server,shared,tls,names}.rs`. `relay/shared.rs` is the shared relay that a build
+  of the app names (`SharedRelay`), and `relay/lone.rs` is the address record of a relay
+  machine that holds only its key, which `net relay serve --shared` runs. The `relay` Cargo feature of net-core gates the server:
   `relay/server.rs`, `relay/publish.rs`, the serving half of `relay/control.rs`, and the
   optional dependencies `iroh-relay` (with its `server` feature), `portmapper` and
   `rcgen`. The rest (the signed lists, the pinned TLS check, the address records, the

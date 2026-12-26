@@ -112,6 +112,7 @@ async fn run() -> Result<()> {
                 RelayCmd::Serve {
                     address,
                     no_port_mapping,
+                    shared,
                 },
         } => {
             let port = cli.port.unwrap_or(RelayServerConfig::DEFAULT_PORT);
@@ -120,7 +121,7 @@ async fn run() -> Result<()> {
                 true => PortMapping::Off,
                 false => PortMapping::Router,
             };
-            relay::relay_serve(args, port, address, mapping).await
+            relay::relay_serve(args, port, address, mapping, shared).await
         }
         Cmd::Relay {
             cmd: RelayCmd::Status,

@@ -7,6 +7,7 @@ use std::{
 use net_core::{
     DeviceActions, DeviceName, DeviceRole, Discovery, Error, Events, Identity, Invite, Locations,
     NetEvent, Node, NodeId, PairSide, Passphrase, ProbeStatus, PublicServices, RootStore, Route,
+    SharedRelay,
 };
 use serde::Serialize;
 use tokio::{
@@ -23,6 +24,7 @@ use crate::{
 
 mod calls;
 mod friends;
+mod shared;
 mod state;
 
 use calls::CallDesk;
@@ -31,7 +33,7 @@ use friends::Friends;
 pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
 pub use state::NodeState;
 use state::state_runs;
-pub(crate) use state::{message_for, message_of, state_of};
+pub(crate) use state::{message_for, message_of, relay_message, state_of};
 
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_OUTCOME: &str = "The result of the pairing is not known. Look at the new device.";
@@ -154,6 +156,7 @@ pub struct Session {
     locations: Locations,
     store: RootStore,
     discovery: Discovery,
+    shared: Option<SharedRelay>,
     inner: Mutex<Inner>,
 }
 
@@ -204,11 +207,22 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl Session {
+    #[cfg(test)]
     pub fn new(locations: Locations, store: RootStore, discovery: Discovery) -> Arc<Self> {
+        Self::with_shared_relay(locations, store, discovery, None)
+    }
+
+    pub fn with_shared_relay(
+        locations: Locations,
+        store: RootStore,
+        discovery: Discovery,
+        shared: Option<SharedRelay>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             locations,
             store,
             discovery,
+            shared,
             inner: Mutex::new(Inner {
                 sink: None,
                 state: (NodeState::Stopped, None),
@@ -303,11 +317,12 @@ impl Session {
     }
 
     pub async fn services(&self) -> Result<Services, String> {
-        let locations = self.locations.clone();
+        let (locations, shared) = (self.locations.clone(), self.shared.clone());
         blocking(move || {
             locations
                 .public_services()
                 .map(services_of)
+                .map(|services| shared::told(services, shared.as_ref(), &locations))
                 .map_err(|error| sentence(&error.to_string()))
         })
         .await
@@ -338,7 +353,12 @@ impl Session {
         .await?;
         self.stop().await;
         self.start().await;
-        Ok(services_of(Some(choice)))
+        let (locations, shared) = (self.locations.clone(), self.shared.clone());
+        blocking(move || {
+            let services = services_of(Some(choice));
+            Ok(shared::told(services, shared.as_ref(), &locations))
+        })
+        .await
     }
 
     fn off(&self) -> Result<(), String> {
@@ -353,14 +373,16 @@ impl Session {
             return;
         }
         let (locations, discovery) = (self.locations.clone(), self.discovery.clone());
-        let store = self.store.clone();
+        let (store, shared) = (self.store.clone(), self.shared_key());
         let config = spawn_blocking(move || {
             if !locations.key_file.exists() || !locations.proof_file().exists() {
                 return Ok(None);
             }
             let identity = Identity::load_or_create(&locations.key_file)?;
             let _ = locations.catch_up(&store, identity.id());
-            locations.node_config(identity, discovery).map(Some)
+            let mut config = locations.node_config(identity, discovery)?;
+            config.shared_relay = shared;
+            Ok(Some(config))
         })
         .await;
         let failed = |error: &dyn fmt::Display| Some(sentence(&error.to_string()));
@@ -380,7 +402,11 @@ impl Session {
     async fn bind(self: &Arc<Self>, config: net_core::NodeConfig) -> Result<Arc<Node>, Error> {
         self.set_state(NodeState::Starting, None);
         let node = Arc::new(Node::bind(config).await?);
-        let watching = tokio::spawn(watch(node.events(), Arc::downgrade(self)));
+        let watching = tokio::spawn(watch(
+            node.events(),
+            Arc::downgrade(self),
+            Arc::downgrade(&node),
+        ));
         self.take_calls(&node);
         let mut inner = self.inner();
         inner.node = Some(Arc::clone(&node));
@@ -530,6 +556,7 @@ impl Session {
             self.locations.clone(),
             self.discovery.clone(),
         );
+        let shared = self.shared_key();
         let (config, invite) = blocking(move || {
             match store.status() {
                 Err(Error::NoRoot { .. }) => {}
@@ -538,9 +565,10 @@ impl Session {
             }
             let identity = Identity::load_or_create(&locations.key_file)
                 .map_err(|error| sentence(&error.to_string()))?;
-            let config = locations
+            let mut config = locations
                 .node_config_for_join(identity, discovery, std::slice::from_ref(&invite))
                 .map_err(|error| sentence(&error.to_string()))?;
+            config.shared_relay = shared;
             match config.discovery {
                 Discovery::Off => Err(sentence(&Error::PublicServicesOff.to_string())),
                 _ => Ok((config, invite)),
@@ -698,6 +726,7 @@ impl Session {
         let mut passphrase = passphrase;
         let passphrase = Passphrase::new(std::mem::take(&mut *passphrase));
         let (store, locations) = (self.store.clone(), self.locations.clone());
+        let shared = self.shared.clone();
         blocking(move || {
             let finish = || {
                 store.status()?;
@@ -708,11 +737,15 @@ impl Session {
                     name,
                     now(),
                     Some(&passphrase),
-                )
+                )?;
+                match &shared {
+                    Some(relay) => {
+                        locations.use_shared_relay(&store, relay, node, Some(&passphrase))
+                    }
+                    None => Ok(()),
+                }
             };
-            finish()
-                .map(|_| ())
-                .map_err(|error: Error| sentence(&error.to_string()))
+            finish().map_err(|error: Error| sentence(&error.to_string()))
         })
         .await?;
         self.start().await;
@@ -720,14 +753,16 @@ impl Session {
     }
 }
 
-async fn watch(mut events: Events, session: Weak<Session>) {
+async fn watch(mut events: Events, session: Weak<Session>, node: Weak<Node>) {
     while let Some(event) = events.next().await {
         let Some(session) = session.upgrade() else {
             return;
         };
         if let Some(state) = state_of(&event) {
             let without_list = session.inner().without_list;
-            session.set_state(state, message_for(state, without_list));
+            let relay = node.upgrade().and_then(|node| node.own_relay_state());
+            let message = relay_message(state, relay).or_else(|| message_for(state, without_list));
+            session.set_state(state, message);
         }
         match event {
             NetEvent::NodePaused => session.pause(),

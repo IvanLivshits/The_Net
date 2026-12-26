@@ -257,6 +257,9 @@ export function Identity({
           />
         ) : null}
         {node === undefined || !identity.proved ? null : <StateLine node={node} />}
+        {services === undefined || services === null || services.shared === null ? null : (
+          <p className="quiet shared-relay">{services.shared}</p>
+        )}
         {services === undefined || services === null || !identity.proved ? null : (
           <button type="button" className="link" onClick={onRelays}>
             {services.choice === "on" ? TEXT.relaysStop : TEXT.relaysUse}…

@@ -79,7 +79,12 @@ export type FriendAnswered =
 
 export type Notice = { operator: string; sees: string[]; cannot_see: string[]; without: string };
 
-export type Services = { choice: "on" | "off" | "unset"; line: string; notice: Notice };
+export type Services = {
+  choice: "on" | "off" | "unset";
+  line: string;
+  notice: Notice;
+  shared: string | null;
+};
 
 export type Qr = { size: number; path: string };
 

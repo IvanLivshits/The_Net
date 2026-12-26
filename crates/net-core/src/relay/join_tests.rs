@@ -60,6 +60,7 @@ pub(super) fn new_device(world: &World, name: &str, invites: &[Invite]) -> NodeC
         places: InvitePlaces::of(invites),
         running_file: None,
         own_relay: None,
+        shared_relay: None,
         friends_dir: None,
         devices_file: None,
     }
@@ -474,7 +475,7 @@ async fn a_pairing_that_brings_no_relay_list_says_so_with_an_event() {
     })
     .await;
     assert_eq!(told, NetEvent::RelayListNotTaken { peer: host.id() });
-    assert!(OwnRelays::NOT_TAKEN.contains("did not get the list of your relays"));
+    assert!(OwnRelays::NOT_TAKEN.contains("did not get the relay list"));
     assert!(!world.files("tablet").0.exists());
 }
 
@@ -530,7 +531,14 @@ fn a_damaged_relay_part_of_the_answer_leaves_the_device_without_a_list() {
         AddressRecord::sign(&secret(7), 1, &["203.0.113.7:7842".parse().unwrap()]).unwrap();
     let log = world.store.key_log().unwrap();
     let good = encode(Some(&list), std::slice::from_ref(&record)).unwrap();
-    let fresh = || Relays::new(OwnRelays::default(), None, true, InvitePlaces::default());
+    let fresh = || {
+        Relays::new(
+            OwnRelays::default(),
+            None,
+            (true, None),
+            InvitePlaces::default(),
+        )
+    };
 
     assert!(took_relays(&fresh(), Some(good.clone()), &log));
     assert!(!took_relays(&fresh(), None, &log));

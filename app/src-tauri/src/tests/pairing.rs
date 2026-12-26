@@ -36,8 +36,16 @@ impl Machine {
     }
 
     pub(super) fn with(name: &str, discovery: Discovery) -> Self {
+        Self::of_a_build(name, discovery, None)
+    }
+
+    pub(super) fn of_a_build(
+        name: &str,
+        discovery: Discovery,
+        shared: Option<net_core::SharedRelay>,
+    ) -> Self {
         let dir = TempDir::new(name);
-        let session = Session::new(dir.locations(), dir.small(), discovery);
+        let session = Session::with_shared_relay(dir.locations(), dir.small(), discovery, shared);
         let sound = Memory::default();
         session.set_sound(Arc::new(sound.clone()), None);
         let (sender, events) = unbounded_channel();

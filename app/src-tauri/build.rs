@@ -1,4 +1,33 @@
+const SHARED_RELAY: [(&str, &str); 3] = [
+    ("NET_SHARED_RELAY_KEY", "key"),
+    ("NET_SHARED_RELAY_ADDRESS", "address"),
+    ("NET_SHARED_RELAY_RECORD", "record"),
+];
+
+fn shared_relay() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../shared-relay");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    for (variable, file) in SHARED_RELAY {
+        println!("cargo:rerun-if-env-changed={variable}");
+        if std::env::var_os(variable).is_some() {
+            continue;
+        }
+        let path = dir.join(file);
+        if !path.exists() {
+            continue;
+        }
+        let bytes = std::fs::read(&path)?;
+        let value = match file {
+            "record" => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+            _ => String::from_utf8(bytes)?.trim().to_string(),
+        };
+        println!("cargo:rustc-env={variable}={value}");
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    shared_relay()?;
     let manifest = tauri_build::AppManifest::new().commands(&[
         "identity",
         "events",

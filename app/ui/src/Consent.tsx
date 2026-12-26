@@ -44,6 +44,7 @@ export function ConsentStep({
     <div className="step consent">
       {count === undefined ? null : <p className="step-count">{count}</p>}
       <h2 className="step-title">{TEXT.relaysTitle}</h2>
+      {services.shared === null ? null : <p className="step-why shared-relay">{services.shared}</p>}
       <p className="step-why">{notice.operator}</p>
       <div className="notice">
         <Sentences title={TEXT.relaysSee} sentences={notice.sees} />

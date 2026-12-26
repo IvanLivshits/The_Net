@@ -110,6 +110,7 @@ impl Device {
             places: Default::default(),
             running_file: None,
             own_relay: None,
+            shared_relay: None,
             friends_dir: None,
             devices_file: None,
         }
@@ -142,7 +143,10 @@ pub(crate) async fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 pub(crate) async fn online(node: &Node) {
     until("the node is online through its relay", || {
-        node.own_relay_state() == Some(OwnRelayState::Online)
+        matches!(
+            node.own_relay_state(),
+            Some(OwnRelayState::Online | OwnRelayState::SharedOnline)
+        )
     })
     .await;
 }
@@ -227,7 +231,7 @@ async fn a_node_on_own_relays_with_no_relay_that_answers_says_so_and_dials_nothi
     assert!(
         OwnRelayState::Unreachable
             .explain()
-            .contains("cannot reach your own relay")
+            .contains("cannot reach its relay")
     );
     assert_ne!(
         OwnRelayState::Online.explain(),
@@ -864,7 +868,7 @@ fn a_take_says_where_the_change_came_from_and_a_take_of_the_same_offers_nothing(
     let relays = Relays::new(
         OwnRelays::default(),
         Some(files.clone()),
-        false,
+        (false, None),
         InvitePlaces::default(),
     );
     let (sender, other) = (Identity::generate().id(), Identity::generate().id());
@@ -1064,10 +1068,6 @@ fn the_relay_of_a_machine_signs_a_newer_record_for_each_new_set_of_addresses() {
     store.init(&pass()).unwrap();
     let own = Identity::load_or_create(&locations.key_file).unwrap().id();
     let home: Vec<SocketAddr> = vec!["203.0.113.7:7842".parse().unwrap()];
-    assert!(matches!(
-        locations.sign_relay_record(&relay_secret(7), &home, 100),
-        Err(Error::ProofMissing { .. })
-    ));
     store
         .own_device(
             own,

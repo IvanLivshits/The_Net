@@ -76,6 +76,11 @@ pub enum OwnRelayState {
     Online,
     /// No own relay answers. The node tries again, with a pause that grows.
     Unreachable,
+    /// The shared relay of the program answers, and the node uses no other relay.
+    SharedOnline,
+    /// The relays of the node are the shared relay of the program alone, and it does not
+    /// answer. The node tries again, with a pause that grows.
+    SharedUnreachable,
 }
 
 impl OwnRelayState {
@@ -84,8 +89,13 @@ impl OwnRelayState {
         match self {
             Self::Online => "This device is online through your own relay.",
             Self::Unreachable => {
-                "This device cannot reach your own relay. \
+                "This device cannot reach its relay. \
                  It cannot reach your other devices until it can."
+            }
+            Self::SharedOnline => "This device is online through the relay of The Net project.",
+            Self::SharedUnreachable => {
+                "This device cannot reach the relay of The Net project. \
+                 It cannot reach your other devices and your friends until it can."
             }
         }
     }
@@ -195,6 +205,7 @@ pub(crate) struct Relays {
     listed: Arc<RwLock<Vec<RelayKey>>>,
     active: RwLock<Vec<Active>>,
     own_mode: bool,
+    shared: Option<RelayKey>,
     resting: AtomicBool,
     changed: Notify,
     settled: watch::Sender<bool>,
@@ -248,7 +259,7 @@ impl Relays {
     pub(crate) fn new(
         known: OwnRelays,
         files: Option<(PathBuf, PathBuf)>,
-        own_mode: bool,
+        (own_mode, shared): (bool, Option<RelayKey>),
         places: InvitePlaces,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -259,6 +270,7 @@ impl Relays {
             files,
             active: RwLock::new(Vec::new()),
             own_mode,
+            shared,
             resting: AtomicBool::new(false),
             changed: Notify::new(),
             settled: watch::Sender::new(false),
@@ -352,6 +364,10 @@ impl Relays {
         })
     }
 
+    pub(crate) fn is_shared(&self, key: &RelayKey) -> bool {
+        Some(*key) == self.shared
+    }
+
     pub(crate) fn desks(
         &self,
         wanted: impl Fn(&RelayKey) -> bool,
@@ -375,9 +391,23 @@ impl Relays {
         if !self.own_mode {
             return None;
         }
-        Some(match self.active().is_empty() {
-            true => OwnRelayState::Unreachable,
-            false => OwnRelayState::Online,
+        let shared = |key: &RelayKey| Some(*key) == self.shared;
+        let active = self.active();
+        let through_shared = active
+            .iter()
+            .all(|one| matches!(&one.who, Who::Key(key) if shared(key)));
+        let listed = self
+            .listed
+            .read()
+            .map(|keys| keys.clone())
+            .unwrap_or_default();
+        Some(match (active.is_empty(), through_shared) {
+            (true, _) if !listed.is_empty() && listed.iter().all(shared) => {
+                OwnRelayState::SharedUnreachable
+            }
+            (true, _) => OwnRelayState::Unreachable,
+            (false, true) => OwnRelayState::SharedOnline,
+            (false, false) => OwnRelayState::Online,
         })
     }
 

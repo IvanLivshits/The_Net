@@ -155,6 +155,24 @@ The app uses the default microphone and the default speaker of the system. The a
 - When the node starts, the app brings the files of the machine up to date. This is necessary after a rotation or a revocation that the `net` command made.
 - "Grow from seed" has no action yet. It stays for recovery.
 
+### The shared relay of a build
+
+A build of the app can name one relay that serves the devices of each person. Then a new identity needs no server of n0 and no relay of its own.
+
+- The build reads three public values from the directory `app/shared-relay/`: the file `key` with the key of the relay (`tnr_…`), the file `address` with one `IP:PORT`, and the file `record` that `net relay record record` wrote on the relay machine. The variables `NET_SHARED_RELAY_KEY`, `NET_SHARED_RELAY_ADDRESS` and `NET_SHARED_RELAY_RECORD` replace the files; the third one is the record in hexadecimal.
+- Without the three values the app behaves as before. With values that do not fit each other, the app writes one line to the standard error and behaves as before, and a test of the bridge fails.
+- "Plant a new identity" and "Finish this device" add the relay to the relay list of the person and store its record. The node then runs on that relay, whatever the answer in the step "Public relays" is. A device that joins gets the list and the record in the pairing.
+- The screen says: "This device connects through the relay of The Net project. That server sees the address of this device and which devices it talks to, and it cannot read or hear anything." The same sentence is in the step "Public relays".
+- An identity from before does not move by itself. The screen then says: "This device is not on the relay of The Net project, so it does not reach friends who are." To move it, run two commands on the machine with the root keys, with the app closed, and start the app again:
+
+```
+net relay add <the content of app/shared-relay/key>
+net relay import app/shared-relay/record
+```
+
+- Each other device of that person gets the list and the record when it next connects to the machine with the root keys, through the relay that it used before.
+- "Join my devices" still needs "Use the public relays" in its first step, also for an invite that names the shared relay. After the join the device runs only on the shared relay.
+
 The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the public relays only after the person turned them on, and a pairing between two machines needs them and the internet. The tests do not: they use a directory in memory.
 
 The recovery phrase shows one time, and the app cannot copy it. Write it down.

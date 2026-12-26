@@ -66,6 +66,7 @@ pub struct Services {
     pub choice: &'static str,
     pub line: &'static str,
     pub notice: Notice,
+    pub shared: Option<&'static str>,
 }
 
 pub fn services_of(choice: Option<PublicServices>) -> Services {
@@ -83,6 +84,7 @@ pub fn services_of(choice: Option<PublicServices>) -> Services {
             cannot_see: notice.cannot_see,
             without: notice.without,
         },
+        shared: None,
     }
 }
 
