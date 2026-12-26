@@ -292,17 +292,7 @@ async fn the_reason_of_the_end_is_known_at_the_moment_when_a_call_gives_no_more_
     let (_world, alice, bob) = friends("call-end-known").await;
     let mut calls = bob.calls();
     for round in 0..40 {
-        let calling = async {
-            loop {
-                match alice.call(person(BOB)).await {
-                    Err(Error::InACall) => tokio::task::yield_now().await,
-                    made => break made,
-                }
-            }
-        };
-        let accepting = async { rings(&mut calls).await.accept().await };
-        let (made, taken) = within(async { tokio::join!(calling, accepting) }).await;
-        let (at_alice, mut at_bob) = (made.unwrap().unwrap(), taken.unwrap());
+        let (at_alice, mut at_bob) = talk(&alice, BOB, &mut calls).await;
         let reading = tokio::spawn(async move {
             while at_bob.recv().await.is_some() {}
             at_bob.end()
@@ -312,6 +302,23 @@ async fn the_reason_of_the_end_is_known_at_the_moment_when_a_call_gives_no_more_
 
         let end = within(reading).await.unwrap();
         assert_eq!(end, Some(CallEnd::PeerHungUp), "{round}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_call_is_offered_and_accepted_at_once_after_a_hang_up_of_each_side() {
+    let (_world, alice, bob) = friends("call-at-once").await;
+    let (mut to_alice, mut to_bob) = (alice.calls(), bob.calls());
+    for _ in 0..40 {
+        let (at_alice, _at_bob) = talk(&alice, BOB, &mut to_bob).await;
+        at_alice.hang_up();
+        let (_at_alice, at_bob) = talk(&alice, BOB, &mut to_bob).await;
+        at_bob.hang_up();
+        let (at_bob, mut at_alice) = talk(&bob, ALICE, &mut to_alice).await;
+        at_bob.hang_up();
+        assert_eq!(ended(&mut at_alice).await, CallEnd::PeerHungUp);
+        let (_at_alice, at_bob) = talk(&alice, BOB, &mut to_bob).await;
+        at_bob.hang_up();
     }
 }
 
