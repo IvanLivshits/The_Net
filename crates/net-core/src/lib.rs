@@ -103,8 +103,8 @@ pub use relay::{
 pub use relay::{
     publish::PortMapping,
     server::{
-        Admission, CLIENT_BURST_BYTES, CLIENT_BYTES_PER_SECOND, MAX_GUESTS, RelayServer,
-        RelayServerConfig,
+        Admission, CLIENT_BURST_BYTES, CLIENT_BYTES_PER_SECOND, MAX_CLIENTS, MAX_GUESTS,
+        RelayServer, RelayServerConfig, SHARED_CLIENT_BURST_BYTES, SHARED_CLIENT_BYTES_PER_SECOND,
     },
 };
 pub use revocation::RevocationList;

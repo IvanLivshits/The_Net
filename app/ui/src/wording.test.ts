@@ -122,7 +122,7 @@ describe("the texts of the app", () => {
     expect(new Set(texts).size).toBe(states.length);
     expect(nodeText("online", null)).toBe("Online through public relays");
     expect(nodeText("norelay", null)).toBe("No relay: your devices cannot reach each other");
-    expect(nodeText("ownrelay", null)).toBe("Online through your own relay");
+    expect(nodeText("ownrelay", null)).toBe("Online through its relay");
     expect(nodeText("ownrelay", "This device is online through your own relay.")).toBe(
       "This device is online through your own relay",
     );

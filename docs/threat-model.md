@@ -180,6 +180,15 @@ The records of own relays ([ADR 0011](adr/0011-own-relay.md)):
 - A thief of the relay machine sees, in addition, the hashes of the guest tokens. A hash is tagged and lives 10 minutes, and the token cannot be found from it.
 - Someone who can write files on the relay machine cannot make it serve another person: a pack must continue the stored key log. Before the first import the machine trusts no one, and the first pack decides. So the first pack must come from the person.
 - An old pack is refused, so a thief of an old copy cannot bring a revoked device back.
+- The shared relay of the project ([ADR 0011](adr/0011-own-relay.md), point 7a). A build of the app can name one relay that serves the devices of each person. The person who runs that relay is another party for everyone else.
+- That relay sees the IP address and the `NodeId` of each device that uses it, and the times when the device is online. It sees the `NodeId` of the sender and of the receiver of each packet that it forwards, with the size and the time. So it sees which devices talk to each other, also the devices of two friends, and how long a call lasts.
+- It cannot read or hear the content: the two nodes encrypt it. It holds no key log, no relay list and no revocation list, and it gets no pack and no report of reach.
+- It does not learn from a connection which person a device belongs to. A device that pairs or talks to a peer does not show its proof to the relay.
+- It admits each node key, so anyone can use it, also a program that is not The Net. The limits are 256 node keys at a time and 128 KiB each second for one key. No limit exists for each IP address: a stranger can make new keys and fill the 256 places, and then no new device connects. A firewall on the relay machine is the only defence today.
+- It can refuse to serve, or go down. The devices that use only this relay then open no new connection, also to the own devices of the person. They contact no other server by themselves.
+- A thief of the relay key can sign a false address record. A device takes a record of this key only when it comes with a newer sequence number from a device of its own person or from a build. With the key and a false address the thief can act as the relay, and sees what the relay sees.
+- The three values of a build are public. A build with false values makes its devices use the relay of someone else. The installer is not signed today, so the source of the installer decides.
+- The app says this in two sentences of the core, next to the state line and in the step of the public relays. There is no new consent: a person who plants with such a build uses the relay.
 - The device mode, not built yet. If the relay machine is also a paired device, a thief gains its device proof and its node key in addition. Roles are not enforced yet, so each device of the person accepts that identity until the person revokes it. What it reaches today:
 
 | Service | What the thief gets or can do |

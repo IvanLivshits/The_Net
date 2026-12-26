@@ -234,7 +234,7 @@ export function nodeText(state: NodeState, message: string | null): string {
     case "norelay":
       return (message ?? "No relay: your devices cannot reach each other.").replace(/\.$/, "");
     case "ownrelay":
-      return (message ?? "Online through your own relay.").replace(/\.$/, "");
+      return (message ?? "Online through its relay.").replace(/\.$/, "");
     case "ownrelaydown":
       return (message ?? "This device cannot reach its relay.").replace(/\.$/, "");
     case "paused":
