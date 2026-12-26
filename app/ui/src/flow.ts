@@ -159,19 +159,22 @@ export function pairingNext(pairing: Pairing, event: PairingEvent): Pairing {
 
 export type Joining =
   | { step: "closed" }
+  | { step: "invite"; hint: string; refusal?: string }
   | { step: "relays"; hint: string }
+  | { step: "notice"; hint: string; text: string }
   | { step: "blocked"; hint: string }
   | { step: "name"; hint: string }
-  | { step: "invite"; name: string }
   | { step: "waiting"; name: string; code?: string }
   | { step: "failed"; name: string; text: string };
 
 export type JoiningEvent =
   | { type: "open"; hint: string }
   | { type: "cancel" }
+  | { type: "placed"; notice: string | null }
+  | { type: "refused"; text: string }
   | { type: "relays_answered"; on: boolean }
+  | { type: "continued" }
   | { type: "named"; name: string }
-  | { type: "sent" }
   | { type: "failed"; text: string }
   | { type: "again" }
   | { type: "stream"; event: AppEvent };
@@ -239,11 +242,12 @@ export const JOIN_STEPS = 4;
 
 export function joinStep(joining: Joining): number | null {
   switch (joining.step) {
-    case "relays":
-      return 1;
-    case "name":
-      return 2;
     case "invite":
+      return 1;
+    case "relays":
+    case "notice":
+      return 2;
+    case "name":
       return 3;
     case "waiting":
       return 4;
@@ -257,9 +261,21 @@ export function joiningNext(joining: Joining, event: JoiningEvent): Joining {
     return NO_JOINING;
   }
   if (event.type === "open") {
-    return joining.step === "closed" ? { step: "relays", hint: event.hint } : joining;
+    return joining.step === "closed" ? { step: "invite", hint: event.hint } : joining;
   }
   switch (joining.step) {
+    case "invite":
+      if (event.type === "refused") {
+        return { step: "invite", hint: joining.hint, refusal: event.text };
+      }
+      if (event.type !== "placed") {
+        return joining;
+      }
+      return event.notice === null
+        ? { step: "relays", hint: joining.hint }
+        : { step: "notice", hint: joining.hint, text: event.notice };
+    case "notice":
+      return event.type === "continued" ? { step: "name", hint: joining.hint } : joining;
     case "relays":
     case "blocked":
       if (event.type !== "relays_answered") {
@@ -267,9 +283,7 @@ export function joiningNext(joining: Joining, event: JoiningEvent): Joining {
       }
       return { step: event.on ? "name" : "blocked", hint: joining.hint };
     case "name":
-      return event.type === "named" ? { step: "invite", name: event.name } : joining;
-    case "invite":
-      return event.type === "sent" ? { step: "waiting", name: joining.name } : joining;
+      return event.type === "named" ? { step: "waiting", name: event.name } : joining;
     case "waiting":
       if (event.type === "stream" && event.event.kind === "join_code") {
         return { ...joining, code: event.event.code };
@@ -278,7 +292,7 @@ export function joiningNext(joining: Joining, event: JoiningEvent): Joining {
         ? { step: "failed", name: joining.name, text: event.text }
         : joining;
     case "failed":
-      return event.type === "again" ? { step: "invite", name: joining.name } : joining;
+      return event.type === "again" ? { step: "invite", hint: joining.name } : joining;
     default:
       return joining;
   }

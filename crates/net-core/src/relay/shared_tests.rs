@@ -5,12 +5,13 @@ use super::{
     guests::{Guest, now},
     join_tests::{copy, hosted, join, new_device, relay_only},
     net_tests::{Device, LIMIT, TIME, World, online, pass, until},
+    reach::SharedStatus,
     server::{RelayServer, RelayServerConfig, SHARED_CLIENT_BYTES_PER_SECOND},
     testing::{Forwarder, free_port, secret},
 };
 use crate::{
     config::Discovery, error::Error, event::Route, friend::FriendPing, identity::Identity,
-    locations::Locations, node::Node, person::PersonId,
+    invite::Invite, locations::Locations, node::Node, person::PersonId, root_store::RootStore,
 };
 
 pub(crate) fn machine(world: &World, name: &str) -> Locations {
@@ -204,6 +205,15 @@ async fn a_shared_relay_serves_devices_of_two_persons_up_to_its_places_and_no_ke
         shared.serves(first.id()) && shared.serves(second.id())
     })
     .await;
+    let full = Some(SharedStatus {
+        connected: 2,
+        places: 2,
+    });
+    until("the status did not count the two node keys", || {
+        shared.status().shared == full
+    })
+    .await;
+    assert_eq!(vps.relay_status().unwrap().unwrap().shared, full);
 
     let phone = ben.device("phone");
     let config = phone.config(Discovery::OwnRelays, of_ben.clone());
@@ -292,6 +302,43 @@ fn the_three_values_of_a_build_must_fit_each_other() {
     assert!(refused(&key, "203.0.113.7:7842", &hex(&other)).contains("another relay key"));
     assert!(refused(&key, "203.0.113.7:7842", &damaged).contains("not a valid address record"));
     assert!(refused(&key, "203.0.113.7:7842", "xyz").contains("not hexadecimal"));
+}
+
+#[test]
+fn only_an_invite_that_names_the_key_of_the_shared_relay_is_an_invite_of_that_relay() {
+    let at: SocketAddr = "203.0.113.7:7842".parse().unwrap();
+    let elsewhere: SocketAddr = "198.51.100.9:7842".parse().unwrap();
+    let record = AddressRecord::sign(&secret(7), 3, &[at]).unwrap();
+    let key = secret(7).public().to_string();
+    let relay = SharedRelay::from_build(&key, "203.0.113.7:7842", &hex(&record)).unwrap();
+    let root = Identity::generate().id();
+    let invite = || Invite::generate(root).unwrap();
+
+    assert!(relay.is_named_by(&invite().with_relay(&secret(7).public(), at)));
+    assert!(relay.is_named_by(&invite().with_relay(&secret(7).public(), elsewhere)));
+    assert!(!relay.is_named_by(&invite().with_relay(&secret(8).public(), at)));
+    assert!(!relay.is_named_by(&invite().with_local("192.168.1.7:7842".parse().unwrap())));
+    assert!(!relay.is_named_by(&invite()));
+}
+
+#[test]
+fn a_machine_with_root_keys_or_a_device_proof_cannot_run_a_shared_relay() {
+    let world = World::new("shared-own-machine");
+    let vps = machine(&world, "vps");
+    let bare = RootStore::new(&vps.root_dir);
+    assert!(vps.check_for_shared_relay(&bare).is_ok());
+
+    let with_root = vps.check_for_shared_relay(&world.store).unwrap_err();
+    std::fs::write(vps.proof_file(), b"x").unwrap();
+    let with_proof = vps.check_for_shared_relay(&bare).unwrap_err();
+
+    for error in [with_root, with_proof] {
+        assert!(
+            matches!(error, Error::SharedRelayNeedsOwnMachine),
+            "{error}"
+        );
+        assert!(error.to_string().contains("a machine of its own"));
+    }
 }
 
 #[test]

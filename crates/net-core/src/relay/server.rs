@@ -32,7 +32,7 @@ use super::{
     control::desk::Desk,
     guests::{self, Guest},
     publish::{PortMapping, Publisher, machine_v6},
-    reach::{RelayReach, RelayStatus, Served, running_file},
+    reach::{RelayReach, RelayStatus, Served, SharedStatus, running_file},
     tls::{self, Trusted},
 };
 use crate::{
@@ -287,6 +287,20 @@ fn members_of(admission: &Admission) -> Result<HashSet<EndpointId>> {
 impl Door {
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.admission, Admission::Open)
+    }
+
+    pub(crate) fn shared_status(&self) -> SharedStatus {
+        let connected = self.state.lock().map_or(0, |state| {
+            state
+                .connected
+                .keys()
+                .filter(|key| **key != self.own)
+                .count()
+        });
+        SharedStatus {
+            connected,
+            places: self.places,
+        }
     }
 
     fn has_a_place_for(&self, id: &EndpointId) -> bool {
@@ -633,6 +647,9 @@ impl RelayServer {
             (tls.port(), quic.port()),
             (by_lists, served, config.confirmed_for),
         );
+        if door.is_open() {
+            publisher.door = Some(door.clone());
+        }
         publisher.first().await;
         #[cfg(test)]
         let passes = publisher.passes.clone();

@@ -333,6 +333,9 @@ Task 4.2.1 adds one relay that serves the devices of each person. A tester then 
 - A node on the shared relay says "the relay of The Net project", never "your own relay": `OwnRelayState::SharedOnline` and `SharedUnreachable`. The app shows `SharedRelay::NOTICE` next to the state line and in the step of the public relays.
 - A person with an older identity moves to the shared relay by hand, with `net relay add` and `net relay import`. Until then the app shows `SharedRelay::NOT_USED`.
 - A relay that served one person goes on for that person when it starts again with `--shared` and the same key file: the key and the record stay, so the devices need no step. A test proves it.
+- The status of a shared relay says that it serves the devices of each person and how many node keys are connected out of its places. The status file has one more line for it: `shared: <connected> <places>`. The status says nothing about a confirmation by a device, because no device reports to such a relay.
+- `net relay serve --shared` refuses a machine that holds root keys or a device proof: a shared relay runs on a machine of its own.
+- A new device whose invite names the shared relay of its build is asked for no public relay. The app takes the invite first, asks the core with `SharedRelay::is_named_by`, and shows `SharedRelay::NOTICE` in the place of the question. `net pair join` has no such question: an invite that names a place never needed the public services there.
 - Not built: a screen to choose a relay, a second shared relay, a limit for each IP address, the delivery of a changed address of the shared relay. A new address needs a new build, or the import of the new record by hand.
 
 ### 8. Address changes

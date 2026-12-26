@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "invite_answer",
         "invite_cancel",
         "join",
+        "join_place",
         "join_cancel",
         "devices_probe",
         "device_remove",

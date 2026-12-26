@@ -380,6 +380,18 @@ impl Locations {
         Ok(())
     }
 
+    /// Tells if this machine can run a shared relay: it holds no root key in `store` and
+    /// no device proof. Otherwise the error is [`Error::SharedRelayNeedsOwnMachine`].
+    #[cfg(any(feature = "relay", test))]
+    pub fn check_for_shared_relay(&self, store: &RootStore) -> Result<()> {
+        let has_root = !matches!(store.status(), Err(Error::NoRoot { .. }));
+        let has_proof = self.proof_file().try_exists().unwrap_or(true);
+        match has_root || has_proof {
+            true => Err(Error::SharedRelayNeedsOwnMachine),
+            false => Ok(()),
+        }
+    }
+
     /// Signs an address record of the relay of this machine with `addresses`, and stores
     /// it next to the key of this node. Returns the record, or `None` if the record that
     /// the node holds already names these addresses.

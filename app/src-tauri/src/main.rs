@@ -17,8 +17,8 @@ use crate::{
     bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
-        Answered, AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, Pinged, Probed,
-        Session, now,
+        Answered, AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, JoinPlace, Pinged,
+        Probed, Session, now,
     },
 };
 
@@ -145,6 +145,11 @@ async fn invite_cancel(session: Shared<'_>) -> Result<(), ()> {
 #[tauri::command]
 async fn join(session: Shared<'_>, name: String, invite: String) -> Result<IdentityState, String> {
     session.join(name, Zeroizing::new(invite)).await
+}
+
+#[tauri::command]
+fn join_place(session: Shared<'_>, invite: String) -> Result<JoinPlace, String> {
+    session.join_place(&Zeroizing::new(invite))
 }
 
 #[tauri::command]
@@ -282,6 +287,7 @@ fn main() -> tauri::Result<()> {
             invite_answer,
             invite_cancel,
             join,
+            join_place,
             join_cancel,
             devices_probe,
             device_remove,

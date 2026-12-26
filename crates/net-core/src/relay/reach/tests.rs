@@ -2,8 +2,8 @@ use std::net::{IpAddr, SocketAddr, SocketAddrV4};
 
 use super::{
     AddressSource, Found, OwnV6, RelayListsStatus, RelayNote, RelayReach, RelayStatus, Seen,
-    Served, find, find_with, is_outside, running_file, seen_file, sees_from_outside, stable_v6,
-    status_file,
+    Served, SharedStatus, find, find_with, is_outside, running_file, seen_file, sees_from_outside,
+    stable_v6, status_file,
 };
 use crate::{
     error::Error, fs::testing::TempDir, id::NodeId, relay::testing::relay_key, running::Marker,
@@ -422,7 +422,84 @@ fn status(reach: RelayReach) -> RelayStatus {
         running: false,
         lists: None,
         notes: Vec::new(),
+        shared: None,
     }
+}
+
+#[test]
+fn the_status_of_a_shared_relay_has_one_more_line_with_its_clients_and_its_bytes_are_pinned() {
+    let dir = TempDir::new("reach-shared");
+    let base = dir.file("node.guest");
+    let mut written = status(RelayReach::NotTested {
+        source: AddressSource::Person,
+    });
+    written.addresses = vec![at("203.0.113.7:7842")];
+    let plain = written.clone();
+    written.shared = Some(SharedStatus {
+        connected: 3,
+        places: 256,
+    });
+
+    written.store(&base).unwrap();
+
+    let text = std::fs::read_to_string(status_file(&base)).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "thenet-relay-status v1\nrelay: {}\nport: 7842\nudp-port: 7842\ndirect-hint: no\n\
+             state: not-tested person\nshared: 3 256\naddress: 203.0.113.7:7842\n",
+            relay_key(7)
+        )
+    );
+    assert_eq!(RelayStatus::load(&base).unwrap(), Some(written.clone()));
+    assert_eq!(text.replace("shared: 3 256\n", ""), plain.to_text());
+    for damaged in [
+        "shared: 3",
+        "shared: 3 256 1",
+        "shared: x 256",
+        "shared: -1 256",
+    ] {
+        std::fs::write(status_file(&base), text.replace("shared: 3 256", damaged)).unwrap();
+        assert!(
+            matches!(
+                RelayStatus::load(&base),
+                Err(Error::InvalidRelayStatus { .. })
+            ),
+            "{damaged}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_relay_says_whom_it_serves_and_nothing_of_a_device_of_its_owner() {
+    let mut status = status(RelayReach::NotTested {
+        source: AddressSource::Person,
+    });
+    assert!(status.explain_reach().contains("a device of yours"));
+
+    status.shared = Some(SharedStatus {
+        connected: 1,
+        places: 256,
+    });
+
+    assert_eq!(status.explain_reach(), SharedStatus::NOT_TESTED);
+    assert_eq!(
+        status.shared.unwrap().explain(),
+        "1 of 256 node key is connected now."
+    );
+    let two = SharedStatus {
+        connected: 2,
+        places: 256,
+    };
+    assert_eq!(two.explain(), "2 of 256 node keys are connected now.");
+    for text in [SharedStatus::SERVES, SharedStatus::NOT_TESTED] {
+        assert!(
+            !text.contains("of yours") && !text.contains("your devices"),
+            "{text}"
+        );
+    }
+    status.reach = RelayReach::NotReachable;
+    assert_eq!(status.explain_reach(), RelayReach::NotReachable.explain());
 }
 
 #[test]

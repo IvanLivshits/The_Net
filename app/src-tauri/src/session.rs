@@ -31,6 +31,7 @@ use calls::CallDesk;
 pub use calls::CallView;
 use friends::Friends;
 pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
+pub use shared::JoinPlace;
 pub use state::NodeState;
 use state::state_runs;
 pub(crate) use state::{message_for, message_of, relay_message, state_of};

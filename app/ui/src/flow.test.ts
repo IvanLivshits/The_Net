@@ -353,15 +353,37 @@ describe("the dots and the check of the devices", () => {
 });
 
 describe("the steps of joining", () => {
-  const asked = joiningNext(NO_JOINING, { type: "open", hint: "tablet" });
+  const NOTICE = "This device connects through the relay of The Net project.";
+  const pasting = joiningNext(NO_JOINING, { type: "open", hint: "tablet" });
+  const asked = joiningNext(pasting, { type: "placed", notice: null });
+  const told = joiningNext(pasting, { type: "placed", notice: NOTICE });
   const agreed = joiningNext(asked, { type: "relays_answered", on: true });
-  const named = joiningNext(agreed, { type: "named", name: "tablet" });
-  const waiting = joiningNext(named, { type: "sent" });
+  const waiting = joiningNext(agreed, { type: "named", name: "tablet" });
 
-  it("start with the question about the public relays", () => {
+  it("start with the invite, and keep a refusal of it next to the field", () => {
+    expect(pasting).toEqual({ step: "invite", hint: "tablet" });
+    expect(joinStep(pasting)).toBe(1);
+    expect(joiningNext(pasting, { type: "named", name: "tablet" })).toBe(pasting);
+    expect(joiningNext(pasting, { type: "relays_answered", on: true })).toBe(pasting);
+    expect(joiningNext(pasting, { type: "refused", text: "This is not an invite." })).toEqual({
+      step: "invite",
+      hint: "tablet",
+      refusal: "This is not an invite.",
+    });
+  });
+
+  it("show the notice and no question for an invite of the shared relay", () => {
+    expect(told).toEqual({ step: "notice", hint: "tablet", text: NOTICE });
+    expect(joinStep(told)).toBe(2);
+    expect(joiningNext(told, { type: "relays_answered", on: false })).toBe(told);
+    expect(joiningNext(told, { type: "continued" })).toEqual({ step: "name", hint: "tablet" });
+  });
+
+  it("ask about the public relays for an invite that does not name the shared relay", () => {
     expect(asked).toEqual({ step: "relays", hint: "tablet" });
+    expect(joinStep(asked)).toBe(2);
+    expect(joiningNext(asked, { type: "continued" })).toBe(asked);
     expect(joiningNext(asked, { type: "named", name: "tablet" })).toBe(asked);
-    expect(joinStep(asked)).toBe(1);
   });
 
   it("stop with the reason when the person answers not now, and go on when they agree", () => {
@@ -370,7 +392,7 @@ describe("the steps of joining", () => {
     expect(blocked).toEqual({ step: "blocked", hint: "tablet" });
     expect(joinStep(blocked)).toBeNull();
     expect(joiningNext(blocked, { type: "named", name: "tablet" })).toBe(blocked);
-    expect(joiningNext(blocked, { type: "sent" })).toBe(blocked);
+    expect(joiningNext(blocked, { type: "continued" })).toBe(blocked);
     expect(joiningNext(blocked, { type: "relays_answered", on: true })).toEqual({
       step: "name",
       hint: "tablet",
@@ -378,34 +400,33 @@ describe("the steps of joining", () => {
     expect(joiningNext(blocked, { type: "cancel" })).toBe(NO_JOINING);
   });
 
-  it("go from the name to the invite and to the digits", () => {
-    expect(agreed).toEqual({
-      step: "name",
-      hint: "tablet",
-    });
-    expect(named).toEqual({ step: "invite", name: "tablet" });
+  it("go from the name to the digits", () => {
+    expect(agreed).toEqual({ step: "name", hint: "tablet" });
     expect(waiting).toEqual({ step: "waiting", name: "tablet" });
     expect(
       joiningNext(waiting, { type: "stream", event: { kind: "join_code", code: "042917" } }),
     ).toEqual({ step: "waiting", name: "tablet", code: "042917" });
-    expect([NO_JOINING, agreed, named, waiting].map(joinStep)).toEqual([null, 2, 3, 4]);
+    expect([NO_JOINING, pasting, asked, agreed, waiting].map(joinStep)).toEqual([null, 1, 2, 3, 4]);
   });
 
-  it("show a failure and go back to the invite with the same name", () => {
+  it("show a failure and go back to the invite with the same name as the hint", () => {
     const failed = joiningNext(waiting, { type: "failed", text: "The device is revoked." });
 
     expect(failed).toEqual({ step: "failed", name: "tablet", text: "The device is revoked." });
-    expect(joiningNext(failed, { type: "again" })).toEqual({ step: "invite", name: "tablet" });
+    expect(joiningNext(failed, { type: "again" })).toEqual({ step: "invite", hint: "tablet" });
     expect(joinStep(failed)).toBeNull();
   });
 
   it("keep the invite out of their state and close on cancel", () => {
+    for (const state of [pasting, asked, told, agreed, waiting]) {
+      expect(Object.keys(state)).not.toContain("invite");
+    }
     expect(Object.keys(waiting).sort()).toEqual(["name", "step"]);
     expect(joiningNext(waiting, { type: "cancel" })).toBe(NO_JOINING);
     expect(joiningNext(NO_JOINING, { type: "failed", text: "late" })).toBe(NO_JOINING);
     expect(
-      joiningNext(named, { type: "stream", event: { kind: "join_code", code: "1" } }),
-    ).toBe(named);
+      joiningNext(agreed, { type: "stream", event: { kind: "join_code", code: "1" } }),
+    ).toBe(agreed);
   });
 });
 

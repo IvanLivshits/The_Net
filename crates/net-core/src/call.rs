@@ -152,6 +152,11 @@ async fn kind(recv: &mut RecvStream) -> Option<u8> {
     Some(kind)
 }
 
+async fn said_goodbye(recv: &mut RecvStream) -> bool {
+    let read = tokio::time::timeout(Duration::ZERO, kind(recv)).await;
+    read.ok().flatten() == Some(HANGUP)
+}
+
 async fn reason(recv: &mut RecvStream) -> Option<u8> {
     tokio::time::timeout(PEER_TIMEOUT, kind(recv))
         .await
@@ -517,7 +522,13 @@ impl Call {
         tokio::select! {
             biased;
             _ = ended(&mut self.end) => None,
-            frame = self.frames.recv() => frame,
+            frame = self.frames.recv() => match frame {
+                Some(frame) => Some(frame),
+                None => {
+                    ended(&mut self.end).await;
+                    None
+                }
+            },
         }
     }
 
@@ -561,7 +572,9 @@ async fn run(
                 break if kind == Some(HANGUP) { CallEnd::PeerHungUp } else { lost() };
             }
             datagram = wire.conn.read_datagram() => {
-                let Ok(bytes) = datagram else { break lost() };
+                let Ok(bytes) = datagram else {
+                    break if said_goodbye(&mut wire.recv).await { CallEnd::PeerHungUp } else { lost() };
+                };
                 if let Some((seq, frame)) = frame_of(&bytes) {
                     last = Instant::now();
                     if !frame.is_empty() {

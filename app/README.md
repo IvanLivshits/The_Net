@@ -113,7 +113,7 @@ You need two computers and the internet. The test takes about 10 minutes.
 
 1. On the first computer, start the app and choose "Plant a new identity". The first step is "Public relays". Read what the servers of n0 see, and choose "Use the public relays": the two computers find each other through them. Then give a passphrase and a name, write down the 7 words, and type them again. The app shows your identity with one device, and the line "Online through public relays".
 2. On the first computer, choose "Add a device" and give the passphrase. The app shows an invite. Choose the copy button and send the invite to the second computer. The invite works one time, for 10 minutes.
-3. On the second computer, start the app and choose "Join my devices". Choose "Use the public relays" there too, give a name, and paste the invite. Both computers show 6 digits.
+3. On the second computer, start the app and choose "Join my devices". Paste the invite, choose "Use the public relays" there too, and give a name. Both computers show 6 digits.
 4. Compare the digits. If they are equal, choose "They match" on the first computer. The second computer shows the identity.
 5. On the first computer, the list shows two devices. The second one says "Online", with "direct" or "through a relay" and a time. Its dot on the roots is filled.
 6. Close the app on the second computer. On the first computer, choose "Check again". The second device says "Did not answer.", and its dot is empty.
@@ -140,14 +140,14 @@ The app uses the default microphone and the default speaker of the system. The a
 
 - With no identity on the machine, "Plant a new identity" makes one. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase and the planting. Nothing is written before the last step. Cancel writes nothing.
 - The new identity is in phrase mode, and this machine is its first device. The `net` command works on it at once.
-- "Plant a new identity" and "Join my devices" start with the step "Public relays". It says who runs the public relays and the lookup service, what they see and what they do not see. The texts come from `net-core`. "Use the public relays" turns them on for this device. "Not now" leaves them off. The app writes the answer before a node starts.
+- "Plant a new identity" starts with the step "Public relays", and "Join my devices" has it as its second step. It says who runs the public relays and the lookup service, what they see and what they do not see. The texts come from `net-core`. "Use the public relays" turns them on for this device. "Not now" leaves them off. The app writes the answer before a node starts.
 - With "Not now", the planting goes on, and the device then reaches no other device. A join cannot go on: the step says that this device must reach the device that holds the identity, and offers "Use the public relays" or "Close".
 - An identity from a version before this step has no answer. The app asks one time when it starts.
 - With an identity, the window shows the person, the devices, the state of the node, the protection status and its warnings.
 - The state line says "Online through public relays" or "No relay: your devices cannot reach each other". The link under it changes the choice, and the node starts again. With no relay, "Add a device" makes no invite and says why.
 - While a `net` command uses this device, for example `net pair invite` or `net relay serve` that started after the app, the state line says "Another command of The Net is using this device. This one is paused until it ends". The app does not check the devices in that time and keeps what it knew. The earlier line comes back when the command ends. When the machine runs `net relay serve` and an invite of the app names that relay, the app shows the invite only after the relay took it.
 - "Add a device" on the machine with the root keys makes an invite: text, a copy button and a QR code. The invite works one time, for 10 minutes.
-- "Join my devices" on a new machine takes the invite. Both machines show the same 6 digits, and the person approves on the machine with the root keys.
+- "Join my devices" on a new machine takes the invite first. Then comes the step "Public relays", or the sentence about the shared relay for an invite that names it, and then the name of the device. Both machines show the same 6 digits, and the person approves on the machine with the root keys.
 - On the machine with the root keys, the list of devices shows which devices answer: online or not, direct or through a relay, and the time of the answer. The check runs when the screen opens and on "Check again". On the roots, a filled dot is a device that answered.
 - "Remove…" on another device asks for the name of that device and the passphrase. The device then loses access on each device that has the new list. This cannot be undone.
 - A device without the root keys shows the person, itself and the state of the node.
@@ -171,7 +171,7 @@ net relay import app/shared-relay/record
 ```
 
 - Each other device of that person gets the list and the record when it next connects to the machine with the root keys, through the relay that it used before.
-- "Join my devices" still needs "Use the public relays" in its first step, also for an invite that names the shared relay. After the join the device runs only on the shared relay.
+- "Join my devices" asks for no public relay when the invite names the shared relay of the build. In the place of that question the person reads the sentence about the shared relay. After the join the device runs only on the shared relay.
 
 The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the public relays only after the person turned them on, and a pairing between two machines needs them and the internet. The tests do not: they use a directory in memory.
 

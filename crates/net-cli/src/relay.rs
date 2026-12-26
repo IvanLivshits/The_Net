@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Result, anyhow, bail};
 use net_core::{
     AddressRecord, DeviceProof, Error, Invite, Node, OwnRelays, RelayKey, RelayList, RelayLists,
-    RelayPack, RelayReach, RelaySecret, RelayStatus,
+    RelayPack, RelayReach, RelaySecret, RelayStatus, SharedStatus,
 };
 #[cfg(feature = "relay")]
 use net_core::{Locations, PortMapping, RelayServer, RelayServerConfig};
@@ -190,11 +190,11 @@ fn reach_lines(status: &RelayStatus) -> Vec<String> {
     lines.push(match status.reach {
         RelayReach::Confirmed { by, at } => format!(
             "reach    : {} Device: {}, {}. This holds for 24 hours without a new report.",
-            status.reach.explain(),
+            status.explain_reach(),
             by.short(),
             date(at)
         ),
-        _ => format!("reach    : {}", status.reach.explain()),
+        _ => format!("reach    : {}", status.explain_reach()),
     });
     for note in &status.notes {
         lines.push(format!("[!] {}", note.explain()));
@@ -237,6 +237,16 @@ pub fn status_text(status: &RelayStatus) -> String {
             lists.relays_version
         ));
         lines.push(format!("[!] {} {AFTER_A_CHANGE}", RelayStatus::LISTS_LAG));
+    }
+    if let Some(shared) = &status.shared {
+        lines.push(match status.running {
+            true => format!(
+                "mode     : shared. {} {}",
+                SharedStatus::SERVES,
+                shared.explain()
+            ),
+            false => format!("mode     : shared. {}", SharedStatus::SERVES),
+        });
     }
     if !status.running {
         lines.push(format!("[!] {}", RelayStatus::NOT_RUNNING));
@@ -454,9 +464,13 @@ pub(crate) async fn relay_serve(
     }
     if shared {
         let locations = beside(&args.key_file);
-        let file = locations.relay_key_file();
-        let secret = tokio::task::spawn_blocking(move || RelaySecret::load_or_create(&file));
-        let config = RelayServerConfig::shared(secret.await??, locations);
+        let (file, machine) = (locations.relay_key_file(), locations.clone());
+        let store = root_store(&std::path::absolute(&args.root_dir)?);
+        let secret = tokio::task::spawn_blocking(move || {
+            machine.check_for_shared_relay(&store)?;
+            RelaySecret::load_or_create(&file)
+        });
+        let config = RelayServerConfig::shared(secret.await?.map_err(refuse)?, locations);
         return serve_relay_only(config, port, addresses, mapping, true).await;
     }
     let dir = std::path::absolute(&args.root_dir)?;
@@ -558,7 +572,9 @@ pub(crate) async fn serve_relay_only(
         tokio::select! {
             next = server.status_after(&seen) => {
                 let Some(next) = next else { break };
-                println!("{}", change_text(&seen, &next));
+                if !shared || reach_lines(&seen) != reach_lines(&next) {
+                    println!("{}", change_text(&seen, &next));
+                }
                 seen = next;
             }
             _ = tokio::signal::ctrl_c() => break,
@@ -751,6 +767,7 @@ mod tests {
             running: true,
             lists: None,
             notes: Vec::new(),
+            shared: None,
         }
     }
 

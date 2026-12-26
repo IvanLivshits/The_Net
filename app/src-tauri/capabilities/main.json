@@ -19,6 +19,7 @@
     "allow-invite-answer",
     "allow-invite-cancel",
     "allow-join",
+    "allow-join-place",
     "allow-join-cancel",
     "allow-devices-probe",
     "allow-device-remove",

@@ -1,6 +1,13 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
-import { type IdentityState, type Services, deviceFinish, join, joinCancel } from "./bridge";
+import {
+  type IdentityState,
+  type Services,
+  deviceFinish,
+  join,
+  joinCancel,
+  joinPlace,
+} from "./bridge";
 import { Blocked, type Choose, Consent } from "./Consent";
 import { JOIN_STEPS, type Joining, type JoiningEvent, joinStep } from "./flow";
 import { Code } from "./Pair";
@@ -8,12 +15,32 @@ import { StepScreen } from "./Screen";
 import { Buttons, FailedStep, NameStep, Refused, Step } from "./Steps";
 import { TEXT, stepText } from "./wording";
 
-export function InviteFieldStep({
+export function SharedNoticeStep({
   count,
+  text,
   onDone,
   onCancel,
 }: {
   count?: string;
+  text: string;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Step title={TEXT.joinSharedTitle} why={text} count={count} onSubmit={onDone}>
+      <Buttons done={TEXT.next} onCancel={onCancel} />
+    </Step>
+  );
+}
+
+export function InviteFieldStep({
+  count,
+  refusal,
+  onDone,
+  onCancel,
+}: {
+  count?: string;
+  refusal?: string;
   onDone: (invite: string) => void;
   onCancel: () => void;
 }) {
@@ -39,7 +66,8 @@ export function InviteFieldStep({
           onChange={(event) => setInvite(event.target.value)}
         />
       </label>
-      <Buttons done={TEXT.joinDone} onCancel={onCancel} />
+      <Refused text={refusal} />
+      <Buttons done={TEXT.next} onCancel={onCancel} />
     </Step>
   );
 }
@@ -89,7 +117,9 @@ export function Join({
 }) {
   const at = joinStep(joining);
   const count = at === null ? undefined : stepText(at, JOIN_STEPS);
+  const invite = useRef("");
   const cancel = () => {
+    invite.current = "";
     void joinCancel();
     send({ type: "cancel" });
   };
@@ -101,7 +131,7 @@ export function Join({
       return (
         <StepScreen>
           <Consent
-            services={services}
+            services={services === null ? null : { ...services, shared: null }}
             problem={problem}
             count={count}
             choose={choose}
@@ -129,19 +159,10 @@ export function Join({
             why={TEXT.joinNameWhy}
             hint={joining.hint}
             onCancel={cancel}
-            onDone={(name) => send({ type: "named", name })}
-          />
-        </StepScreen>
-      );
-    case "invite":
-      return (
-        <StepScreen>
-          <InviteFieldStep
-            count={count}
-            onCancel={cancel}
-            onDone={(invite) => {
-              send({ type: "sent" });
-              void join(joining.name, invite).then((joined) => {
+            onDone={(name) => {
+              send({ type: "named", name });
+              void join(name, invite.current).then((joined) => {
+                invite.current = "";
                 if (joined.ok) {
                   onJoined(joined.value);
                 } else {
@@ -149,6 +170,38 @@ export function Join({
                 }
               });
             }}
+          />
+        </StepScreen>
+      );
+    case "invite":
+      return (
+        <StepScreen>
+          <InviteFieldStep
+            key={joining.refusal}
+            count={count}
+            refusal={joining.refusal}
+            onCancel={cancel}
+            onDone={(pasted) => {
+              void joinPlace(pasted).then((placed) => {
+                if (placed.ok) {
+                  invite.current = pasted;
+                  send({ type: "placed", notice: placed.value.shared });
+                } else {
+                  send({ type: "refused", text: placed.text });
+                }
+              });
+            }}
+          />
+        </StepScreen>
+      );
+    case "notice":
+      return (
+        <StepScreen>
+          <SharedNoticeStep
+            count={count}
+            text={joining.text}
+            onCancel={cancel}
+            onDone={() => send({ type: "continued" })}
           />
         </StepScreen>
       );
