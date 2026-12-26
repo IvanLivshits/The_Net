@@ -17,6 +17,7 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 
 ### Packages
 
+- CI builds only the package for Windows. The packages for Linux and macOS are off in `packages.yml` since the first call between two machines, which needs only Windows: each run is shorter, and GitHub gives the repository no reliable macOS runner. The rules below for the AppImage, the `.deb` and the `.dmg` stay as the record of how those packages were built. To put one back, add its system to the matrix of `packages.yml` again, with its bundles and, for Linux, the step that installs the web view and the step that runs `app/scripts/tools.py`. A build on the machine of a developer still makes the packages of that system.
 - The workflow `packages.yml` starts from a tag `app-v<version>` or by hand. It builds with the bundler of Tauri and puts the files into a draft release. A person publishes the release by hand.
 - The tag must name the version of the app: `app-v0.1.0`, or `app-v0.1.0-` and a text for a trial. Another tag fails the build.
 - Only the last job can write to the repository. It makes the release with the `gh` command of the runner and the token of the run.

@@ -101,13 +101,16 @@ jobs:
         run: ${{ matrix.python }} app/ui/assets-src/icon/icon.py ${{ matrix.icons }}
 
       - name: Debug build
+        if: runner.os == 'Windows'
         working-directory: app
         run: npx --prefix ui tauri build --debug --no-bundle
 
       - name: Release build
+        if: runner.os == 'Windows'
         working-directory: app/ui
         run: npm run app:build
 
       - name: Check the release binary and the front end
+        if: runner.os == 'Windows'
         working-directory: app/ui
         run: npm run check:release
