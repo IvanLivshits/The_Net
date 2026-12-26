@@ -35,6 +35,8 @@ crates/net-cli    the `net` binary: a thin shell over net-core. Parses arguments
                   ~6k lines of code, ~11k of tests.
 crates/net-voice  the sound of a call: the sound devices (`system.rs`, cpal), Opus and
                   the worker thread (`worker.rs`), the fixed jitter buffer (`jitter.rs`),
+                  the change of rate for a device that does not run at 48 kHz
+                  (`resample.rs`, rubato),
                   the devices in memory for tests (`memory.rs`, debug build only). It
                   does not depend on net-core: it takes a function that sends a frame
                   and gets the frames that arrived. ~550 lines of code.

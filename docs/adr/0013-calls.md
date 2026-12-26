@@ -69,13 +69,15 @@ The sound is in Rust, in the crate `net-voice`. The first version had it in the 
 
 - The path is ready libraries and the glue between them: `cpal` opens the devices, `opus` is the codec, `rtrb` gives the ring buffers. `opus` builds the C library libopus from the copy of the source in `opusic-sys`. On Linux `cpal` uses the ALSA library of the system.
 - The callback of a sound device only copies samples to and from a ring buffer. A worker thread runs the codec and gives the frames to the network.
-- The sound is mono at 48 kHz. Opus runs in the voice mode with a constant bitrate of 32 kbit/s and frames of 10 ms, so each frame is 40 bytes. At 24 kbit/s a tone that starts after silence came out at twice its level for some seconds; the test `a_tone_that_starts_after_silence_keeps_its_level` holds this.
+- A device runs at its own rate and in its own sample format. `cpal` gives the default configuration of the device. On Linux that is 48 kHz when the device has it, then 44.1 kHz. On Windows it is the format that the system mixes the device in. The callback changes each sample to `f32` with the conversion of `cpal`. The worker resamples between the rate of the device and the 48 kHz of the codec with the crate `rubato`, in both directions: a sinc filter of 64 points, which adds 0.7 ms in each direction. A device at 48 kHz is not resampled.
+- A device that goes away during a call ends the call. The stream of `cpal` reports the loss, the worker runs the sign of it one time, and the bridge hangs up. This side reads "The microphone or the speaker went away." and the other side reads that the friend ended the call. On a system with a sound server, as PipeWire or PulseAudio, the server moves the stream to another device and reports nothing, so the call goes on.
+- The sound is mono at 48 kHz in the codec. Opus runs in the voice mode with a constant bitrate of 32 kbit/s and frames of 10 ms, so each frame is 40 bytes. At 24 kbit/s a tone that starts after silence came out at twice its level for some seconds; the test `a_tone_that_starts_after_silence_keeps_its_level` holds this.
 - The jitter buffer has a fixed size, `JITTER_FRAMES`, 2 frames. The decoder of Opus conceals a missing frame. A late frame is dropped.
 - The bridge opens the devices after the accept and closes them at each end of a call. A device that does not open ends the call with a sentence of `net-voice`.
 - The devices sit behind the trait `Devices`. The implementation in memory, `memory::Memory`, exists only in a debug build. The tests of the crate and of the bridge use it, and no test opens a sound device.
-- The test: a tone crosses a call between two nodes in both directions with the same frequency, with silence before the accept and after the end, and it still crosses at 5 % loss.
-- Measured on one machine, with virtual devices on a private sound server: 48 ms from mouth to ear, median of 25 clicks, worst 49 ms. The bare pass of `cpal` alone, microphone to speaker, took 12.7 ms.
-- Not built: an adaptive jitter buffer, echo cancellation, error correction, a resampler for a device that does not give 48 kHz, the selection of a device, macOS.
+- The test: a tone crosses a call between two nodes in both directions with the same frequency, with silence before the accept and after the end, and it still crosses at 5 % loss. It crosses with the same frequency when one side runs at 44.1 kHz. A device in memory that fails in a call ends the call on both sides and closes both microphones.
+- Measured on one machine, with virtual devices on a private sound server: 48 ms from mouth to ear, median of 25 clicks, worst 49 ms. With one side at 44.1 kHz: 95.2 ms there and back, which is 48 ms in one direction, against 96.8 ms with both sides at 48 kHz. The bare pass of `cpal` alone, microphone to speaker, took 12.7 ms.
+- Not built: an adaptive jitter buffer, echo cancellation, error correction, the selection of a device, macOS.
 
 ### Ringing again and again
 
