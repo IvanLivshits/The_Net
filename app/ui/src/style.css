@@ -802,3 +802,20 @@ body {
 .step.consent > .link {
   align-self: flex-start;
 }
+
+.call-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px;
+  background: var(--canvas);
+  border-bottom: var(--line) solid var(--ink);
+}
+
+.call-line {
+  flex: 1 1 240px;
+}

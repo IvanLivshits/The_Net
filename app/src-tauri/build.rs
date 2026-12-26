@@ -27,6 +27,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "friend_cancel",
         "friend_ping",
         "friend_remove",
+        "call_start",
+        "call_answer",
+        "call_hang_up",
+        "call_dismiss",
+        "call_mute",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

@@ -6,8 +6,7 @@ use std::{
 
 use net_core::{
     DeviceActions, DeviceName, DeviceRole, Discovery, Error, Events, Identity, Invite, Locations,
-    NetEvent, Node, NodeId, OwnRelayState, OwnRelays, PairSide, Passphrase, ProbeStatus,
-    PublicServices, RootStore, Route,
+    NetEvent, Node, NodeId, PairSide, Passphrase, ProbeStatus, PublicServices, RootStore, Route,
 };
 use serde::Serialize;
 use tokio::{
@@ -22,10 +21,17 @@ use crate::{
     qr::{Qr, of_invite},
 };
 
+mod calls;
 mod friends;
+mod state;
 
+use calls::CallDesk;
+pub use calls::CallView;
 use friends::Friends;
 pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
+pub use state::NodeState;
+use state::state_runs;
+pub(crate) use state::{message_for, message_of, state_of};
 
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_OUTCOME: &str = "The result of the pairing is not known. Look at the new device.";
@@ -44,22 +50,6 @@ const WRONG_NAME: &str = "The name does not match the name of the device.";
 const HOLDS_ROOT_KEYS: &str = "This machine holds the root keys, so it is not reset here.";
 
 pub type Sink = Arc<dyn Fn(AppEvent) + Send + Sync>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum NodeState {
-    Stopped,
-    Starting,
-    Online,
-    Local,
-    Offline,
-    NoRelay,
-    OwnRelay,
-    OwnRelayDown,
-    Paused,
-    Failed,
-    Removed,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -90,6 +80,9 @@ pub enum AppEvent {
         text: String,
     },
     Friends,
+    Call {
+        call: CallView,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -154,6 +147,7 @@ struct Inner {
     behind_pause: Option<(NodeState, Option<String>)>,
     telling: Option<JoinHandle<()>>,
     friends: Friends,
+    calls: CallDesk,
 }
 
 pub struct Session {
@@ -174,49 +168,6 @@ pub fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|since| since.as_secs())
         .unwrap_or(0)
-}
-
-pub(crate) fn state_of(event: &NetEvent) -> Option<NodeState> {
-    match event {
-        NetEvent::LocalMode => Some(NodeState::Local),
-        NetEvent::Online { .. } => Some(NodeState::Online),
-        NetEvent::RelayUnreachable => Some(NodeState::Offline),
-        NetEvent::PublicServicesOff => Some(NodeState::NoRelay),
-        NetEvent::OwnRelayOnline { .. } => Some(NodeState::OwnRelay),
-        NetEvent::OwnRelayUnreachable => Some(NodeState::OwnRelayDown),
-        NetEvent::ThisDeviceRevoked { .. } => Some(NodeState::Removed),
-        _ => None,
-    }
-}
-
-fn state_runs(state: NodeState) -> bool {
-    matches!(
-        state,
-        NodeState::Online
-            | NodeState::Local
-            | NodeState::Offline
-            | NodeState::NoRelay
-            | NodeState::OwnRelay
-            | NodeState::OwnRelayDown
-    )
-}
-
-pub(crate) fn message_for(state: NodeState, without_list: bool) -> Option<String> {
-    match (state, without_list) {
-        (NodeState::NoRelay, true) => Some(OwnRelays::NOT_TAKEN.to_string()),
-        _ => message_of(state),
-    }
-}
-
-pub(crate) fn message_of(state: NodeState) -> Option<String> {
-    let text = match state {
-        NodeState::NoRelay => PublicServices::explain(Some(PublicServices::Off)),
-        NodeState::OwnRelay => OwnRelayState::Online.explain(),
-        NodeState::OwnRelayDown => OwnRelayState::Unreachable.explain(),
-        NodeState::Paused => Node::PAUSED,
-        _ => return None,
-    };
-    Some(text.to_string())
 }
 
 fn role_of(role: &str) -> Option<DeviceRole> {
@@ -269,6 +220,7 @@ impl Session {
                 behind_pause: None,
                 telling: None,
                 friends: Friends::default(),
+                calls: CallDesk::default(),
             }),
         })
     }
@@ -429,6 +381,7 @@ impl Session {
         self.set_state(NodeState::Starting, None);
         let node = Arc::new(Node::bind(config).await?);
         let watching = tokio::spawn(watch(node.events(), Arc::downgrade(self)));
+        self.take_calls(&node);
         let mut inner = self.inner();
         inner.node = Some(Arc::clone(&node));
         if let Some(old) = inner.watching.replace(watching) {
@@ -439,6 +392,7 @@ impl Session {
 
     pub async fn stop(&self) {
         self.friend_cancel().await;
+        self.stop_calls().await;
         let (node, watching, hosted, joining, telling) = {
             let mut inner = self.inner();
             (

@@ -67,7 +67,7 @@ fn row(friend: &Friend, pings: &HashMap<String, Pinged>) -> FriendRow {
     }
 }
 
-fn person_of(text: &str) -> Result<PersonId, String> {
+pub(super) fn person_of(text: &str) -> Result<PersonId, String> {
     text.parse()
         .map_err(|error: Error| sentence(&error.to_string()))
 }

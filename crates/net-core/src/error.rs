@@ -758,6 +758,21 @@ pub enum Error {
         person: PersonId,
     },
 
+    /// This device is in a call, calls a friend or rings. It takes one call at a time.
+    #[error("this device is in another call")]
+    InACall,
+
+    /// The call ended, so it takes no frame.
+    #[error("the call ended")]
+    CallEnded,
+
+    /// A frame of a call is empty or longer than the limit.
+    #[error("a frame of {size} bytes does not fit a call")]
+    CallFrameSize {
+        /// The length of the frame, in bytes.
+        size: usize,
+    },
+
     /// The list of friends did not take the change.
     #[error("the list of friends did not take the change: {0}")]
     FriendNotTaken(&'static str),

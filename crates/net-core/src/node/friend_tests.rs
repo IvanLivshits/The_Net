@@ -26,12 +26,12 @@ use crate::{
     service::{BUNDLE, FRIENDS, REACH, RELAYS, SHARE, SHARE_REQUEST, SYNC, UNKNOWN_SERVICE},
 };
 
-const ALICE: u8 = 1;
-const BOB: u8 = 5;
-const CAROL: u8 = 9;
-const LIMIT: Duration = Duration::from_secs(8);
+pub(super) const ALICE: u8 = 1;
+pub(super) const BOB: u8 = 5;
+pub(super) const CAROL: u8 = 9;
+pub(super) const LIMIT: Duration = Duration::from_secs(8);
 
-struct World {
+pub(super) struct World {
     directory: LocalDirectory,
     dir: TempDir,
 }
@@ -44,14 +44,14 @@ struct Setup {
 }
 
 impl World {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         Self {
             directory: LocalDirectory::new(),
             dir: TempDir::new(name),
         }
     }
 
-    async fn device(&self, person: u8) -> Node {
+    pub(super) async fn device(&self, person: u8) -> Node {
         let identity = Identity::generate();
         let proof = Some(proof_of(person, identity.id()));
         self.node(identity, Setup::with(proof)).await
@@ -95,7 +95,7 @@ impl Setup {
     }
 }
 
-fn person(seed: u8) -> PersonId {
+pub(super) fn person(seed: u8) -> PersonId {
     proof_of(seed, Identity::generate().id()).log().person_id()
 }
 
@@ -107,13 +107,13 @@ fn copy(hosting: &FriendHosting) -> Invite {
     Invite::with_secret(hosting.invite().root(), *hosting.invite().secret())
 }
 
-async fn within<T>(what: impl Future<Output = T>) -> T {
+pub(super) async fn within<T>(what: impl Future<Output = T>) -> T {
     tokio::time::timeout(LIMIT, what)
         .await
         .expect("not done within 8 s")
 }
 
-async fn eventually(what: &str, check: impl Fn() -> bool) {
+pub(super) async fn eventually(what: &str, check: impl Fn() -> bool) {
     let waiting = async {
         while !check() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -124,7 +124,7 @@ async fn eventually(what: &str, check: impl Fn() -> bool) {
         .unwrap_or_else(|_| panic!("{what}"));
 }
 
-async fn befriend(host: &Node, guest: &Node, guest_name: &str, host_name: &str) {
+pub(super) async fn befriend(host: &Node, guest: &Node, guest_name: &str, host_name: &str) {
     let mut hosting = host.host_friend_invite().unwrap();
     let invite = copy(&hosting);
     let (from_guest, at_guest) =
@@ -149,21 +149,21 @@ fn names(node: &Node) -> Vec<String> {
         .collect()
 }
 
-async fn has_friends(node: &Node, wanted: &[&str]) {
+pub(super) async fn has_friends(node: &Node, wanted: &[&str]) {
     eventually("the node did not get the list of friends", || {
         names(node) == wanted
     })
     .await;
 }
 
-async fn answers(node: &Node, friend: u8) -> bool {
+pub(super) async fn answers(node: &Node, friend: u8) -> bool {
     let ping = within(node.ping_friend(person(friend), LIMIT))
         .await
         .unwrap();
     matches!(ping, FriendPing::Answered { .. })
 }
 
-async fn raw(from: &Node, to: &Node) -> Connection {
+pub(super) async fn raw(from: &Node, to: &Node) -> Connection {
     let conn = from.connect(to.id()).await.unwrap();
     greet(&conn, &from.hello).await.unwrap();
     conn

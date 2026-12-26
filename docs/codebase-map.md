@@ -7,8 +7,8 @@ fix the line in the same change.
 
 For numbers (file sizes, churn, slow tests, refactor targets) see `docs/codebase-metrics.md`.
 For the major decisions see `docs/adr/` (0003 pre-rotation, 0004 device certificate,
-0005 pairing, 0006 revocation, 0007 rotation, 0008 recovery, 0009 desktop app, 0011 own
-relay). For the rules of contributing see `CONTRIBUTING.md`. For the form of a task for an
+0005 pairing, 0006 revocation, 0007 rotation, 0008 recovery, 0009 desktop app, 0010 the
+packages of the app, 0011 own relay, 0012 friends, 0013 calls). For the rules of contributing see `CONTRIBUTING.md`. For the form of a task for an
 agent and of its report see `docs/task-template.md`.
 
 ## The one rule
@@ -24,21 +24,32 @@ prompt. When you find yourself writing a decision or a sentence in `net-cli/src`
 ```
 crates/net-core   the whole brain: keys, devices, pairing, access, revocation,
                   rotation, recovery, the relay, sync, storage, the running node.
-                  No command line, no UI. ~27k lines of code, ~42k of tests.
+                  No command line, no UI. ~24k lines of code, ~32k of tests
+                  (lines that are not empty, 26 December 2026).
 crates/net-cli    the `net` binary: a thin shell over net-core. Parses arguments,
                   prints what the core reports. `main.rs` only dispatches; each
                   command domain has its own module (see "net-cli, by file"). For the
                   relay it holds only the `net relay` commands (`src/relay.rs`); its
                   `relay` Cargo feature, on by default, only forwards to
                   `net-core/relay`. The relay server itself is in net-core.
+                  ~6k lines of code, ~11k of tests.
+crates/net-voice  the sound of a call: the sound devices (`system.rs`, cpal), Opus and
+                  the worker thread (`worker.rs`), the fixed jitter buffer (`jitter.rs`),
+                  the devices in memory for tests (`memory.rs`, debug build only). It
+                  does not depend on net-core: it takes a function that sends a frame
+                  and gets the frames that arrived. ~550 lines of code.
 app/src-tauri     the desktop app's Rust side (Tauri): a thin bridge of commands and an
                   event stream over net-core, one node per app. No logic of its own.
-app/ui            the desktop app's React + TypeScript screens.
+                  It joins a call of the core to the sound of net-voice. ~2k lines of
+                  code (see "The app, by file").
+app/ui            the desktop app's React + TypeScript screens. ~3.5k lines of code.
 ```
 
-Dependency direction is one way: `net-cli` and `app/src-tauri` depend on `net-core`;
-`net-core` depends on neither. `app/ui` talks to `app/src-tauri` only through named
-bridge commands and an event stream.
+Dependency direction is one way: `net-cli` and `app/src-tauri` depend on `net-core`, and
+only `app/src-tauri` depends on `net-voice`. `net-core` and `net-voice` depend on neither
+and not on each other. `app/ui` talks to `app/src-tauri` only through named bridge
+commands and an event stream. The app is a Cargo workspace of its own, in `app/`, with its
+own `Cargo.lock`.
 
 ## net-core, by area
 
@@ -58,7 +69,9 @@ bridge commands and an event stream.
   `connection.rs`, `peer.rs`, `hello.rs` (the hello handshake and catch-up),
   `hello/friend.rs` (the hello with a device of a friend), `access.rs` (a peer is an own
   device, a friend or unknown), `service.rs` (the service-byte dispatch after hello, and
-  who may use each service), `ping.rs`, `probe.rs` (which own devices are online).
+  who may use each service), `ping.rs`, `probe.rs` (which own devices are online),
+  `call.rs` (a call with a friend: the signals, the one call of a device, the frames of
+  sound in datagrams) with `node/calls.rs`.
 - **Friends.** `friend.rs` (the signed entry, the name, the result of a ping),
   `friend/record.rs` (what a device stores for a friend, and the digest of the sync),
   `friend/book.rs` (the list in memory and its files), `friend/signers.rs` (the
@@ -83,9 +96,10 @@ bridge commands and an event stream.
 - **Sync.** `sync.rs` and `sync/{friends,lend,packs,reach,relays,shares}.rs` — what travels
   between own devices after hello.
 - **Cross-cutting.** `config.rs` (`Discovery`: public / own-relay / local / off),
-  `event.rs` (`NetEvent`, ~45 variants), `error.rs` (`Error`, the busiest file — every
+  `event.rs` (`NetEvent`, ~50 variants), `error.rs` (`Error`, the busiest file — every
   feature adds a variant), `domain.rs` (the signing tags and the `hash` helper),
-  `services.rs` (consent for the public services of n0).
+  `services.rs` (consent for the public services of n0), `short_input.rs` (the test
+  helper that gives a decoder each proper prefix of a valid input).
 
 ## net-cli, by file
 
@@ -112,14 +126,34 @@ All in `crates/net-cli/src`.
   person types or pipes in), `qr.rs`, `clock.rs`, `testing.rs` (helpers of the unit
   tests).
 
+## The app, by file
+
+- **The bridge**, in `app/src-tauri/src`. `main.rs` holds the commands of the window, one
+  small function each, and the start of the app. `build.rs` lists the same commands, and
+  `capabilities/main.json` gives the window a permission for each and nothing else.
+  `session.rs` is the one node of the app and what the commands do with it, with
+  `session/state.rs` (what the session holds and the events that it sends to the screens),
+  `session/friends.rs` and `session/calls.rs` (the one call: it opens the sound of
+  `net-voice` after the accept and closes it at each end). `plant.rs` makes or restores an
+  identity, `bridge.rs` holds the types that cross to the screens, `qr.rs` draws the QR
+  code. The tests are in `tests.rs` and `tests/`.
+- **The screens**, in `app/ui/src`. `App.tsx` chooses the screen and holds the call bar.
+  `bridge.ts` is the only file that calls a command. `wording.ts` holds each text that the
+  app writes itself, and `flow.ts` the reducers of the steps. One file for each screen:
+  `Plant.tsx`, `Identity.tsx`, `Roots.tsx`, `Pair.tsx`, `Join.tsx`, `Screen.tsx` (the
+  devices), `Remove.tsx`, `Consent.tsx`, `Friends.tsx`, `Call.tsx`. `Steps.tsx` holds the
+  parts that the screens share.
+- **The sound of a call** is not in the screens. The web part opens no microphone and
+  plays nothing.
+
 ## The wire
 
 Two separate byte namespaces. Do not mix them.
 
 **Hello-stream services** (`service.rs`), on a connection that the hello admitted. Each
 service names its audience in `service::audience`. Only the ping is for everyone that the
-hello admitted, so a friend gets the ping and nothing else. Each other service is for own
-devices only:
+hello admitted. The call is for friends only. So a friend gets the ping and the call and
+nothing else. Each other service is for own devices only:
 
 | Byte | Name | What it carries |
 | --- | --- | --- |
@@ -131,6 +165,7 @@ devices only:
 | 0x06 | relays | the relay list and the address records |
 | 0x08 | reach | a device's report that it reached a relay from outside |
 | 0x0B | friends | the list of friends: one hash first, then digests, then the certificates of the signers and only the records that the other side lacks. What a record says about the friend is taken only from a device with the full role, and on trust until a device of the friend shows its key log from the first record. A dial and a probe of an own device start it, and so does a node after a change of its friends and when it starts: it dials the own devices that it remembers |
+| 0x0C | call | the signals of a call with a friend, one byte each: offer, ringing, accept, decline, busy, hang-up with a reason. The sound goes in datagrams of the same connection: `0x0C`, a sequence number of 4 bytes, the frame. [ADR 0013](adr/0013-calls.md). |
 
 **The relay control channel** (`relay/control.rs`, ALPN `thenet/relay-control/0`), on an
 endpoint keyed by the relay key, for a relay on a machine without the root keys. It
@@ -193,8 +228,12 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 
 - **Access.** A node admits only devices of the same person and devices of a friend
   (`access.rs`). A stranger learns nothing, not even the `PersonId`. A friend gets only
-  the services whose audience is everyone, which is the ping. A new service is for own
-  devices only until `service::audience` says something else.
+  the ping, whose audience is everyone, and the call, whose audience is friends. A new
+  service is for own devices only until `service::audience` says something else.
+- **Calls.** A device holds one call at a time. Nothing is heard before the accept: the
+  core gives no frame before it, and the app opens the microphone only after it, on both
+  sides, and closes it at each end of a call. The core carries the frames as bytes and
+  knows nothing about sound.
 - **Friends.** An entry of the list is signed by a device of the person with the full
   role. The higher version wins, and at one version a removal wins. The revocation of the
   signer is not checked, so friends stay when a device is revoked. A friend is stored only
@@ -257,9 +296,14 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   processes. A command that needs the
   network refuses with one clear line when the public services are off and no own relay is
   set.
-- **A new bridge command.** Add it in `app/src-tauri`, list it in
-  `capabilities/main.json` (the window gets no other permission), call it from the UI. A
-  secret crosses once and is zeroized in Rust.
+- **A new bridge command.** Add it in `app/src-tauri/src/main.rs`, list it in `build.rs`
+  and in `capabilities/main.json` (the window gets no other permission), and add the file
+  of its permission that the build writes to `permissions/autogenerated/`. The test of
+  the command list in `tests.rs` holds their number. Call it from `bridge.ts`. A secret
+  crosses once and is zeroized in Rust.
+- **A change of the sound of a call.** It goes to `crates/net-voice`, never to the core
+  and never to the screens. A test uses the devices in memory, `memory::Memory`. No test
+  opens a sound device.
 - **A new screen of the app.** Its texts go to `app/ui/src/wording.ts`, its steps to a
   reducer in `flow.ts`. A click test renders the whole app in jsdom with the bridge
   replaced by a fake, as `Friends.test.tsx` does, and checks the screen after each click.
@@ -273,9 +317,15 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   their own, in one of two forms: `_tests.rs` beside the file (as `relay/net_tests.rs` and
   `recover_tests.rs`) or `tests.rs` in the directory of the module (as `pair/tests.rs`,
   `hello/tests.rs` and `root_store/tests.rs`).
-- `crates/net-core/tests/two_nodes.rs`: two real nodes over a local directory.
+- `crates/net-core/tests/`: `two_nodes.rs` (two real nodes over a local directory),
+  `chains.rs` (several nodes in one process, each step uses what the step before it
+  made), `public_services.rs` (the choice for the public services) and
+  `own_relay_spike.rs` (endpoints of iroh on a relay of localhost).
+- `crates/net-voice/src/tests.rs`: the jitter buffer, and a tone through the codec with
+  the devices in memory.
 - `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests.
-- `app/ui/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app.
+- `app/ui/src/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app. `tests/calls.rs`
+  sends a tone through a call of two nodes with the devices in memory.
 - Network tests use a local directory or a relay on localhost — no internet, no n0
   service, no real router.
 - When to run which check: `CONTRIBUTING.md`, "When to run the checks". In short: while

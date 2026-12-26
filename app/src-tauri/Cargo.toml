@@ -15,6 +15,7 @@ tauri-build.workspace = true
 
 [dependencies]
 net-core.workspace = true
+net-voice.workspace = true
 
 qrcode.workspace = true
 serde.workspace = true

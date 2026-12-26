@@ -14,6 +14,7 @@
 mod access;
 mod backup;
 mod bundle;
+mod call;
 mod config;
 mod connection;
 mod device_cert;
@@ -67,6 +68,7 @@ mod sync;
 pub use access::{Access, FriendLevel};
 pub use backup::RootSlot;
 pub use bundle::RotationBundle;
+pub use call::{Call, CallEnd, CallRequest, CallSender, Calls};
 pub use config::{Discovery, LocalDirectory, NodeConfig, RelayAddr};
 pub use connection::Connection;
 pub use device_cert::{DeviceActions, DeviceCert, DeviceName, DeviceRole};

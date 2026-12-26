@@ -212,6 +212,31 @@ async fn friend_remove(session: Shared<'_>, person: String) -> Result<(), String
     session.friend_remove(person).await
 }
 
+#[tauri::command]
+fn call_start(session: Shared<'_>, person: String) -> Result<(), String> {
+    session.call_start(person)
+}
+
+#[tauri::command]
+fn call_answer(session: Shared<'_>, accept: bool) {
+    session.call_answer(accept);
+}
+
+#[tauri::command]
+fn call_hang_up(session: Shared<'_>) {
+    session.call_hang_up();
+}
+
+#[tauri::command]
+fn call_dismiss(session: Shared<'_>) {
+    session.call_dismiss();
+}
+
+#[tauri::command]
+fn call_mute(session: Shared<'_>, muted: bool) {
+    session.call_mute(muted);
+}
+
 fn main() -> tauri::Result<()> {
     let locations = Locations::from_env();
     let store = RootStore::new(&locations.root_dir);
@@ -251,7 +276,12 @@ fn main() -> tauri::Result<()> {
             friend_answer,
             friend_cancel,
             friend_ping,
-            friend_remove
+            friend_remove,
+            call_start,
+            call_answer,
+            call_hang_up,
+            call_dismiss,
+            call_mute
         ])
         .run(tauri::generate_context!())
 }

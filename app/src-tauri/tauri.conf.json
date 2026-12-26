@@ -45,6 +45,13 @@
     "resources": {
       "../ui/public/licenses/": "licenses/"
     },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libasound2"
+        ]
+      }
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "skip"

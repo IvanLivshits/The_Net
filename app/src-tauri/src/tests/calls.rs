@@ -1,0 +1,311 @@
+use std::{sync::Arc, time::Duration};
+
+use net_core::{CallEnd, Error, LocalDirectory};
+use net_voice::{
+    RATE, VoiceError,
+    memory::{Memory, level},
+};
+
+use super::{
+    friends::{added, met},
+    pairing::Machine,
+};
+use crate::session::{AppEvent, CallView, sentence};
+
+struct Pair {
+    alice: Machine,
+    bob: Machine,
+    alice_id: String,
+    bob_id: String,
+}
+
+async fn friends(name: &str) -> Pair {
+    let directory = LocalDirectory::new();
+    let mut alice = Machine::root(&format!("{name}-alice"), &directory).await;
+    let bob = Machine::root(&format!("{name}-bob"), &directory).await;
+    met(&mut alice, &bob).await;
+    let (at_alice, at_bob) = tokio::join!(
+        alice.session.friend_answer(true, "Bob".into()),
+        bob.session.friend_answer(true, "Alice".into())
+    );
+    Pair {
+        bob_id: added(at_alice).person,
+        alice_id: added(at_bob).person,
+        alice,
+        bob,
+    }
+}
+
+async fn view(machine: &mut Machine, wanted: impl Fn(&CallView) -> bool) -> CallView {
+    let event = machine
+        .event(|event| matches!(event, AppEvent::Call { call } if wanted(call)))
+        .await;
+    match event {
+        AppEvent::Call { call } => call,
+        other => panic!("not a call: {other:?}"),
+    }
+}
+
+async fn ended(machine: &mut Machine) -> String {
+    match view(machine, |call| matches!(call, CallView::Ended { .. })).await {
+        CallView::Ended { text, .. } => text,
+        other => panic!("the call did not end: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_call_starts_from_a_thread_that_is_outside_the_runtime() {
+    let mut pair = friends("call-thread").await;
+    let session = Arc::clone(&pair.alice.session);
+    let bob = pair.bob_id.clone();
+
+    let started = std::thread::spawn(move || session.call_start(bob))
+        .join()
+        .unwrap();
+
+    assert_eq!(started, Ok(()));
+    let incoming = CallView::Incoming {
+        person: pair.alice_id.clone(),
+    };
+    assert_eq!(view(&mut pair.bob, |_| true).await, incoming);
+}
+
+async fn rings(pair: &mut Pair) {
+    pair.alice.session.call_start(pair.bob_id.clone()).unwrap();
+    let calling = CallView::Calling {
+        person: pair.bob_id.clone(),
+    };
+    assert_eq!(view(&mut pair.alice, |_| true).await, calling);
+    let incoming = CallView::Incoming {
+        person: pair.alice_id.clone(),
+    };
+    assert_eq!(view(&mut pair.bob, |_| true).await, incoming);
+}
+
+async fn talks(pair: &mut Pair) {
+    rings(pair).await;
+    pair.bob.session.call_answer(true);
+    for machine in [&mut pair.alice, &mut pair.bob] {
+        view(machine, |call| matches!(call, CallView::Talking { .. })).await;
+    }
+}
+
+const SECOND: usize = RATE as usize;
+
+fn microphones_are_closed(pair: &Pair) {
+    assert!(!pair.alice.sound.is_open(), "the microphone of the caller");
+    assert!(
+        !pair.bob.sound.is_open(),
+        "the microphone of the called side"
+    );
+}
+
+async fn second_of_sound(memory: &Memory) -> Vec<f32> {
+    let found = async {
+        loop {
+            let heard = memory.heard();
+            let from = heard.iter().position(|sample| sample.abs() > 0.05);
+            if let Some(from) = from
+                && heard.len() >= from + SECOND
+            {
+                return heard[from + SECOND / 2..from + SECOND].to_vec();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), found)
+        .await
+        .expect("a second of sound")
+}
+
+async fn tones_cross(name: &str, loss: Option<u8>) {
+    let mut pair = friends(name).await;
+    for (machine, hertz) in [(&pair.alice, 1000.0), (&pair.bob, 1400.0)] {
+        machine.sound.says(Some(hertz));
+        let devices = Arc::new(machine.sound.clone());
+        machine.session.set_sound(devices, loss);
+    }
+
+    rings(&mut pair).await;
+    microphones_are_closed(&pair);
+
+    pair.bob.session.call_answer(true);
+    for (machine, person) in [
+        (&mut pair.alice, &pair.bob_id),
+        (&mut pair.bob, &pair.alice_id),
+    ] {
+        let talking = view(machine, |call| matches!(call, CallView::Talking { .. })).await;
+        assert!(
+            matches!(&talking, CallView::Talking { person: with, route: Some("direct"), .. } if with == person),
+            "{talking:?}"
+        );
+    }
+    assert!(pair.alice.sound.is_open() && pair.bob.sound.is_open());
+    let (at_alice, at_bob) = tokio::join!(
+        second_of_sound(&pair.alice.sound),
+        second_of_sound(&pair.bob.sound)
+    );
+    assert!(level(&at_bob, 1000.0) > 0.25, "{}", level(&at_bob, 1000.0));
+    assert!(level(&at_bob, 1400.0) < 0.05, "{}", level(&at_bob, 1400.0));
+    assert!(
+        level(&at_alice, 1400.0) > 0.25,
+        "{}",
+        level(&at_alice, 1400.0)
+    );
+    assert!(
+        level(&at_alice, 1000.0) < 0.05,
+        "{}",
+        level(&at_alice, 1000.0)
+    );
+    assert_eq!(
+        pair.alice.session.call_start(pair.bob_id.clone()),
+        Err(sentence(&Error::InACall.to_string()))
+    );
+
+    pair.alice.session.call_hang_up();
+
+    assert_eq!(ended(&mut pair.alice).await, CallEnd::HungUp.explain());
+    assert_eq!(ended(&mut pair.bob).await, CallEnd::PeerHungUp.explain());
+    microphones_are_closed(&pair);
+    let played = (pair.alice.sound.heard().len(), pair.bob.sound.heard().len());
+    assert_eq!((pair.alice.sound.opened(), pair.bob.sound.opened()), (1, 1));
+    pair.alice.session.call_dismiss();
+    assert_eq!(pair.alice.session.call_view(), CallView::None);
+    assert_eq!(
+        (pair.alice.sound.heard().len(), pair.bob.sound.heard().len()),
+        played
+    );
+}
+
+#[tokio::test]
+async fn a_tone_crosses_a_call_in_both_directions_and_nothing_is_heard_before_the_accept_or_after_the_end()
+ {
+    tones_cross("call-tones", None).await;
+}
+
+#[tokio::test]
+async fn the_tones_still_cross_a_call_that_loses_5_frames_of_100() {
+    tones_cross("call-tones-loss", Some(5)).await;
+}
+
+#[tokio::test]
+async fn a_muted_side_is_not_heard_and_is_heard_again_after_it() {
+    let mut pair = friends("call-mute").await;
+    pair.alice.sound.says(Some(1000.0));
+    talks(&mut pair).await;
+    second_of_sound(&pair.bob.sound).await;
+
+    pair.alice.session.call_mute(true);
+
+    let quiet = async {
+        loop {
+            let heard = pair.bob.sound.heard();
+            if level(&heard[heard.len().saturating_sub(SECOND / 5)..], 1000.0) < 0.01 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), quiet)
+        .await
+        .expect("silence from the muted side");
+    pair.alice.session.call_mute(false);
+    let loud = async {
+        loop {
+            let heard = pair.bob.sound.heard();
+            if level(&heard[heard.len().saturating_sub(SECOND / 5)..], 1000.0) > 0.25 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), loud)
+        .await
+        .expect("the tone after the mute");
+}
+
+#[tokio::test]
+async fn a_call_ends_with_the_sentence_of_the_sound_when_the_microphone_does_not_open() {
+    let mut pair = friends("call-no-microphone").await;
+    pair.bob.sound.breaks();
+    rings(&mut pair).await;
+
+    pair.bob.session.call_answer(true);
+
+    assert_eq!(
+        ended(&mut pair.bob).await,
+        sentence(&VoiceError::NoMicrophone.to_string())
+    );
+    assert_eq!(ended(&mut pair.alice).await, CallEnd::PeerHungUp.explain());
+    microphones_are_closed(&pair);
+}
+
+#[tokio::test]
+async fn a_declined_call_ends_on_the_caller_with_the_sentence_of_the_core_and_opens_no_microphone()
+{
+    let mut pair = friends("call-declined").await;
+    rings(&mut pair).await;
+
+    pair.bob.session.call_answer(false);
+
+    assert_eq!(ended(&mut pair.alice).await, CallEnd::Declined.explain());
+    assert_eq!(view(&mut pair.bob, |_| true).await, CallView::None);
+    microphones_are_closed(&pair);
+}
+
+#[tokio::test]
+async fn a_caller_that_stops_before_the_answer_ends_the_ringing_and_no_side_opens_a_microphone() {
+    let mut pair = friends("call-stopped").await;
+    rings(&mut pair).await;
+
+    pair.alice.session.call_hang_up();
+
+    assert_eq!(ended(&mut pair.alice).await, CallEnd::HungUp.explain());
+    assert_eq!(ended(&mut pair.bob).await, CallEnd::Cancelled.explain());
+    microphones_are_closed(&pair);
+    pair.bob.session.call_answer(true);
+    assert!(matches!(
+        pair.bob.session.call_view(),
+        CallView::Ended { .. }
+    ));
+}
+
+#[tokio::test]
+async fn the_side_that_did_not_hang_up_can_hang_up_too() {
+    let mut pair = friends("call-callee-ends").await;
+    talks(&mut pair).await;
+
+    pair.bob.session.call_hang_up();
+
+    assert_eq!(ended(&mut pair.bob).await, CallEnd::HungUp.explain());
+    assert_eq!(ended(&mut pair.alice).await, CallEnd::PeerHungUp.explain());
+    microphones_are_closed(&pair);
+}
+
+#[tokio::test]
+async fn a_node_that_stops_during_a_call_hangs_up_and_the_call_ends_on_both_sides() {
+    let mut pair = friends("call-node-stops").await;
+    talks(&mut pair).await;
+
+    pair.alice.session.stop().await;
+
+    assert_eq!(ended(&mut pair.alice).await, CallEnd::Lost.explain());
+    assert_eq!(ended(&mut pair.bob).await, CallEnd::PeerHungUp.explain());
+    microphones_are_closed(&pair);
+}
+
+#[tokio::test]
+async fn a_friend_that_is_removed_during_a_call_ends_the_call_on_both_sides() {
+    let mut pair = friends("call-friend-removed").await;
+    talks(&mut pair).await;
+
+    pair.bob
+        .session
+        .friend_remove(pair.alice_id.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(ended(&mut pair.bob).await, CallEnd::NotAFriend.explain());
+    assert_eq!(ended(&mut pair.alice).await, CallEnd::Lost.explain());
+    microphones_are_closed(&pair);
+}

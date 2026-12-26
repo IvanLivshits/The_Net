@@ -24,6 +24,7 @@ too_many_lines = "deny"
 
 [workspace.dependencies]
 net-core = { path = "../crates/net-core" }
+net-voice = { path = "../crates/net-voice" }
 
 qrcode = { version = "=0.15.0", default-features = false }
 rqrr = { version = "=0.11.0", default-features = false }

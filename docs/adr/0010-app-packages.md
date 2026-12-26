@@ -22,6 +22,7 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 - Only the last job can write to the repository. It makes the release with the `gh` command of the runner and the token of the run.
 - Each package has a file with its SHA-256, in the form that `sha256sum -c` reads. The notes of the release list all the sums.
 - Linux: an AppImage and a `.deb`, for x86-64. The build runs on Ubuntu 22.04, so the AppImage starts on systems with glibc 2.35 or later.
+- The sound of a call uses the ALSA library of the system. The `.deb` names `libasound2` as a dependency. Task 3.2.1 did not build the packages, so it did not check if the AppImage holds the library or takes it from the system.
 - macOS: one universal `.dmg` for Apple silicon and Intel. A tester does not have to know the processor of the machine. The cost is the size: the file holds the program two times.
 - Windows: an NSIS installer. It installs for one user and needs no administrator. An `.msi` needs the WiX tools and installs for the machine.
 

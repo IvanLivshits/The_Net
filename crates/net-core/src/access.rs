@@ -41,7 +41,7 @@ impl fmt::Display for Access {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FriendLevel {
-    /// The friend gets an answer to a ping, and nothing more.
+    /// The friend gets an answer to a ping and can call, and nothing more.
     Guest,
 }
 
@@ -56,6 +56,7 @@ pub(crate) enum Kin {
 pub(crate) enum Audience {
     Everyone,
     OwnDevices,
+    Friends,
 }
 
 impl Audience {
@@ -63,6 +64,7 @@ impl Audience {
         match self {
             Self::Everyone => true,
             Self::OwnDevices => node_has_proof && kin == Kin::Own,
+            Self::Friends => node_has_proof && matches!(kin, Kin::Friend(_)),
         }
     }
 }
@@ -125,6 +127,17 @@ mod tests {
                 .then_some(FriendLevel::Guest)),
             Ok(Kin::Friend(FriendLevel::Guest))
         );
+    }
+
+    #[test]
+    fn a_service_for_friends_is_open_to_a_friend_only() {
+        let friend = Kin::Friend(FriendLevel::Guest);
+
+        assert!(Audience::Friends.admits(true, friend));
+        assert!(!Audience::Friends.admits(true, Kin::Own));
+        assert!(!Audience::Friends.admits(true, Kin::Open));
+        assert!(!Audience::Friends.admits(false, Kin::Open));
+        assert!(!Audience::Friends.admits(false, friend));
     }
 
     #[test]

@@ -17,7 +17,7 @@ The shared relay of two persons (task 4.2.1) is not done. A friend with a relay 
 ### The rule of access
 
 - A peer is an own device, a friend or unknown. `access::admit` decides this at the hello, from the two `PersonId`s and the list of friends.
-- Each service says who may use it, in `service::audience`. The answer is "own devices only" or "everyone that the hello admitted". Only the ping (`0x01`) has the second answer. A new service is for own devices only until its line says something else.
+- Each service says who may use it, in `service::audience`. The answer is "own devices only", "friends only" or "everyone that the hello admitted". Only the ping (`0x01`) has the last answer, and only the call (`0x0C`, [ADR 0013](0013-calls.md)) has the second. A new service is for own devices only until its line says something else.
 - A friend that opens another service gets a reset of that stream with the code of an unknown service. A friend gets none of the sync between own devices.
 
 ### The entry

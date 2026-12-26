@@ -131,6 +131,7 @@ The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-
 | `rqrr` | 0.11.0 | MIT or Apache-2.0, with ISC | Tests only: it reads the drawn QR code back. |
 | `zeroize` | 1.9.2 | Apache-2.0 or MIT | The bridge clears each secret string that it receives. The core uses the same version. |
 | `serde_json` | 1.0.157 | MIT or Apache-2.0 | Tests only: the form of the types that cross the bridge. |
+| `net-voice` | path | this repository | The sound of a call. It brings `cpal` 0.18.2 (Apache-2.0), `opus` 0.4.0 (MIT or Apache-2.0) with `opusic-sys` and libopus 1.6.1 (BSD-3-Clause), and `rtrb` 0.4.1 (MIT or Apache-2.0). [ADR 0013](0013-calls.md) gives the reasons. |
 | `react`, `react-dom` | 19.3.1 | MIT | The screens. |
 | `@tauri-apps/api` | 2.13.0 | Apache-2.0 or MIT | The call of a command from a screen. |
 | `@tauri-apps/cli` | 2.13.0 | Apache-2.0 or MIT | Build only: it builds and starts the app. |
