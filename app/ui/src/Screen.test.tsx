@@ -43,6 +43,7 @@ const SERVICES: Services = {
     without: "Without these servers your devices cannot reach each other.",
   },
   shared: null,
+  uses_shared: false,
 };
 const SHARED = "This device connects through the relay of The Net project.";
 const choose = async () => ({ ok: true as const, value: SERVICES });
@@ -739,6 +740,27 @@ describe("the frame of a step", () => {
         onPlanted={nothing}
       />,
     );
+
+  it("shows the notice of the shared relay and no question about the public relays, and the question on a build without that relay", () => {
+    const told = frame({ step: "notice", text: SHARED });
+    expect(told).toContain("1 of 5");
+    expect(told).toContain(TEXT.plantSharedTitle);
+    expect(told).toContain(`<p class="step-why">${SHARED}</p>`);
+    expect(told).toContain(`>${TEXT.next}</button>`);
+    expect(told).toContain(`>${TEXT.cancel}</button>`);
+    expect(told).not.toContain(TEXT.relaysTitle);
+    expect(told).not.toContain(TEXT.relaysUse);
+    expect(told).not.toContain(SERVICES.notice.operator);
+    expect(told).not.toContain(SERVICES.notice.without);
+
+    const asked = frame({ step: "relays" });
+    expect(asked).toContain("1 of 5");
+    expect(asked).toContain(TEXT.relaysTitle);
+    expect(asked).toContain(SERVICES.notice.without);
+    expect(asked).toContain(`>${TEXT.relaysUse}</button>`);
+    expect(asked).toContain(`>${TEXT.relaysNotNow}</button>`);
+    expect(asked).not.toContain(TEXT.plantSharedTitle);
+  });
 
   it("keeps the mark and the ground line in each step", () => {
     const flows = [

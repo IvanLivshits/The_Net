@@ -67,7 +67,7 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
     return chosen;
   }, []);
 
-  useEffect(() => {
+  const readServices = useCallback(() => {
     void loadServices().then((loaded) => {
       if (loaded.ok) {
         setShownServices(loaded.value);
@@ -76,6 +76,8 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
       }
     });
   }, []);
+
+  useEffect(readServices, [readServices]);
 
   useEffect(() => {
     reload();
@@ -126,13 +128,17 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
     }
   }, [key, check]);
 
-  const shown = useCallback((state: IdentityState) => {
-    setIdentity(state);
-    setGrown(true);
-    send({ type: "planted" });
-    sendJoining({ type: "cancel" });
-    setFinishing(null);
-  }, []);
+  const shown = useCallback(
+    (state: IdentityState) => {
+      setIdentity(state);
+      setGrown(true);
+      send({ type: "planted" });
+      sendJoining({ type: "cancel" });
+      setFinishing(null);
+      readServices();
+    },
+    [readServices],
+  );
 
   const hinted = (open: (hint: string) => void) => {
     void nameHint().then((hint) => open(hint.ok ? hint.value : ""));
@@ -202,6 +208,7 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
           setGrown(false);
           setChecking(NOT_CHECKED);
           setResetting(false);
+          readServices();
         }}
       />
     );
@@ -228,7 +235,7 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
       onRelays={() => setRelaying(true)}
       grown={grown}
       checking={checking}
-      onPlant={() => send({ type: "open" })}
+      onPlant={() => send({ type: "open", notice: services?.shared ?? null })}
       onJoin={() => hinted((hint) => sendJoining({ type: "open", hint }))}
       onAdd={() => sendPairing({ type: "open" })}
       onFriends={() => sendFriends({ type: "open" })}

@@ -32,7 +32,8 @@ function run(events: Event[], from: Flow = CLOSED): Flow {
   return events.reduce(next, from);
 }
 
-const OPENED: Event[] = [{ type: "open" }, { type: "relays_answered" }];
+const OPEN: Event = { type: "open", notice: null };
+const OPENED: Event[] = [OPEN, { type: "relays_answered" }];
 
 const TO_REPEAT: Event[] = [
   ...OPENED,
@@ -43,12 +44,22 @@ const TO_REPEAT: Event[] = [
 
 describe("the steps of planting", () => {
   it("start with the question about the public relays, and go on after either answer", () => {
-    const asked = run([{ type: "open" }]);
+    const asked = run([OPEN]);
 
     expect(asked).toEqual({ step: "relays" });
     expect(next(asked, { type: "passphrase_accepted", hint: "desk" })).toBe(asked);
     expect(next(asked, { type: "relays_answered" })).toEqual({ step: "passphrase" });
     expect(next(asked, { type: "cancel" })).toEqual(CLOSED);
+  });
+
+  it("start with the notice of the shared relay and no question on a build that has that relay", () => {
+    const told = run([{ type: "open", notice: "The relay of the project." }]);
+
+    expect(told).toEqual({ step: "notice", text: "The relay of the project." });
+    expect(plantStep(told)).toBe(1);
+    expect(next(told, { type: "relays_answered" })).toBe(told);
+    expect(next(told, { type: "continued" })).toEqual({ step: "passphrase" });
+    expect(next(told, { type: "cancel" })).toEqual(CLOSED);
   });
 
   it("go from the passphrase to the name, the phrase, the repeat and the planting", () => {
@@ -124,7 +135,7 @@ describe("the steps of planting", () => {
 
     expect(next(passphrase, { type: "wrote_down" })).toBe(passphrase);
     expect(next(passphrase, { type: "checked", check: { kind: "matches" } })).toBe(passphrase);
-    expect(next(passphrase, { type: "open" })).toBe(passphrase);
+    expect(next(passphrase, OPEN)).toBe(passphrase);
     expect(next(CLOSED, { type: "name_accepted" })).toBe(CLOSED);
     expect(next(CLOSED, { type: "refused", refusal: { kind: "mismatch" } })).toBe(CLOSED);
   });
@@ -172,6 +183,7 @@ describe("the question for an identity from before the choice", () => {
     line: "",
     notice: { operator: "", sees: [], cannot_see: [], without: "" },
     shared: null,
+    uses_shared: false,
   });
   const device: IdentityState = {
     state: "present",
@@ -198,6 +210,14 @@ describe("the question for an identity from before the choice", () => {
     expect(askOnce(device, services("unset"), "ownrelay")).toBe(false);
     expect(askOnce(device, services("unset"), "ownrelaydown")).toBe(false);
     expect(askOnce(device, services("unset"), "paused")).toBe(false);
+  });
+
+  it("is not asked on a device that uses the shared relay, before its node is online too", () => {
+    const shared = { ...services("unset"), shared: "The relay of the project.", uses_shared: true };
+
+    expect(askOnce(device, shared, "starting")).toBe(false);
+    expect(askOnce(device, shared, "online")).toBe(false);
+    expect(askOnce(device, { ...shared, uses_shared: false }, "starting")).toBe(true);
   });
 });
 

@@ -17,6 +17,7 @@ import { differsText, refusalText } from "./wording";
 export type Flow =
   | { step: "closed" }
   | { step: "relays" }
+  | { step: "notice"; text: string }
   | { step: "passphrase"; refusal?: string }
   | { step: "name"; hint: string; refusal?: string }
   | { step: "phrase"; notice?: string }
@@ -25,9 +26,10 @@ export type Flow =
   | { step: "failed"; message: string };
 
 export type Event =
-  | { type: "open" }
+  | { type: "open"; notice: string | null }
   | { type: "cancel" }
   | { type: "relays_answered" }
+  | { type: "continued" }
   | { type: "passphrase_accepted"; hint: string }
   | { type: "name_accepted" }
   | { type: "wrote_down" }
@@ -43,7 +45,10 @@ export function next(flow: Flow, event: Event): Flow {
     return CLOSED;
   }
   if (event.type === "open") {
-    return flow.step === "closed" ? { step: "relays" } : flow;
+    if (flow.step !== "closed") {
+      return flow;
+    }
+    return event.notice === null ? { step: "relays" } : { step: "notice", text: event.notice };
   }
   if (event.type === "refused") {
     const text = refusalText(event.refusal);
@@ -61,6 +66,8 @@ export function next(flow: Flow, event: Event): Flow {
   switch (flow.step) {
     case "relays":
       return event.type === "relays_answered" ? { step: "passphrase" } : flow;
+    case "notice":
+      return event.type === "continued" ? { step: "passphrase" } : flow;
     case "passphrase":
       return event.type === "passphrase_accepted" ? { step: "name", hint: event.hint } : flow;
     case "name":
@@ -90,7 +97,7 @@ export function next(flow: Flow, event: Event): Flow {
 export const PLANT_STEPS = ["relays", "passphrase", "name", "phrase", "repeat"] as const;
 
 export function plantStep(flow: Flow): number | null {
-  const at = (PLANT_STEPS as readonly string[]).indexOf(flow.step);
+  const at = (PLANT_STEPS as readonly string[]).indexOf(flow.step === "notice" ? "relays" : flow.step);
   return at < 0 ? null : at + 1;
 }
 
@@ -221,7 +228,7 @@ export function askOnce(
   services: Services | null,
   node: NodeState,
 ): boolean {
-  if (onOwnRelays(node) || node === "paused") {
+  if (onOwnRelays(node) || node === "paused" || services?.uses_shared === true) {
     return false;
   }
   return identity?.state === "present" && identity.proved && services?.choice === "unset";

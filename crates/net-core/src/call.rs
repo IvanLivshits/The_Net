@@ -9,7 +9,7 @@ use std::{
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     task::JoinSet,
 };
 
@@ -176,19 +176,52 @@ async fn forget_early_frames(conn: &Connection) {
 #[derive(Debug, Default)]
 struct Board {
     taken: bool,
+    with: Option<NodeId>,
     sender: Option<mpsc::Sender<CallRequest>>,
     quiet: Vec<(PersonId, Instant)>,
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Switchboard(Mutex<Board>);
+pub(crate) struct Switchboard {
+    board: Mutex<Board>,
+    freed: Notify,
+}
 
 #[derive(Debug)]
 struct Hold(Arc<Switchboard>);
 
 impl Drop for Hold {
     fn drop(&mut self) {
-        self.0.board().taken = false;
+        {
+            let mut board = self.0.board();
+            board.taken = false;
+            board.with = None;
+        }
+        self.0.freed.notify_waiters();
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Seat(Arc<Mutex<Option<Hold>>>);
+
+impl Seat {
+    fn of(hold: Hold, device: NodeId) -> Self {
+        hold.0.board().with = Some(device);
+        Self(Arc::new(Mutex::new(Some(hold))))
+    }
+
+    fn free(&self) {
+        let hold = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        drop(hold);
+    }
+}
+
+#[derive(Debug)]
+struct LeftSeat(Seat);
+
+impl Drop for LeftSeat {
+    fn drop(&mut self) {
+        self.0.free();
     }
 }
 
@@ -200,7 +233,7 @@ struct Ringing {
 
 impl Switchboard {
     fn board(&self) -> MutexGuard<'_, Board> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.board.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn listen(&self) -> Calls {
@@ -216,6 +249,22 @@ impl Switchboard {
         }
         board.taken = true;
         Some(Hold(self.clone()))
+    }
+
+    async fn left_by(&self, device: NodeId) {
+        let leaving = async {
+            loop {
+                let freed = self.freed.notified();
+                tokio::pin!(freed);
+                freed.as_mut().enable();
+                let talks = self.board().with == Some(device);
+                if !talks {
+                    return;
+                }
+                freed.await;
+            }
+        };
+        let _ = tokio::time::timeout(FAREWELL, leaving).await;
     }
 
     fn hush(&self, person: PersonId) {
@@ -276,6 +325,7 @@ impl Switchboard {
         if offered != Some(OFFER) {
             return Ok(());
         }
+        self.left_by(device).await;
         let Ringing {
             hold,
             mut decided,
@@ -421,6 +471,7 @@ pub struct Call {
     frames: mpsc::Receiver<(u32, Vec<u8>)>,
     end: watch::Receiver<Option<CallEnd>>,
     hang: oneshot::Sender<()>,
+    _seat: LeftSeat,
 }
 
 /// The sending half of a [`Call`]. It can be cloned and used from another task.
@@ -484,11 +535,12 @@ impl Call {
             #[cfg(debug_assertions)]
             lost: Arc::default(),
         };
-        tokio::spawn(async move {
-            let end = run(wire, heard, hung, still).await;
-            drop(hold);
+        let seat = Seat::of(hold, device);
+        let known = seat.clone();
+        tokio::spawn(run(wire, heard, hung, still, move |end| {
+            known.free();
             let _ = ending.send(Some(end));
-        });
+        }));
         Self {
             person,
             device,
@@ -496,6 +548,7 @@ impl Call {
             frames,
             end,
             hang,
+            _seat: LeftSeat(seat),
         }
     }
 
@@ -558,16 +611,14 @@ async fn run(
     heard: mpsc::Sender<(u32, Vec<u8>)>,
     mut hung: oneshot::Receiver<()>,
     still: Still,
-) -> CallEnd {
+    known: impl FnOnce(CallEnd),
+) {
     let lost = || still().unwrap_or(CallEnd::Lost);
     let mut alive = tokio::time::interval(ALIVE);
     let mut last = Instant::now();
     let end = loop {
         tokio::select! {
-            _ = &mut hung => {
-                farewell(&mut wire.send, &[HANGUP, ENDED]).await;
-                break CallEnd::HungUp;
-            }
+            _ = &mut hung => break CallEnd::HungUp,
             kind = kind(&mut wire.recv) => {
                 break if kind == Some(HANGUP) { CallEnd::PeerHungUp } else { lost() };
             }
@@ -593,8 +644,11 @@ async fn run(
             }
         }
     };
+    known(end);
+    if end == CallEnd::HungUp {
+        farewell(&mut wire.send, &[HANGUP, ENDED]).await;
+    }
     drop(wire.keep.take());
-    end
 }
 
 enum Leg {

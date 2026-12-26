@@ -28,6 +28,10 @@ impl SharedRelay {
     pub const NOT_USED: &str =
         "This device is not on the relay of The Net project, so it does not reach friends who are.";
 
+    /// What a person is told about the public relays on a device that uses the shared
+    /// relay. It names no command and no button.
+    pub const NO_PUBLIC_RELAY: &str = "This device uses the relay of The Net project. It does not use the public relays, whatever the choice is.";
+
     /// Reads the three values of a build: the key of the relay in its text form, one
     /// address of the relay as `IP:PORT`, and the canonical bytes of the address record of
     /// the relay in hexadecimal.

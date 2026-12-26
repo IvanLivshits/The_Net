@@ -84,6 +84,7 @@ export type Services = {
   line: string;
   notice: Notice;
   shared: string | null;
+  uses_shared: boolean;
 };
 
 export type Qr = { size: number; path: string };

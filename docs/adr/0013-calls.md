@@ -53,6 +53,8 @@ What ends each state, and what each side learns (`CallEnd`):
 - A device rings for 45 seconds, then it says "no answer" and stops.
 - The caller stops calling when the app drops the call. The connection closes, and each device stops ringing.
 - In the call, each side can hang up. The other side learns it from the signal.
+- A device is free at the moment when it knows the end of its call. It does not wait until the goodbye is delivered, so it can call and ring again at once. The time of quiet after a decline or no answer does not change.
+- An offer from the device on the other side of the call that this device still holds means that the call ended there. This device waits at most 1 second for its own end of that call, and then it rings. Without this wait the new offer can arrive before the goodbye, and the answer is "busy".
 - The call ends as lost when the connection closes, or when the other side sent no datagram for 10 seconds. A closed app closes the connection.
 - A removal of the friend closes the connections to the devices of that person, so the call ends at once on both sides. The side that removed the friend learns "no longer a friend". The other side learns only that the connection was lost, as the rule of the removal says.
 - A device in a call looks each second if the person is still a friend and if the friend revoked the device on the other side. If so, the call ends. An open connection to a device of a friend that was revoked later does not close by itself, so this look is what ends the call.
