@@ -4,7 +4,7 @@
 
 A person adds a friend and wants to talk to them: voice, two people, with the lowest delay that the network gives. The sound goes over the connection between the two devices, and that connection is direct when the network allows it.
 
-This ADR says what the core does. The core carries bytes and knows nothing about sound. The codec, the microphone and the playback are in the app.
+This ADR says what the core does, and in one section what the sound path does. The core carries bytes and knows nothing about sound. The codec, the microphone and the playback are in the crate `net-voice`, and the bridge of the app joins it to the core.
 
 Three kinds of statement appear below. "The code" means that the source says it. "The test" means that a test ran it. "Not checked" means that neither is true.
 
@@ -63,6 +63,20 @@ What ends each state, and what each side learns (`CallEnd`):
 - A device that rings reads the datagrams of the caller and drops them. At the accept it drops what is left in the buffer, and then it sends the accept.
 - The app opens the microphone only after the accept, on both sides, and closes it when the call ends.
 
+### The sound path
+
+The sound is in Rust, in the crate `net-voice`. The first version had it in the web part of the app. It was measured and removed: the bare page in WebKitGTK took 137.5 ms from microphone to speaker, and a call took 185 to 203 ms from mouth to ear.
+
+- The path is ready libraries and the glue between them: `cpal` opens the devices, `opus` is the codec, `rtrb` gives the ring buffers. `opus` builds the C library libopus from the copy of the source in `opusic-sys`. On Linux `cpal` uses the ALSA library of the system.
+- The callback of a sound device only copies samples to and from a ring buffer. A worker thread runs the codec and gives the frames to the network.
+- The sound is mono at 48 kHz. Opus runs in the voice mode with a constant bitrate of 32 kbit/s and frames of 10 ms, so each frame is 40 bytes. At 24 kbit/s a tone that starts after silence came out at twice its level for some seconds; the test `a_tone_that_starts_after_silence_keeps_its_level` holds this.
+- The jitter buffer has a fixed size, `JITTER_FRAMES`, 2 frames. The decoder of Opus conceals a missing frame. A late frame is dropped.
+- The bridge opens the devices after the accept and closes them at each end of a call. A device that does not open ends the call with a sentence of `net-voice`.
+- The devices sit behind the trait `Devices`. The implementation in memory, `memory::Memory`, exists only in a debug build. The tests of the crate and of the bridge use it, and no test opens a sound device.
+- The test: a tone crosses a call between two nodes in both directions with the same frequency, with silence before the accept and after the end, and it still crosses at 5 % loss.
+- Measured on one machine, with virtual devices on a private sound server: 48 ms from mouth to ear, median of 25 clicks, worst 49 ms. The bare pass of `cpal` alone, microphone to speaker, took 12.7 ms.
+- Not built: an adaptive jitter buffer, echo cancellation, error correction, a resampler for a device that does not give 48 kHz, the selection of a device, macOS.
+
 ### Ringing again and again
 
 - A device holds one call at a time.
@@ -78,7 +92,8 @@ What ends each state, and what each side learns (`CallEnd`):
 - A friend can make my device ring. Before this, a friend could only get an answer to a ping.
 - The app must be open to take a call. Nothing rings in the background.
 - Two persons reach each other on real networks only through the public services, until task 4.2.1 is done. So a call needs them on both sides.
-- The core does not know the codec. Two versions of the app with different frames of sound would hear noise. The first version has one format. A later format needs a field in the offer.
+- The core does not know the codec. Two versions of the app with different frames of sound would hear noise. The first version has one format: Opus, mono, 48 kHz, frames of 10 ms. A later format needs a field in the offer.
+- A build needs `cmake`, a C compiler and, on Linux, the headers of ALSA. The `.deb` depends on `libasound2`. libopus has the BSD licence with 3 clauses, which is new in this repository.
 - The loss of datagrams for the checks, `CallSender::lose`, exists only in a debug build.
 
 ## What stays open

@@ -10,6 +10,8 @@ Before changing the code, read [docs/codebase-map.md](docs/codebase-map.md): whe
 
 Install [rustup](https://rustup.rs). The Rust version lives in `rust-toolchain.toml` at the root of the repository: rustup installs it at the first `cargo` command, in both workspaces, and each workflow installs it from the same file. A move to a newer version is its own commit, with the lints of that version fixed in it.
 
+The sound of a call needs two things for a build. On Linux: the headers of ALSA (`libasound2-dev` on Debian and Ubuntu). On each system: `cmake` and a C compiler, because the crate of Opus builds the C library from its own copy of the source.
+
 Enable the git hook once per clone:
 
 ```
@@ -68,7 +70,8 @@ The skill is a copy of an outside project. `UPSTREAM.md` in its folder names the
 
 ## Architecture
 
-- The project is a Cargo workspace: `crates/net-core` is the library, `crates/net-cli` is the `net` binary.
+- The project is a Cargo workspace: `crates/net-core` is the library, `crates/net-cli` is the `net` binary, `crates/net-voice` is the sound of a call.
+- The core carries the bytes of a call and knows nothing about sound. The microphone, the speaker, Opus and the jitter buffer are in `net-voice`, which has no dependency on `net-core`. Only the bridge of the app joins the two. The sound path is ready libraries and the glue between them: `cpal` for the devices, `opus` for the codec, `rtrb` for the ring buffers. The callback of a sound device only copies samples to and from a ring buffer; the codec and the network run on a worker thread. The devices sit behind the trait `Devices`, and its implementation in memory exists only in a debug build, for tests.
 - A relay on a machine without the root keys holds no node key and no device proof. It runs no node. Its one endpoint uses the relay key, is reachable only through the relay itself, and accepts only a node key of the admitted list that is not revoked. It learns its devices only from a pack, by a file or from such a device. It takes a pack only if the key log of the pack continues the log that it holds and no list of the pack is older than the list that it holds.
 - The relay server is behind the Cargo feature `relay` of `net-core`. `net` turns it on by default, and `cargo build -p net-cli --no-default-features` must still build. Code that only the server needs is behind the feature.
 - A process that starts a node marks it next to the node key, and a node pauses while a later process uses its key. A command or a screen shows the pause with the sentence of the core, and it does not report a device as offline while it is paused.
@@ -128,6 +131,7 @@ Two notes on the exceptions:
 - Tests do not use the internet. Everything run by `cargo test` works offline on localhost.
 - A test of a node on own relays starts its relay on localhost, in the same process. The helpers are in `crates/net-core/src/relay/testing.rs`. A test of the relay of a person starts `RelayServer` the same way.
 - A test of the command line may run nodes only on a relay that the same test starts on localhost with `net relay serve`. It stops each process that it started.
+- No test of `cargo test` opens a sound device. A test of the sound uses the devices in memory of `net-voice`, and the tests of the bridge do the same.
 - A test of IPv6 uses `::1`. On a machine without `::1` it writes a line that starts with `SKIPPED` and gives the reason, straight to the standard error, and returns.
 - No test asks a real router for a port. A test of the core uses the fake router or `PortMapping::Off`, never `PortMapping::Router`. Each process that a test of the command line starts gets `NET_TEST_NO_PORT_MAPPING=1`, which only a debug build reads.
 - No test variable turns the public services on. A test of the command line that must pass the check of the choice writes the file of the choice in its temporary directory, and it must stop before a node starts. A test that needs a running node uses a local directory, which does not read the choice.
@@ -135,7 +139,7 @@ Two notes on the exceptions:
 - When a test fails, find and state the cause before changing the test.
 - A test does not depend on an order of events that the network does not guarantee. It waits for the event or the state that it needs, never for a fixed time. One fixed wait is allowed: to show that nothing happened, because no event can say that. Such a wait is short, it has a fixed limit, and the name or the structure of the test says that the test waits for nothing to happen. It never assumes that a connection that was opened earlier is still open.
 - A test that waits says in one line what it waits for.
-- The tests of the command line derive keys with small Argon2id parameters: they set `NET_TEST_SMALL_RECOVERY=1`, which only a debug build reads. `RootStore::with_small_recovery` exists only in a debug build and is not part of the public API. The tests of the bridge of the app build their store with it. The app reads three test variables, and only in a debug build: `NET_TEST_CALL_LOSS`, `NET_TEST_CALL_FRAME_MS` and `NET_TEST_CALL_BUFFER_FRAMES`, for the live check of a call. It reads no other test variable. The integration tests of `net-core`, in `crates/net-core/tests`, build their store with it too. They run several nodes in one process, and each step of such a test uses what the step before it made. Nothing else may use it.
+- The tests of the command line derive keys with small Argon2id parameters: they set `NET_TEST_SMALL_RECOVERY=1`, which only a debug build reads. `RootStore::with_small_recovery` exists only in a debug build and is not part of the public API. The tests of the bridge of the app build their store with it, and the app itself reads no test variable. The integration tests of `net-core`, in `crates/net-core/tests`, build their store with it too. They run several nodes in one process, and each step of such a test uses what the step before it made. Nothing else may use it.
 - A shortcut that only the tests need does not exist in a release build: it is behind `#[cfg(test)]` or `#[cfg(debug_assertions)]`.
 - Tests are meaningful. A test that mocks a result and then asserts that same result is not a test.
 

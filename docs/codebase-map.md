@@ -31,12 +31,18 @@ crates/net-cli    the `net` binary: a thin shell over net-core. Parses arguments
                   relay it holds only the `net relay` commands (`src/relay.rs`); its
                   `relay` Cargo feature, on by default, only forwards to
                   `net-core/relay`. The relay server itself is in net-core.
+crates/net-voice  the sound of a call: the sound devices (`system.rs`, cpal), Opus and
+                  the worker thread (`worker.rs`), the fixed jitter buffer (`jitter.rs`),
+                  the devices in memory for tests (`memory.rs`, debug build only). It
+                  does not depend on net-core: it takes a function that sends a frame
+                  and gets the frames that arrived.
 app/src-tauri     the desktop app's Rust side (Tauri): a thin bridge of commands and an
                   event stream over net-core, one node per app. No logic of its own.
 app/ui            the desktop app's React + TypeScript screens.
 ```
 
-Dependency direction is one way: `net-cli` and `app/src-tauri` depend on `net-core`;
+Dependency direction is one way: `net-cli` and `app/src-tauri` depend on `net-core`, and
+only `app/src-tauri` depends on `net-voice`;
 `net-core` depends on neither. `app/ui` talks to `app/src-tauri` only through named
 bridge commands and an event stream.
 
