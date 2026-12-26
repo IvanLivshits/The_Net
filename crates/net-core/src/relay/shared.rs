@@ -3,7 +3,10 @@ use std::net::SocketAddr;
 use data_encoding::HEXLOWER_PERMISSIVE;
 
 use super::{AddressRecord, OwnRelays, RelayKey};
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    invite::{Invite, pin_of},
+};
 
 /// The shared relay that a build of the program names: its key and its address record.
 ///
@@ -77,6 +80,14 @@ impl SharedRelay {
             Some(relays) if !self.is_used_by(relays) => Self::NOT_USED,
             _ => Self::NOTICE,
         }
+    }
+
+    /// Tells if `invite` names this relay as the place of its node. A new device with such
+    /// an invite joins through this relay and needs no public service.
+    pub fn is_named_by(&self, invite: &Invite) -> bool {
+        invite
+            .relay()
+            .is_some_and(|(pin, _)| pin == pin_of(&self.key()))
     }
 
     /// Tells if the relay list in `relays` names this relay.

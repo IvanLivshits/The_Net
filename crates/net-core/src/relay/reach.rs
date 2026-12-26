@@ -173,6 +173,38 @@ pub struct RelayStatus {
     pub lists: Option<RelayListsStatus>,
     /// The limits of the relay that the person must know. Empty if there is none.
     pub notes: Vec<RelayNote>,
+    /// The clients of a shared relay. `None` for a relay of one person.
+    pub shared: Option<SharedStatus>,
+}
+
+/// What a shared relay says about its clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedStatus {
+    /// How many node keys were connected when the relay wrote its status.
+    pub connected: usize,
+    /// How many node keys the relay serves at one time.
+    pub places: usize,
+}
+
+impl SharedStatus {
+    /// One sentence for the person about a shared relay. It names no command and no
+    /// button.
+    pub const SERVES: &str = "This relay serves the devices of each person.";
+
+    /// One sentence for the person about the addresses of a shared relay that the person
+    /// gave. It names no command and no button.
+    pub const NOT_TESTED: &str =
+        "The relay uses the addresses that you gave. No device tests them from outside.";
+
+    /// One sentence for the person: how many node keys are connected out of the places of
+    /// the relay. It names no command and no button.
+    pub fn explain(&self) -> String {
+        let are = match self.connected {
+            1 => "node key is",
+            _ => "node keys are",
+        };
+        format!("{} of {} {are} connected now.", self.connected, self.places)
+    }
 }
 
 /// The lists that a relay on a machine without the root keys holds, as numbers for the
@@ -224,6 +256,21 @@ impl RelayStatus {
     /// no button.
     pub const NOT_RUNNING: &str = "The relay of this machine does not run now.";
 
+    /// One sentence for the person about the reach of this relay. For a shared relay it
+    /// says nothing about a device of the person, because no device reports to such a
+    /// relay. It names no command and no button.
+    pub fn explain_reach(&self) -> &'static str {
+        match (self.shared, self.reach) {
+            (
+                Some(_),
+                RelayReach::NotTested {
+                    source: AddressSource::Person,
+                },
+            ) => SharedStatus::NOT_TESTED,
+            _ => self.reach.explain(),
+        }
+    }
+
     /// One sentence for the person when the relay found no address at all. It names no
     /// command and no button.
     pub const NO_ADDRESS: &str =
@@ -267,6 +314,9 @@ impl RelayStatus {
             let words: Vec<&str> = self.notes.iter().map(|note| note.word()).collect();
             lines.push(format!("notes: {}", words.join(" ")));
         }
+        if let Some(shared) = &self.shared {
+            lines.push(format!("shared: {} {}", shared.connected, shared.places));
+        }
         for address in &self.addresses {
             lines.push(format!("address: {address}"));
         }
@@ -282,6 +332,7 @@ impl RelayStatus {
         let mut addresses = Vec::new();
         let mut lists = None;
         let mut notes = Vec::new();
+        let mut shared = None;
         for line in lines {
             let (name, value) = line.split_once(": ")?;
             match name {
@@ -294,6 +345,7 @@ impl RelayStatus {
                 "notes" => {
                     notes = value.split(' ').map(RelayNote::of).collect::<Option<_>>()?;
                 }
+                "shared" => shared = Some(shared_of(value)?),
                 "address" if addresses.len() < MAX_ADDRESSES => addresses.push(value.parse().ok()?),
                 _ => return None,
             }
@@ -308,6 +360,7 @@ impl RelayStatus {
             running: false,
             lists,
             notes,
+            shared,
         })
     }
 
@@ -373,6 +426,14 @@ fn lists_of(value: &str) -> Option<RelayListsStatus> {
         revoked: usize::try_from(revoked).ok()?,
         taken_at,
         relays_version,
+    })
+}
+
+fn shared_of(value: &str) -> Option<SharedStatus> {
+    let (connected, places) = value.split_once(' ')?;
+    Some(SharedStatus {
+        connected: connected.parse().ok()?,
+        places: places.parse().ok()?,
     })
 }
 

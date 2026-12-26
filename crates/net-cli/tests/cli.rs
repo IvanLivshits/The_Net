@@ -5203,10 +5203,7 @@ fn a_shared_relay_starts_with_its_key_alone_and_gives_the_values_of_a_build() {
     assert!(out.contains(&format!("relay    : {key}\n")), "{out}");
     assert!(out.contains(&format!("address  : {address}\n")), "{out}");
     assert!(out.contains("the file of `net relay record FILE`"), "{out}");
-    assert!(
-        !out.contains("node key") && !out.contains("serves 0 devices"),
-        "{out}"
-    );
+    assert!(!out.contains("serves 0 devices"), "{out}");
     let file = dir.file("relay.record");
     let written = relay()
         .args(["relay", "record", file.to_str().unwrap()])
@@ -5220,6 +5217,55 @@ fn a_shared_relay_starts_with_its_key_alone_and_gives_the_values_of_a_build() {
     for absent in ["vps.key", "vps.proof", "vps-root"] {
         assert!(!dir.file(absent).exists(), "{absent}");
     }
+
+    let status = relay().args(["relay", "status"]).output().unwrap();
+    let status = stdout(&status);
+    assert!(
+        status.contains(
+            "mode     : shared. This relay serves the devices of each person. \
+             0 of 256 node keys are connected now.\n"
+        ),
+        "{status}"
+    );
+    assert!(
+        status.contains(
+            "reach    : The relay uses the addresses that you gave. \
+             No device tests them from outside.\n"
+        ),
+        "{status}"
+    );
+    for text in [&out, &status] {
+        assert!(
+            !text.contains("of yours") && !text.contains("your devices"),
+            "{text}"
+        );
+    }
+}
+
+#[cfg(feature = "relay")]
+#[test]
+fn a_shared_relay_does_not_start_on_a_machine_with_root_keys_and_says_why_in_one_sentence() {
+    let dir = TempDir::new("relay-shared-root");
+    let (key, root_dir) = (dir.file("node.key"), dir.file("root"));
+    person(&dir);
+    let port = free_port();
+    let mut serve = net_env(&key, &root_dir);
+    serve.args(["relay", "serve", "--shared", "--port", &port.to_string()]);
+    serve.args(["--address", &format!("127.0.0.1:{port}")]);
+
+    let output = serve.stdin(Stdio::null()).output().unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    let said = stderr(&output);
+    assert!(
+        said.contains(
+            "a shared relay runs on a machine of its own, and this machine holds root keys \
+             or is a device of a person"
+        ),
+        "{said}"
+    );
+    assert!(stdout(&output).is_empty(), "{}", stdout(&output));
+    assert!(!dir.file("node.relay-key").exists());
 }
 
 #[cfg(feature = "relay")]
