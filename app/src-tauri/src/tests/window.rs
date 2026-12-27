@@ -16,6 +16,7 @@ use crate::{
 };
 
 const WINDOW_STACK: usize = 1024 * 1024;
+const HALF_OF_IT: usize = 512 * 1024;
 
 fn window(machine: &Machine) -> WebviewWindow<MockRuntime> {
     let app = mock_builder()
@@ -107,4 +108,9 @@ async fn planted_through_the_window(stack: usize, name: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_plants_through_the_commands_of_the_window_on_a_stack_of_one_mebibyte() {
     planted_through_the_window(WINDOW_STACK, "window-plant").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_plant_fits_in_half_of_the_stack_of_a_window() {
+    planted_through_the_window(HALF_OF_IT, "window-plant-half").await;
 }

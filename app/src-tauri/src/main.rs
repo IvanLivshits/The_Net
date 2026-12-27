@@ -43,7 +43,7 @@ async fn services(session: Shared<'_>) -> Result<Services, String> {
 
 #[tauri::command]
 async fn services_set(session: Shared<'_>, on: bool) -> Result<Services, String> {
-    session.services_set(on).await
+    Box::pin(session.services_set(on)).await
 }
 
 const KERNEL_HOSTNAME: &str = "/proc/sys/kernel/hostname";
@@ -100,7 +100,7 @@ async fn plant_finish(
             message: error.to_string(),
         })
     })?;
-    session.start().await;
+    Box::pin(session.start()).await;
     Ok(planted)
 }
 
@@ -115,9 +115,7 @@ async fn device_finish(
     passphrase: String,
     name: String,
 ) -> Result<IdentityState, String> {
-    session
-        .device_finish(Zeroizing::new(passphrase), name)
-        .await
+    Box::pin(session.device_finish(Zeroizing::new(passphrase), name)).await
 }
 
 #[tauri::command]
@@ -144,7 +142,7 @@ async fn invite_cancel(session: Shared<'_>) -> Result<(), ()> {
 
 #[tauri::command]
 async fn join(session: Shared<'_>, name: String, invite: String) -> Result<IdentityState, String> {
-    session.join(name, Zeroizing::new(invite)).await
+    Box::pin(session.join(name, Zeroizing::new(invite))).await
 }
 
 #[tauri::command]

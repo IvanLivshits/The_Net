@@ -133,7 +133,7 @@ All in `crates/net-cli/src`.
 ## The app, by file
 
 - **The bridge**, in `app/src-tauri/src`. `main.rs` holds the commands of the window, one
-  small function each, and the start of the app. `build.rs` lists the same commands and gives the three values of the shared relay to the build, and
+  small function each, and the start of the app. `build.rs` lists the same commands, gives the three values of the shared relay to the build and sets the stack of the main thread on Windows, and
   `capabilities/main.json` gives the window a permission for each and nothing else.
   `session.rs` is the one node of the app and what the commands do with it, with
   `session/state.rs` (what the session holds and the events that it sends to the screens),

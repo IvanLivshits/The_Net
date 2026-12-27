@@ -26,8 +26,22 @@ fn shared_relay() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+const WINDOW_STACK: usize = 8 * 1024 * 1024;
+
+fn window_stack() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/STACK:{WINDOW_STACK}");
+    } else {
+        println!("cargo:rustc-link-arg-bins=-Wl,--stack,{WINDOW_STACK}");
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     shared_relay()?;
+    window_stack();
     let manifest = tauri_build::AppManifest::new().commands(&[
         "identity",
         "events",
