@@ -159,7 +159,9 @@ The app uses the default microphone and the default speaker of the system. The a
 
 A build of the app can name one relay that serves the devices of each person. Then a new identity needs no server of n0 and no relay of its own.
 
-- The build reads three public values from the directory `app/shared-relay/`: the file `key` with the key of the relay (`tnr_…`), the file `address` with one `IP:PORT`, and the file `record` that `net relay record record` wrote on the relay machine. The variables `NET_SHARED_RELAY_KEY`, `NET_SHARED_RELAY_ADDRESS` and `NET_SHARED_RELAY_RECORD` replace the files; the third one is the record in hexadecimal.
+- The build reads three public values from the variables `NET_SHARED_RELAY_KEY`, `NET_SHARED_RELAY_ADDRESS` and `NET_SHARED_RELAY_RECORD`: the key of the relay (`tnr_…`), one `IP:PORT`, and the bytes of the file that `net relay record FILE` wrote on the relay machine, in hexadecimal.
+- The values of the relay of the project are not in the repository. They are variables of the repository on GitHub with the same three names. The workflow of the packages gives them to the build and fails without them. The workflow of the checks gives them too, and it goes on without them, because a fork has none.
+- A local build has no shared relay unless the three variables are set. For a relay of a test, the directory `app/shared-relay/` with the files `key`, `address` and `record` does the same: the file `record` is the file of `net relay record FILE` as it is. A variable replaces its file.
 - Without the three values the app behaves as before. With values that do not fit each other, the app writes one line to the standard error and behaves as before, and a test of the bridge fails.
 - "Plant a new identity" and "Finish this device" add the relay to the relay list of the person and store its record. The node then runs on that relay, and it uses no public relay. A device that joins gets the list and the record in the pairing.
 - The screen says: "This device connects through the relay of The Net project. That server sees the address of this device and which devices it talks to, and it cannot read or hear anything." On such a build, "Plant a new identity" has this sentence as its first step, in the place of the step "Public relays", and it writes no choice for the public relays. The app does not ask about them later.
@@ -167,8 +169,8 @@ A build of the app can name one relay that serves the devices of each person. Th
 - An identity from before does not move by itself. The screen then says: "This device is not on the relay of The Net project, so it does not reach friends who are." To move it, run two commands on the machine with the root keys, with the app closed, and start the app again:
 
 ```
-net relay add <the content of app/shared-relay/key>
-net relay import app/shared-relay/record
+net relay add <the key of the relay>
+net relay import <the file of the address record>
 ```
 
 - Each other device of that person gets the list and the record when it next connects to the machine with the root keys, through the relay that it used before.
