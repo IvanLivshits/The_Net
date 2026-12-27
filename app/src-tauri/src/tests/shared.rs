@@ -27,13 +27,13 @@ fn free_port() -> u16 {
     }
 }
 
-struct Relay {
-    server: RelayServer,
-    shared: SharedRelay,
+pub(super) struct Relay {
+    pub(super) server: RelayServer,
+    pub(super) shared: SharedRelay,
     _dir: TempDir,
 }
 
-async fn shared_relay(name: &str) -> Relay {
+pub(super) async fn shared_relay(name: &str) -> Relay {
     let dir = TempDir::new(name);
     let locations = dir.locations();
     let secret = RelaySecret::load_or_create(&locations.relay_key_file()).unwrap();

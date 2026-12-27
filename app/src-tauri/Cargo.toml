@@ -27,3 +27,4 @@ zeroize.workspace = true
 net-core = { workspace = true, features = ["relay"] }
 rqrr.workspace = true
 serde_json.workspace = true
+tauri = { workspace = true, features = ["test"] }
