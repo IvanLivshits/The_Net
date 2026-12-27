@@ -41,7 +41,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 - The core runs in the process of the app. There is no local daemon in version 1.
 - The app has one node. The node starts with the app when this machine is a device of an identity, and it runs until the window closes. A machine with no identity starts a node only when the person joins their devices. The start never blocks the window.
-- The node uses the default relays and the default address lookup for now. An own relay comes with part 4.
+- The node used the default relays and the default address lookup when this record was written. Now `Locations::node_config` decides: the own relays or the shared relay of a device that holds a relay list, the public services only after the person turned them on, and no relay otherwise ([ADR 0011](0011-own-relay.md)).
 - The app builds the node from `Locations::node_config`, which the command line also uses.
 - The bridge is thin. It is a list of commands and one stream of events. A command calls the core and returns typed data.
 - The stream is one Tauri channel that the window gives to the command `events`. So the window needs no permission of the event system. The stream carries the state of the node, which the bridge reads from `NetEvent` values (`LocalMode`, `Online`, `RelayUnreachable`), and the steps of a pairing. A window that opens the stream gets the current state at once. The bridge decides no fact and no severity. It copies no logic of the core: a rule that the app and the command line both need is a function of the core.
@@ -59,7 +59,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 
 ### Planting an identity
 
-- The flow has one step for each screen, in the frame of the first window. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase, the planting and the identity.
+- The flow has one step for each screen, in the frame of the first window. The steps are the public relays or the sentence about the shared relay, the passphrase, the name of this device, the recovery phrase, the repeat of the phrase, the planting and the identity.
 - The bridge holds a draft in memory: the passphrase, the name and the phrase. The bridge writes nothing before the last step. Cancel drops the draft. A crash before the last step leaves no file.
 - The commands are `plant_start`, `name_hint`, `plant_name`, `plant_phrase`, `plant_check`, `plant_finish` and `plant_cancel`. `plant_finish` refuses a draft whose phrase the person did not repeat.
 - The core checks the passphrase (`Passphrase::check_new`) and the name (`DeviceName`). The core finds the first wrong word of the repeat (`RecoveryPhrase::first_difference`). The screen shows the position and never a word.
@@ -67,7 +67,7 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 - The last step calls `RootStore::init_with_phrase`, makes the node key and calls `RootStore::own_device`. So this machine is a device of the person at once, with its certificate and its proof. The command line calls the same function of the core.
 - The last step runs off the main thread. The roots grow in while it runs and when the identity shows. The animation is off when the system asks for reduced motion.
 - The app has no way to copy the phrase, and the words are not selectable. Other programs read the clipboard. Clipboard managers keep a history, and some send it to other machines. The cost is real: a person who keeps the phrase in a password manager types 7 words by hand. The repeat step accepts a paste, because the person brings those words from their own store.
-- "Grow from seed" has no action. Restoring an identity comes with pairing, in a later task.
+- "Grow from seed" has no action in the app yet. On the command line, `net root recover` restores an identity on a new machine.
 
 ### Pairing a device
 

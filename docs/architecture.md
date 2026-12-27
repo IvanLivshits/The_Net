@@ -6,17 +6,19 @@ The [threat model](threat-model.md) lists what the code protects today and its k
 
 ## Crates
 
-The project is a Cargo workspace with two crates:
+The project is a Cargo workspace with three crates:
 
 - `net-core` is the library. It holds everything about nodes and connections.
 - `net-cli` is the `net` binary. It parses the command line, drives a node and
   prints what happens.
+- `net-voice` is the sound of a call: the microphone, the speaker, Opus and the
+  jitter buffer. It has no dependency on `net-core`.
 
 `net-cli` has no dependency on iroh. It uses only the types that `net-core`
 exports.
 
-The desktop app is a second Cargo workspace, in `app/`. It uses `net-core` in its own
-process and adds nothing to the two crates. [ADR 0009](adr/0009-desktop-app.md) decides
+The desktop app is a second Cargo workspace, in `app/`. It uses `net-core` and
+`net-voice` in its own process and adds nothing to the crates. [ADR 0009](adr/0009-desktop-app.md) decides
 its stack, and `app/README.md` tells how to build it.
 
 The app plants a new identity with the functions that the command line uses:
@@ -64,6 +66,7 @@ A node:
 - `node.proof()` returns the device proof of the node, if it has one.
 - `node.access()` returns the `Access` of the node: `OwnDevices` with a proof, `Open` without one.
 - `node.friends()`, `node.host_friend_invite()`, `node.join_friend(invite)`, `node.remove_friend(person)` and `node.ping_friend(person, limit)` are the API of the friends. [ADR 0012](adr/0012-friends.md) describes them.
+- `node.call(person)` and `node.calls()` are the API of a call with a friend. The core carries the frames of the sound as bytes, and `net-voice` makes and plays them. [ADR 0013](adr/0013-calls.md) describes the call.
 - `node.close()` stops the node.
 - `node.host_recovery()` and `node.recover(invite, on_code)` are the two sides of the help with a recovery. The section on recovery describes them.
 
@@ -76,7 +79,7 @@ A `Connection`:
 
 Configuration and identity:
 
-- `NodeConfig { identity, discovery, port, proof }`.
+- `NodeConfig` holds the identity, the discovery, the port and the proof of a node, and the files and lists that a node of a device keeps: `crates/net-core/src/config.rs` has each field.
 - `Identity` is the secret key of a node. It is loaded from a key file or
   generated, and it is never printed.
 - `NodeId` is the public key. It can be parsed from text and printed.
@@ -84,7 +87,7 @@ Configuration and identity:
 
 Failures are returned as `Error`.
 
-The root key of a person (signatures are not used by the CLI yet):
+The root key of a person:
 
 - `RootKey` is the secret root key. It has no link to `Node` or `Identity` and never goes into iroh. A new key is hybrid: an Ed25519 key and an ML-DSA-65 key (FIPS 204). The secret is two 32-byte seeds.
 - `RootPublicKey` verifies a `RootSignature` for a context string and a payload. Its canonical bytes are the algorithm id followed by the key.
@@ -92,7 +95,7 @@ The root key of a person (signatures are not used by the CLI yet):
 - Sizes follow the algorithm. A hybrid public key is 1985 bytes: the id, 32 bytes of Ed25519 and 1952 bytes of ML-DSA-65. A hybrid signature is 3374 bytes: the id, 64 bytes and 3309 bytes. An Ed25519 public key is 33 bytes and its signature is 65 bytes.
 - `RootPublicKey::fingerprint` returns the first 16 bytes of the SHA-256 hash of the canonical bytes. `net root show` prints it after the name of the algorithm, for a check by eye. Nothing uses it as an id.
 - `RootStore` keeps the identity of a person in four files of one directory: `current.key`, `next.key`, `key.log` and `inception.record`. The caller names the directory. A stored key or record is never replaced. A `Passphrase` encrypts the two key files.
-- `RootStore::init` creates a new person. It writes the record last, so a directory with a record is complete. A directory with a key and no record is unfinished: `init` refuses it and changes nothing. `net root init` calls it.
+- `RootStore::init` creates a new person. It writes the record last, so a directory with a record is complete. A directory with a key and no record is unfinished: `init` refuses it and changes nothing. `net root init` and the app start an identity in phrase mode, with `RootStore::init_with_phrase`.
 - `RootStore::status` reads the stored identity and returns a `RootStatus`: the id of the person, the current root public key, and if the next key is on the device. It fails if a key on disk is not the key that the record names. The next key may be absent. It needs no passphrase: an encrypted key file names its public key. That name is not protected until the key is decrypted, so `status` finds files that were mixed up, not files that were forged. `net root show` calls it.
 - `RootStore::export_backup` writes the backup file of the identity, and `RootStore::import_backup` restores a person from it. The file holds the key log, the mode, the current root key, and the next root key if the machine stores it. Phrase mode gives a file without a next key. Quorum mode returns `NoBackupInQuorumMode`. The root keys in the file are sealed with a passphrase of the backup: `sealed::Sealing` is the Argon2id and XChaCha20-Poly1305 of a key file, and the public bytes of the file are its associated data. The import checks the file before it writes: the check value, the key log, the passphrase of the backup (`WrongBackupPassphrase`), and each key against the log. It writes `phrase.state` for phrase mode, so the next rotation asks for the phrase. `RootStore::backup_info` reads the person, the number of the root key and the mode without a passphrase, as a `BackupInfo`. `net root export --out` and `net root import --from` call them. The import prints the number of the root key and asks the person to confirm that no rotation came after the backup. `--yes` skips the question. The passphrase of the backup comes from the terminal or from `NET_BACKUP_PASSPHRASE`, never from `NET_ROOT_PASSPHRASE`.
 - `RootStore::export` returns `BackupNeedsFile` for an identity that rotated or is not in stored mode: a string of one key cannot restore it.
@@ -121,7 +124,7 @@ The root key of a person (signatures are not used by the CLI yet):
 - Quorum mode is in the module `recovery`, internal to the core. `create(phrase, current, seq, threshold, xs, set)` makes the next key of a quorum and the shares of the devices. It checks the parameters first, with `check_split`. Then it takes a seed of 32 random bytes from the operating system. The next key comes from that seed with the tags for Ed25519 and ML-DSA-65, as in phrase mode. The share of the phrase is the share that the Argon2id output of the phrase gives for `set`, at the position 255. `split_with` takes it as a given share, so it is not among the shares that `create` returns, and it is stored nowhere.
 - `recover(phrase, shares, log)` gives the next key back. With a phrase it computes the share of the phrase from `log.current()`, `log.root_seq()` plus 1 and the set and the threshold of the first device share, puts it before the device shares and combines them. Without a phrase it combines the device shares alone. It tries each version of the derivation that the code knows.
 - `recover` always derives the key from the seed and compares it with the commitment of the log, with `KeyLog::commits_to`. A key that the log does not commit to is `Error::RecoveryMismatch` and never a key. This catches a wrong phrase, shares with a changed threshold, shares of another set and shares of another rotation. An error names no share and holds no secret.
-- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. The section on phrase mode says how an identity starts and rotates with the phrase alone. The section on recovery says how a new machine restores the identity. The section on the protection status says how the status and the check of the phrase work. Not there yet: a rotation without the phrase (task 1.4.11).
+- A device gets and stores its share as the section on share delivery says. The section on quorum operations says how the root machine collects shares, rotates and makes a new set. The section on phrase mode says how an identity starts and rotates with the phrase alone. The section on recovery says how a new machine restores the identity. The section on the protection status says how the status and the check of the phrase work.
 - A plain key file of an older version has the format `0x01` and still loads. It stays plain: nothing replaces a stored file.
 - `RootKey::to_backup` writes one root key as a text string, and `RootKey::from_backup` reads it. `RootSlot` tells if the string holds the current key or the next key. The string starts with `tnk_` and ends with a 4-byte checksum, so a mistyped character is caught. The string of a hybrid key has 148 characters, and the string of an Ed25519 key has 83. Every version of the format computes the checksum in the same way. A new version that changes the checksum also changes the prefix.
 
@@ -238,7 +241,8 @@ On the command line, `net services` shows the choice and the notice.
 choice off. Each command that needs another device checks the choice before it
 asks for a passphrase or changes a file, and refuses with one line that names
 `net services on`. `net devices` prints the local table and a note. In the app,
-"Plant a new identity" and "Join my devices" start with the question, an
+"Plant a new identity" starts with the question and "Join my devices" asks it
+after the invite, unless the build or the invite names the shared relay, an
 identity from an older version is asked one time at start, and the identity
 screen has the state and a way to change it. The bridge stops the node and
 starts it again after a change.
@@ -297,7 +301,7 @@ reimplements it. iroh types are wrapped in newtypes and stay inside `net-core`.
 
 ## Connection
 
-There is one ALPN, `thenet/0`. A connection starts with the hello. All other streams come after it.
+A connection between two nodes has the ALPN `thenet/0`. A pairing has its own, `thenet/pair/0`, and the control connection of a relay has `thenet/relay-control/0`. A connection starts with the hello. All other streams come after it.
 
 The hello uses the first bidirectional stream of the connection. It has the version `0x02`. Each message has a fixed size or a length before it.
 
@@ -389,9 +393,13 @@ After the hello, each side of a connection can open bidirectional streams, and e
 | `0x03` | Rotation bundle |
 | `0x04` | Recovery share |
 | `0x05` | Request for a recovery share |
+| `0x06` | Relay list and address records |
+| `0x08` | Report of the reach of a relay |
+| `0x0B` | Friends list |
+| `0x0C` | Call |
 
 - A node resets a stream with a service byte that it does not know, with the error code 2. The connection stays open, and the node emits no event.
-- A node without a device proof does not know the services `0x02` to `0x05`.
+- A node without a device proof knows only the ping. The call is for a device of a friend, the ping is for each admitted node, and each other service is for the devices of the same person: `audience` in `service.rs` decides.
 - Each service names who may use it. The ping is for each peer that the hello admitted. The call (`0x0C`) is for friends only. Each other service is for own devices only, also the later ones (`0x06`, `0x08`, `0x0B`). A friend that opens one of them gets the same reset as for an unknown byte.
 - A node waits at most 5 seconds for the service byte.
 - A node of a version before the service byte cannot ping a node of this version.
@@ -699,13 +707,13 @@ The addresses and the reach of a relay (`relay/reach.rs`, `relay/publish.rs`, `s
 - Every second the relay finds its addresses, signs a new address record through `Locations::sign_relay_record` when they changed, and writes its `RelayStatus`. `RelayServer::status` gives the status and `RelayServer::status_after` waits for the next one. `Locations::relay_status` reads the file in another process.
 - `RelayReach` is the state: `NotReachable`, `NotTested` with its `AddressSource`, or `Confirmed`. `RelayReach::explain` gives the sentence.
 - A device reports that it reached the relay from outside over the service byte `0x08`. `NodeConfig::own_relay` tells the node of the relay machine which reports to take. `RelayServer::ask_devices` dials the devices so that they report.
-- `RelayServerConfig::admission` says how the relay learns its node keys. `Admission::Registry` reads the registry and the revocation list of the root directory. `Admission::Lists` reads the files that `Locations::import_relay_pack` stored: `RelayLists` gives the node keys of the `AdmittedList` that the revocation list does not hold. `RelayServerConfig::relay_only` builds the second kind.
+- `RelayServerConfig::admission` says how the relay learns its node keys. `Admission::Registry` reads the registry and the revocation list of the root directory. `Admission::Lists` reads the files that `Locations::import_relay_pack` stored: `RelayLists` gives the node keys of the `AdmittedList` that the revocation list does not hold. `RelayServerConfig::relay_only` builds the second kind. `Admission::Open` is the shared relay: it admits each node key up to `MAX_CLIENTS`, reads no list, and `RelayServerConfig::shared` builds it. [ADR 0011](adr/0011-own-relay.md) point 7a has its rules.
 - `RootStore::relay_pack` makes the `RelayPack` for a relay machine, and `RootStore::admitted_list` gives the list that the store keeps. `relay/admitted.rs` holds the list and the pack, `relay/lists.rs` the files of the relay machine and the check of the key log.
 - `relay/names.rs` gives an IPv6 relay address a name under `.invalid` for the URL that iroh gets, and the resolver that answers it from memory. It exists because of a defect of iroh-relay 1.5.0, and only for IPv6.
 - `relay/reach.rs` finds the IPv6 address of the machine (`own_v6`, `stable_v6`) and adds the notes of a status (`RelayNote`) in `find_with`. `RelayServer::spawn` picks the listen address and checks which families the system serves.
 - A confirmation ends after `RelayReach::CONFIRMED_FOR`. The publisher keeps the time of the report and takes no report that is older than its own start.
 - A relay with `Admission::Lists` opens a control endpoint on the relay key (`relay/control.rs`). It also takes the reach report of a device (`Syncer::report_reach` in `sync/reach.rs`). A device tells it the guest of an invite through `Node::announce_invite`, and a node on the root machine brings it the pack of the root directory (`sync/packs.rs`). `RelayLists::take` is the one check of a pack, for the network and for a file, and it moves no list backward.
-- A relay with `Admission::Lists` runs with no node. `RelayStatus::lists` holds its numbers, `RelayStatus::reach_text` gives the sentence of its reach, and `RelayStatus::LISTS_BY_FILE` says that the lists come only by file.
+- A relay with `Admission::Lists` runs with no node. `RelayStatus::lists` holds its numbers, `RelayStatus::explain_reach` gives the sentence of its reach, and `RelayStatus::LISTS_LAG` says that the lists come from the machine with the root keys while it is online, or from a file.
 - A test never uses `PortMapping::Router`. The tests of the core use a fake router, and each test process of the command line sets `NET_TEST_NO_PORT_MAPPING`.
 
 ## Revocation sync

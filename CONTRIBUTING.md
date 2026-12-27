@@ -156,7 +156,7 @@ Two notes on the exceptions:
 
 - A new dependency needs a stated reason in the pull request.
 - Dependency versions are set once, in `[workspace.dependencies]` in the root `Cargo.toml`. The app does the same in `app/Cargo.toml`.
-- An action in a workflow of the app, and in the workflow of the workspace on macOS and Windows, is pinned to a commit hash, with its version in a comment.
+- An action in a workflow of the app, and in the workflow of the workspace on Windows, is pinned to a commit hash, with its version in a comment.
 - The app pins exact versions in `app/Cargo.toml` and `app/ui/package.json`. Both lock files of the app are in the repository, and `npm ci` installs the packages.
 
 ## Workflow

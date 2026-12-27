@@ -39,7 +39,7 @@ A signal that is not known ends the call as a lost connection. The offer carries
 - A datagram that is lost is not sent again, and datagrams can arrive out of order. The app puts them in order with the sequence number.
 - A datagram with no bytes after the number is a sign of life. Each side sends one each second. The app does not get it.
 - The code: iroh 1.5.0 gives `Connection::send_datagram`, `read_datagram` and `max_datagram_size`, and datagrams are on in its default settings. The first size of a packet is 1200 bytes (`INITIAL_MTU` of `noq-proto`), so a frame of 1000 bytes fits.
-- Not checked: a call on a path through a relay. A datagram is a QUIC packet like the others, so the relay forwards it. The relay speaks TCP to each device, so a lost packet holds the later ones back, and the delay grows.
+- A call on a path through a relay: a test of the core sends it through a shared relay with no direct path. A datagram is a QUIC packet like the others, so the relay forwards it. The relay speaks TCP to each device, so a lost packet holds the later ones back, and the delay grows.
 
 ### The states
 
@@ -95,14 +95,14 @@ The sound is in Rust, in the crate `net-voice`. The first version had it in the 
 
 - A friend can make my device ring. Before this, a friend could only get an answer to a ping.
 - The app must be open to take a call. Nothing rings in the background.
-- Two persons reach each other on real networks only through the public services, until task 4.2.1 is done. So a call needs them on both sides.
+- Two persons reach each other on real networks on the same shared relay, or through the public services on both sides. A call needs one of the two.
 - The core does not know the codec. Two versions of the app with different frames of sound would hear noise. The first version has one format: Opus, mono, 48 kHz, frames of 10 ms. A later format needs a field in the offer.
 - A build needs `cmake`, a C compiler and, on Linux, the headers of ALSA. The `.deb` depends on `libasound2`. libopus has the BSD licence with 3 clauses, which is new in this repository.
 - The loss of datagrams for the checks, `CallSender::lose`, exists only in a debug build.
 
 ## What stays open
 
-- A call through an own relay (task 4.2.1).
+- A call between two persons who each have a relay of their own. A call through the shared relay works.
 - A call to an own device.
 - Reconnection after a lost connection: the call ends, and the person calls again.
 - A way to refuse the calls of one friend without removing the friend.

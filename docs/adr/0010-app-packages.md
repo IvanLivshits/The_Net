@@ -10,7 +10,7 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 
 ### CI of the app
 
-- The workflow `app.yml` runs on a pull request that changes `app/`. On `main` it runs for a change under `app/` or `crates/`. So a change of the crates alone builds the app only after the merge. It runs on Ubuntu and Windows. Its job on macOS is off while GitHub gives the repository no macOS runner. It runs the one command of the app (`npm run check`), a debug build, a release build and the check of the release.
+- The workflow `app.yml` runs on a pull request that changes `app/`. On `main` it runs for a change under `app/` or `crates/`. So a change of the crates alone builds the app only after the merge. It runs on Ubuntu and Windows. Its job on macOS is off while GitHub gives the repository no macOS runner. It runs the one command of the app (`npm run check`) on both systems. The debug build, the release build and the check of the release run only on Windows.
 - The workflow `workspace.yml` runs the tests of the main workspace on Windows, on a pull request and on `main`, for a change under `app/` or `crates/`. The workflow `ci.yml` runs them on Ubuntu.
 - The workflows of the app use only actions of GitHub (`actions/checkout`, `setup-node`, `cache`, `upload-artifact`, `download-artifact`). Each one is pinned to a commit hash. A tag can be moved to other code, and a hash cannot. A comment gives the version of each hash.
 - The workflows need no secret. `app.yml` and `workspace.yml` can only read the repository.
@@ -64,7 +64,7 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 - `libgsttauriasset.so` is a GStreamer plugin that plays media from the app. The app plays no media. Task 6.1.6 read the source of `tauri-bundler` 2.11.0 for a way to leave the file out, and found none. The `.deb` code adds it with no condition. The setting `bundleMediaFramework` is only for the AppImage. So the file stays.
 - The AppImage tools have no hash check in the bundler. The release `continuous` changes, and a file of a release with a fixed name can be replaced. So the repository pins them: `app/scripts/tools.sha256` holds the SHA-256 of each one.
 - After the build, and before a package is collected or uploaded, the Linux job of `packages.yml` runs `app/scripts/tools.py`. It fails if a file in the cache directory of the bundler differs from its pin or has no pin, and if a pinned tool was not downloaded. It reads the runtime from the built AppImage. `appimagetool` writes into four sections of the runtime: the MD5 digest of the AppImage, the update information, the signature and its key. The script sets these sections to zero, as they are in the downloaded file, and compares the SHA-256 of the result with the pin. The message of a failure names the tool, both hashes and the file to edit.
-- The tools of the Windows installer have no pin in the repository: the bundler checks each of them itself. The workflow prints the SHA-256 of each downloaded tool on Windows and macOS.
+- The tools of the Windows installer have no pin in the repository: the bundler checks each of them itself. The workflow prints the SHA-256 of each downloaded tool on Windows.
 - To update a pin: a build fails and prints the new SHA-256. A person finds why the tool changed, at the release that the table names. For a tool that changed on purpose, the person puts the new SHA-256 into `app/scripts/tools.sha256` in a pull request.
 - An old tag cannot be built again after a pin changed: the old tag holds the old pin, and the download gives the new tool. The packages of a release are kept in the release.
 - The `.dmg` needs no download.
@@ -73,14 +73,14 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 
 - The version of the app is in one place: `[workspace.package]` of `app/Cargo.toml`. The configuration of Tauri and `package.json` have no version.
 - The settings for development are in `tauri.dev.conf.json`: the address of the development server and its content security policy. Only `npm run app` reads that file. So the release binary does not hold the address.
-- `npm run check:release` reads the release binary and the built front end. It fails if the binary holds `NET_TEST_SMALL_RECOVERY` or the address of the development server. It fails if the front end holds a source map, a test, a source file or a font licence less. The CI runs it on each system.
+- `npm run check:release` reads the release binary and the built front end. It fails if the binary holds `NET_TEST_SMALL_RECOVERY` or the address of the development server. It fails if the front end holds a source map, a test, a source file or a font licence less. The CI runs it on Windows, where it makes the release build.
 - The licences of the fonts and of libopus are in the front end and also as files next to the app, in `licenses`. libopus has the BSD licence with 3 clauses, which asks for its text with each binary.
 - The app has no developer tools: the `devtools` feature of Tauri is off.
 
 ### The icon
 
 - The script `app/ui/assets-src/icon/icon.py` draws the icon set from the drawing `roots-03.svg`: the roots under the ground line on the fog colour, with one dot in the accent colour. The icon has no text.
-- The script needs only Python 3. It writes the PNG files, the `.ico` and the `.icns` itself. Two runs give the same bytes, and the CI checks this on each system. On Linux the CI also compares the result with the files in the repository.
+- The script needs only Python 3. It writes the PNG files, the `.ico` and the `.icns` itself. Two runs give the same bytes, and the CI checks this on Windows. On Linux the CI compares the result with the files in the repository.
 - The icon of macOS has the round shape with a margin. The icons of Windows and Linux fill the square. Sizes up to 48 px show a larger part of the roots, because the whole drawing is not readable there.
 
 ### Differences between the systems
@@ -101,4 +101,4 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 - The packages for Linux are for x86-64 only. The universal `.dmg` is about two times as large as a `.dmg` for one processor.
 - A new version of the Tauri CLI can download other tools. A person who updates it reads the table above again and updates `app/scripts/tools.sha256`.
 - A change of a pinned tool at its source stops the build of the packages until a person updates the pin.
-- The repository has no licence file. The packages carry only the licences of the fonts.
+- The repository has no licence file. The packages carry the licences of the fonts and of libopus.

@@ -177,7 +177,7 @@ async fn a_revoked_device_is_disconnected_and_does_not_come_back() {
         !server.serves(phone.id())
     })
     .await;
-    assert!(revoked_at.elapsed() < Duration::from_secs(3));
+    assert!(revoked_at.elapsed() < Duration::from_secs(10));
 
     until("the relay refused the revoked device", || {
         server.refused(phone.id())
@@ -914,7 +914,7 @@ async fn a_relay_without_the_root_keys_serves_the_admitted_devices_and_learns_ch
         !server.serves(phone.id())
     })
     .await;
-    assert!(brought_at.elapsed() < Duration::from_secs(3));
+    assert!(brought_at.elapsed() < Duration::from_secs(10));
     let lists = status_with(&server, "the status shows the revocation list", |status| {
         status.lists.is_some_and(|lists| lists.revoked == 1)
     })

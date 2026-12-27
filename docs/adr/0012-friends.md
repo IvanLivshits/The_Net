@@ -4,14 +4,14 @@
 
 Until now a node talks only to the devices of its own person. Task 5.1.1 lets two persons add each other as friends. The devices of the two persons then accept each other, and a friend can ping. This record decides the entry of a friend, how the list reaches each device of a person, the ceremony, and what a friend gets.
 
-The shared relay of two persons (task 4.2.1) is not done. A friend with a relay of their own is not in this record.
+The shared relay of two persons is in [ADR 0011](0011-own-relay.md), point 7a. A friend with a relay of their own is not in this record.
 
 ## Decision
 
 ### Who is a friend
 
 - A friend is a person: a `PersonId`, with a name that I give. Each device of that person with a valid certificate is accepted. A second device of a friend needs no new ceremony.
-- A friend has a level of access, one byte. This version has one level, the guest (`0x01`). A guest gets an answer to a ping and nothing more.
+- A friend has a level of access, one byte. This version has one level, the guest (`0x01`). A guest gets an answer to a ping and to a call ([ADR 0013](0013-calls.md)), and nothing more.
 - A person has at most 4096 friends. A removal is an entry too, and it does not count toward the 4096. A device holds at most 8192 records, friends and removals together, and it takes at most 4096 removals of persons that it does not hold. A removal of a friend that the device holds is always taken. A record never goes away.
 
 ### The rule of access
@@ -128,7 +128,7 @@ A device holds only what a device of the friend cannot show again. The device of
 
 ## Consequences
 
-- On real networks a ping of a friend works only while both persons use the public services and neither has a relay of their own. A node on own relays dials only its own relays, and a friend is on none of them. Task 4.2.1 changes this.
+- On real networks a ping of a friend works while both persons are on the same shared relay, or while both use the public services and neither has a relay of their own. A node on own relays dials only its own relays, so two persons with a relay of their own each do not reach each other.
 - An entry is signed with a node key, which is Ed25519 only. The root key is a hybrid. The [threat model](../threat-model.md) says what follows.
 - The version of an entry has no limit that a stolen device cannot reach, and the count of records has no way back. The threat model says what one stolen device with the full role can do with them.
 - A device takes the hash of the key log of a friend from another own device with the full role on trust, and checks it at the first hello with a device of that friend. The threat model says what a stolen device with the full role can still do: it can make my other devices refuse a real friend, and it cannot make them accept someone else.

@@ -111,9 +111,9 @@ The directories other than `.thenet` belong to the web view. They hold no key.
 
 You need two computers and the internet. The test takes about 10 minutes.
 
-1. On the first computer, start the app and choose "Plant a new identity". The first step is "Public relays". Read what the servers of n0 see, and choose "Use the public relays": the two computers find each other through them. Then give a passphrase and a name, write down the 7 words, and type them again. The app shows your identity with one device, and the line "Online through public relays".
+1. On the first computer, start the app and choose "Plant a new identity". The first step says that this device connects through the relay of The Net project, and what that server sees. Choose "Continue". Then give a passphrase and a name, write down the 7 words, and type them again. The app shows your identity with one device, and the line "This device is online through the relay of The Net project".
 2. On the first computer, choose "Add a device" and give the passphrase. The app shows an invite. Choose the copy button and send the invite to the second computer. The invite works one time, for 10 minutes.
-3. On the second computer, start the app and choose "Join my devices". Paste the invite, choose "Use the public relays" there too, and give a name. Both computers show 6 digits.
+3. On the second computer, start the app and choose "Join my devices". Paste the invite, read the sentence about the relay, choose "Continue", and give a name. Both computers show 6 digits.
 4. Compare the digits. If they are equal, choose "They match" on the first computer. The second computer shows the identity.
 5. On the first computer, the list shows two devices. The second one says "Online", with "direct" or "through a relay" and a time. Its dot on the roots is filled.
 6. Close the app on the second computer. On the first computer, choose "Check again". The second device says "Did not answer.", and its dot is empty.
@@ -123,12 +123,14 @@ You need two computers and the internet. The test takes about 10 minutes.
 
 Tell the maintainer the system and its version, each step that did not do what this list says, and what the screen showed.
 
+The list is for a package of the project, which names the shared relay. A build without the shared relay asks about the public relays in the place of the sentence about the relay: choose "Use the public relays" on both computers.
+
 ## A first call between two machines
 
-Two persons, each on a computer with a microphone and the internet. Linux or Windows.
+Two persons, each on a computer with a microphone and the internet. On Windows each person installs the package ("Install a package" above). On Linux the app is a local release build from the repository, with the three variables of the shared relay set ("The shared relay of a build" below).
 
-1. Each person installs the package ("Install a package" above) and starts the app.
-2. Each person chooses "Plant a new identity", then "Use the public relays", gives a passphrase and a name, and writes down the 7 words.
+1. Each person starts the app.
+2. Each person chooses "Plant a new identity", reads the sentence about the relay of the project and chooses "Continue", gives a passphrase and a name, and writes down the 7 words.
 3. Both choose "Friends". The first person chooses "Add a friend", copies the invite and sends it to the second person. The invite works one time, for 10 minutes.
 4. The second person chooses "I have an invite" and pastes it. Both screens show 6 digits. Compare them, give a name for the friend, and choose "They match" on both computers.
 5. The first person chooses "Call" in the row of the friend. The second person chooses "Accept". The bar on top shows "Direct connection" or "Through a relay" and the delay.
@@ -138,13 +140,13 @@ The app uses the default microphone and the default speaker of the system. The a
 
 ## What the app does
 
-- With no identity on the machine, "Plant a new identity" makes one. The steps are the passphrase, the name of this device, the recovery phrase, the repeat of the phrase and the planting. Nothing is written before the last step. Cancel writes nothing.
+- With no identity on the machine, "Plant a new identity" makes one. The steps are the public relays or the sentence about the shared relay, the passphrase, the name of this device, the recovery phrase and the repeat of the phrase. Then the app plants the identity. Nothing is written before the last step. Cancel writes nothing.
 - The new identity is in phrase mode, and this machine is its first device. The `net` command works on it at once.
-- "Plant a new identity" starts with the step "Public relays", and "Join my devices" has it as its second step. It says who runs the public relays and the lookup service, what they see and what they do not see. The texts come from `net-core`. "Use the public relays" turns them on for this device. "Not now" leaves them off. The app writes the answer before a node starts.
+- On a build without the shared relay, "Plant a new identity" starts with the step "Public relays", and "Join my devices" has it as its second step, after the invite. It says who runs the public relays and the lookup service, what they see and what they do not see. The texts come from `net-core`. "Use the public relays" turns them on for this device. "Not now" leaves them off. The app writes the answer before a node starts.
 - With "Not now", the planting goes on, and the device then reaches no other device. A join cannot go on: the step says that this device must reach the device that holds the identity, and offers "Use the public relays" or "Close".
 - An identity from a version before this step has no answer. The app asks one time when it starts.
 - With an identity, the window shows the person, the devices, the state of the node, the protection status and its warnings.
-- The state line says "Online through public relays" or "No relay: your devices cannot reach each other". The link under it changes the choice, and the node starts again. With no relay, "Add a device" makes no invite and says why.
+- The state line says "Online through public relays" or "No relay: your devices cannot reach each other". On a device with a relay list it says that the device is online through its own relay or through the relay of The Net project, or that the relay does not answer. The link under it changes the choice, and the node starts again. With no relay, "Add a device" makes no invite and says why.
 - While a `net` command uses this device, for example `net pair invite` or `net relay serve` that started after the app, the state line says "Another command of The Net is using this device. This one is paused until it ends". The app does not check the devices in that time and keeps what it knew. The earlier line comes back when the command ends. When the machine runs `net relay serve` and an invite of the app names that relay, the app shows the invite only after the relay took it.
 - "Add a device" on the machine with the root keys makes an invite: text, a copy button and a QR code. The invite works one time, for 10 minutes.
 - "Join my devices" on a new machine takes the invite first. Then comes the step "Public relays", or the sentence about the shared relay for an invite that names it, and then the name of the device. Both machines show the same 6 digits, and the person approves on the machine with the root keys.
@@ -159,7 +161,19 @@ The app uses the default microphone and the default speaker of the system. The a
 
 A build of the app can name one relay that serves the devices of each person. Then a new identity needs no server of n0 and no relay of its own.
 
-- The build reads three public values from the directory `app/shared-relay/`: the file `key` with the key of the relay (`tnr_…`), the file `address` with one `IP:PORT`, and the file `record` that `net relay record record` wrote on the relay machine. The variables `NET_SHARED_RELAY_KEY`, `NET_SHARED_RELAY_ADDRESS` and `NET_SHARED_RELAY_RECORD` replace the files; the third one is the record in hexadecimal.
+- The build reads three public values from the variables `NET_SHARED_RELAY_KEY`, `NET_SHARED_RELAY_ADDRESS` and `NET_SHARED_RELAY_RECORD`: the key of the relay (`tnr_…`), one `IP:PORT`, and the bytes of the file that `net relay record FILE` wrote on the relay machine, in hexadecimal.
+- The values of the relay of the project are not in the repository. They are variables of the repository on GitHub with the same three names. The workflow of the packages gives them to the build and fails without them. The workflow of the checks gives them too, and it goes on without them, because a fork has none.
+- A local build has no shared relay unless the three variables are set. For a relay of a test, the directory `app/shared-relay/` with the files `key`, `address` and `record` does the same: the file `record` is the file of `net relay record FILE` as it is. A variable replaces its file.
+- A person on Linux builds the app with the relay of the project by hand. The three values are public: a maintainer of the repository reads them with `gh variable list` or on the page of the variables of the repository, and gives them to the person. The person sets the three variables in the shell of the build only, and builds from `app/ui`:
+
+  ```
+  export NET_SHARED_RELAY_KEY=<the key of the relay>
+  export NET_SHARED_RELAY_ADDRESS=<IP:PORT>
+  export NET_SHARED_RELAY_RECORD=<the record in hexadecimal>
+  npm run app:build
+  ```
+
+  The program is `app/target/release/the-net`. A later build in a shell without the variables has no shared relay again.
 - Without the three values the app behaves as before. With values that do not fit each other, the app writes one line to the standard error and behaves as before, and a test of the bridge fails.
 - "Plant a new identity" and "Finish this device" add the relay to the relay list of the person and store its record. The node then runs on that relay, and it uses no public relay. A device that joins gets the list and the record in the pairing.
 - The screen says: "This device connects through the relay of The Net project. That server sees the address of this device and which devices it talks to, and it cannot read or hear anything." On such a build, "Plant a new identity" has this sentence as its first step, in the place of the step "Public relays", and it writes no choice for the public relays. The app does not ask about them later.
@@ -167,21 +181,21 @@ A build of the app can name one relay that serves the devices of each person. Th
 - An identity from before does not move by itself. The screen then says: "This device is not on the relay of The Net project, so it does not reach friends who are." To move it, run two commands on the machine with the root keys, with the app closed, and start the app again:
 
 ```
-net relay add <the content of app/shared-relay/key>
-net relay import app/shared-relay/record
+net relay add <the key of the relay>
+net relay import <the file of the address record>
 ```
 
 - Each other device of that person gets the list and the record when it next connects to the machine with the root keys, through the relay that it used before.
 - "Join my devices" asks for no public relay when the invite names the shared relay of the build. In the place of that question the person reads the sentence about the shared relay. After the join the device runs only on the shared relay.
 
-The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the public relays only after the person turned them on, and a pairing between two machines needs them and the internet. The tests do not: they use a directory in memory.
+The node of the app starts when the machine is a device of an identity, and it stops when the window closes. It uses the public relays only after the person turned them on. A pairing between two machines needs the internet and one of three things: the shared relay of the build, an own relay of the person, or the public relays. The tests do not: they use a directory in memory.
 
 The recovery phrase shows one time, and the app cannot copy it. Write it down.
 
 ## Where the code is
 
-- `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the choice for the public relays, the invite, the join, the check of the devices, the removal and the reset. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
-- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Consent.tsx` has the screens of the choice for the public relays. `ui/src/Remove.tsx` removes a device and resets this one. `ui/src/Identity.tsx` is the screen of an identity.
+- `src-tauri/src/bridge.rs` reads the identity, its devices and its protection status. `src-tauri/src/plant.rs` holds the draft of a new identity. `src-tauri/src/session.rs` holds the node, the stream of events, the choice for the public relays, the invite, the join, the check of the devices, the removal and the reset. Its parts are in `src-tauri/src/session/`: `state.rs` has the state of the node, `friends.rs` the friends, `calls.rs` the calls and their sound, and `shared.rs` the shared relay of the build. `src-tauri/src/qr.rs` draws the QR code. `src-tauri/src/main.rs` has the commands. Each command is also in `src-tauri/build.rs` and in `src-tauri/capabilities/main.json`, and a test compares the three lists.
+- `ui/src/flow.ts` decides the next step. `ui/src/Steps.tsx` has the screens of the steps. `ui/src/Plant.tsx` joins them to the bridge. `ui/src/Pair.tsx` adds a device, and `ui/src/Join.tsx` joins one. `ui/src/Consent.tsx` has the screens of the choice for the public relays. `ui/src/Remove.tsx` removes a device and resets this one. `ui/src/Identity.tsx` is the screen of an identity, `ui/src/Roots.tsx` draws its roots, and `ui/src/Screen.tsx` is the frame of each screen. `ui/src/Friends.tsx` has the friends, and `ui/src/Call.tsx` the bar of a call.
 - `src-tauri/tauri.conf.json` has the settings of the app and of its packages, and `src-tauri/tauri.dev.conf.json` has the settings that only `npm run app` uses. The version is in `Cargo.toml` of this directory and nowhere else. `src-tauri/windows/hooks.nsh` is the check for WebView2 in the Windows installer. `scripts` has the scripts of the package workflow.
 - `ui/src/wording.ts` has every text of the app. A warning shows the sentence of the core, and this file adds the action.
 
@@ -201,7 +215,7 @@ After a release build, one more command reads the release binary and the built f
 npm run check:release
 ```
 
-The CI runs both commands on Linux, macOS and Windows.
+The CI runs the first command on Linux and Windows, and the second one on Windows, where it makes the release build.
 
 The tests of the Rust side derive keys with small Argon2id parameters, so they are fast. They build the store with `RootStore::with_small_recovery`, which only a debug build has. One test uses the real cost: about 2 seconds and 512 MiB.
 

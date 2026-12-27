@@ -8,9 +8,11 @@ Do not give away a machine that holds your root keys. The root keys are your ide
 
 Move the keys first:
 
-1. On the machine, run `net root export --current` and `net root export --next`.
-2. On another device of yours, run `net root import` and give it the two strings.
+1. On the machine, run `net root export --out <FILE>`. It writes the backup file of the identity and asks for a passphrase of the backup.
+2. Bring the file to another device of yours and run `net root import --from <FILE>` there.
 3. Remove the root directory (`~/.thenet/root`) from the machine.
+
+An identity in quorum mode has no backup file: the command refuses and says so. `net root export --current` and `--next` print the short strings only for an identity that never rotated and has no recovery phrase.
 
 `net pair join --reset` refuses to run while the machine has a root directory. `net device reset` runs, but it leaves the root keys where they are and tells you so.
 

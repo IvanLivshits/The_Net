@@ -64,6 +64,13 @@ jobs:
         working-directory: app/ui
         run: npm ci
 
+      - name: Take the shared relay from the variables of the repository
+        env:
+          NET_SHARED_RELAY_KEY: ${{ vars.NET_SHARED_RELAY_KEY }}
+          NET_SHARED_RELAY_ADDRESS: ${{ vars.NET_SHARED_RELAY_ADDRESS }}
+          NET_SHARED_RELAY_RECORD: ${{ vars.NET_SHARED_RELAY_RECORD }}
+        run: bash app/scripts/shared_relay.sh required
+
       - name: Build the packages
         working-directory: app
         run: npx --prefix ui tauri build --bundles "${{ matrix.bundles }}"
