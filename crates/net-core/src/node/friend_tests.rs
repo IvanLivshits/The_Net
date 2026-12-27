@@ -919,7 +919,11 @@ async fn a_revoked_device_leaves_the_file_of_own_devices_and_is_not_dialed() {
     meet_once(&phone, &tablet).await;
     all_at_rest(&[&phone, &laptop, &tablet]).await;
     let file = world.dir.file("phone.devices");
-    let stored = || crate::own_devices::from_bytes(&std::fs::read(&file).unwrap()).unwrap();
+    let stored = || {
+        std::fs::read(&file)
+            .map(|bytes| crate::own_devices::from_bytes(&bytes).unwrap())
+            .unwrap_or_default()
+    };
     eventually("the phone did not write its two devices", || {
         stored().len() == 2
     })
