@@ -164,6 +164,16 @@ A build of the app can name one relay that serves the devices of each person. Th
 - The build reads three public values from the variables `NET_SHARED_RELAY_KEY`, `NET_SHARED_RELAY_ADDRESS` and `NET_SHARED_RELAY_RECORD`: the key of the relay (`tnr_…`), one `IP:PORT`, and the bytes of the file that `net relay record FILE` wrote on the relay machine, in hexadecimal.
 - The values of the relay of the project are not in the repository. They are variables of the repository on GitHub with the same three names. The workflow of the packages gives them to the build and fails without them. The workflow of the checks gives them too, and it goes on without them, because a fork has none.
 - A local build has no shared relay unless the three variables are set. For a relay of a test, the directory `app/shared-relay/` with the files `key`, `address` and `record` does the same: the file `record` is the file of `net relay record FILE` as it is. A variable replaces its file.
+- A person on Linux builds the app with the relay of the project by hand. The three values are public: a maintainer of the repository reads them with `gh variable list` or on the page of the variables of the repository, and gives them to the person. The person sets the three variables in the shell of the build only, and builds from `app/ui`:
+
+  ```
+  export NET_SHARED_RELAY_KEY=<the key of the relay>
+  export NET_SHARED_RELAY_ADDRESS=<IP:PORT>
+  export NET_SHARED_RELAY_RECORD=<the record in hexadecimal>
+  npm run app:build
+  ```
+
+  The program is `app/target/release/the-net`. A later build in a shell without the variables has no shared relay again.
 - Without the three values the app behaves as before. With values that do not fit each other, the app writes one line to the standard error and behaves as before, and a test of the bridge fails.
 - "Plant a new identity" and "Finish this device" add the relay to the relay list of the person and store its record. The node then runs on that relay, and it uses no public relay. A device that joins gets the list and the record in the pairing.
 - The screen says: "This device connects through the relay of The Net project. That server sees the address of this device and which devices it talks to, and it cannot read or hear anything." On such a build, "Plant a new identity" has this sentence as its first step, in the place of the step "Public relays", and it writes no choice for the public relays. The app does not ask about them later.

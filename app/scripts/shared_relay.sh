@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Gives the three values of the shared relay to the steps that follow, from the
-# variables of the repository. The values are public.
+# variables of the repository. It prints only the first characters of the key and
+# never the address: the log of a run is public.
 # Usage: shared_relay.sh required|optional
 # With "optional", a run without the three variables goes on without a shared relay:
 # a fork has no variables. With "required" it fails: a package must name the relay.
@@ -25,4 +26,4 @@ fi
 for name in $names; do
   echo "$name=${!name}" >> "$GITHUB_ENV"
 done
-echo "the build names the relay $NET_SHARED_RELAY_KEY at $NET_SHARED_RELAY_ADDRESS"
+echo "the build names the relay ${NET_SHARED_RELAY_KEY:0:12}..."

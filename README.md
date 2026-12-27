@@ -6,8 +6,10 @@ identified by its key. The Net finds where it sits in the network.
 The Net is built on [iroh](https://github.com/n0-computer/iroh). It is at an
 early stage. Today a person has an identity with several devices, a recovery
 phrase and a relay, adds friends, and calls a friend. The command line `net`
-does all of it but the sound of a call, and the desktop app in `app/` does
-the main flows with windows.
+has the identity, the devices, the pairing, the recovery, the rotation and the
+relay. It has no command for friends and none for calls. The desktop app in
+`app/` plants an identity, adds and removes devices, and it alone has the
+friends and the calls.
 
 The formats can change between versions. Until 1.0, all devices update together:
 a device with an older version does not connect to a device with a newer one.
