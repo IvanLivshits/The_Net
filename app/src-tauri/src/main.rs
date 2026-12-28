@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod call_window;
 mod plant;
 mod qr;
 mod session;
@@ -10,15 +11,15 @@ mod tests;
 use std::sync::Arc;
 
 use net_core::{Discovery, Locations, RootStore, SharedRelay};
-use tauri::{Manager, State, ipc::Channel};
+use tauri::{AppHandle, Manager, Runtime, State, ipc::Channel};
 use zeroize::Zeroizing;
 
 use crate::{
     bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
-        Answered, AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, JoinPlace, Pinged,
-        Probed, Session, SoundView, now,
+        Answered, AppEvent, CallView, FriendCode, FriendInvite, FriendRow, InviteShown, JoinPlace,
+        Pinged, Probed, Session, SoundView, now,
     },
 };
 
@@ -243,6 +244,18 @@ fn call_mute(session: Shared<'_>, muted: bool) {
 }
 
 #[tauri::command]
+fn call_watch(session: Shared<'_>, channel: Channel<CallView>) {
+    session.call_watch(Arc::new(move |call| {
+        let _ = channel.send(call);
+    }));
+}
+
+#[tauri::command]
+fn main_show<R: Runtime>(app: AppHandle<R>) {
+    call_window::main_forward(&app);
+}
+
+#[tauri::command]
 async fn sound_view(session: Shared<'_>) -> Result<SoundView, String> {
     session.sound_view().await
 }
@@ -321,6 +334,8 @@ fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send
         call_hang_up,
         call_dismiss,
         call_mute,
+        call_watch,
+        main_show,
         sound_view,
         sound_choose,
         sound_test,
@@ -339,6 +354,7 @@ fn main() -> tauri::Result<()> {
         .manage(session)
         .setup(|app| {
             let session = Arc::clone(app.state::<Arc<Session>>().inner());
+            call_window::open(app.handle(), &session)?;
             tauri::async_runtime::spawn(async move { session.start().await });
             Ok(())
         })

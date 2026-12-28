@@ -76,6 +76,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "call_hang_up",
         "call_dismiss",
         "call_mute",
+        "call_watch",
+        "main_show",
         "sound_view",
         "sound_choose",
         "sound_test",

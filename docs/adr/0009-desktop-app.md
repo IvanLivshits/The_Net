@@ -45,11 +45,11 @@ The known risk of Tauri is the web view. It is WebView2 on Windows, WKWebView on
 - The app builds the node from `Locations::node_config`, which the command line also uses.
 - The bridge is thin. It is a list of commands and one stream of events. A command calls the core and returns typed data.
 - The stream is one Tauri channel that the window gives to the command `events`. So the window needs no permission of the event system. The stream carries the state of the node, which the bridge reads from `NetEvent` values (`LocalMode`, `Online`, `RelayUnreachable`), and the steps of a pairing. A window that opens the stream gets the current state at once. The bridge decides no fact and no severity. It copies no logic of the core: a rule that the app and the command line both need is a function of the core.
-- The build names each command, and a capability file gives the window its commands. The window can call nothing else.
+- The build names each command, and a capability file gives each window its commands. A window can call nothing else.
 - A slow call of the core runs off the main thread, with `spawn_blocking`. The derivation of a key from the recovery phrase (Argon2id) takes about 2 seconds and 512 MiB.
 - The future of an async command is small. Tauri builds it on the main thread of the window and, in a release build, moves it by value before a worker runs it. That thread has 1 MiB on Windows, and a future that held the start of a node overflowed it (task 6.3.1). So the bridge puts the future of `Node::bind` on the heap with `Box::pin`, and a command whose body would hold a large future does the same. A test sends the plant flow through the real handler of the commands from a thread of 1 MiB, and again from one of 512 KiB. For this test only, the test profile builds tauri without debug assertions, as a release does: with them tauri puts each future on the heap itself and hides the defect.
 - The program for Windows asks for a stack of 8 MiB for its main thread, with a flag of the linker in `build.rs`. This is a margin, not the measure above.
-- When the window closes, the app quits and the node closes with it. Version 1 has no tray icon. A tray icon does not show on GNOME without an extension, and it needs one more system library. A hidden process that holds keys is a surprise for the person.
+- When the main window closes, the app quits and the node closes with it. The small window of a call closes with it, and a call ends as the node closes: no call goes on with only the small window. Version 1 has no tray icon. A tray icon does not show on GNOME without an extension, and it needs one more system library. A hidden process that holds keys is a surprise for the person.
 
 ### The front end
 
@@ -147,6 +147,28 @@ The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-
 | IBM Plex Mono | 400, Latin | SIL OFL 1.1 | Keys and numbers. |
 
 The app uses no plugin of Tauri: no shell, no updater, no opener.
+
+The app has a second window, small, for a call (task 6.4.2). A person whose main window is minimized or behind another app did not see that a friend calls, and had no Mute and no Hang up at hand.
+
+- The bridge makes the small window at the start and keeps it hidden. It shows it only while a friend calls or a call goes on and the main window is not in focus. It hides it when the main window gets the focus or the call ends. A call that this device places and that still rings shows no small window: it has no view for it.
+- The decision is one function of the bridge, of the state of the call and of the focus of the main window. It also gives the height: the window is 360 px wide, and it grows by the lines of each sentence that it shows. The bridge counts the lines from the length of the sentence, so the page asks for no size and needs no permission for it.
+- The small window appears near the lower right corner of the work area of the screen that holds the main window. A person can drag it by each part that is not a button. Its place is not stored.
+- The window is made with no frame, on top of other windows, with no entry in the task bar, and it cannot take the keyboard focus. So it takes the focus from no app when it appears. Its buttons work with the mouse; the same buttons of the call bar work from the keyboard.
+- One state, two views. The view of a call in the bridge holds the name of the friend, the time when the talk started and the mute. The call bar and the small window both draw it, and neither holds a state of its own: a click on Mute changes the button only when the bridge says so.
+- The small window has a stream of its own, the command `call_watch`, that carries only the view of a call. It does not get the stream of the main window, which carries the state of the node, the codes of a pairing and the requests of friends.
+- It has a capability file of its own, `capabilities/call.json`: `call_answer` (accept and decline), `call_mute`, `call_hang_up`, `call_watch` and `main_show`, and the permission of Tauri to drag itself, `core:window:allow-start-dragging`. A test gives the small window each other command of the bridge, and the bridge refuses each. The main window does not get `call_watch` and `main_show`.
+
+What the systems give. This table comes from the documentation of Tauri and of the systems. Nobody saw it on a build yet.
+
+| | Windows | Linux, X11 | Linux, Wayland with GNOME |
+| --- | --- | --- | --- |
+| On top of other windows | yes | yes | no: the compositor ignores the request, the window is an ordinary one |
+| Place near the lower right corner | yes | yes | no: a program does not set its place, the compositor does |
+| No entry in the task bar | yes | yes | no: the overview shows it as a second window of the app |
+| Does not take the focus when it appears | yes | yes | not guaranteed |
+| No frame, drag, click on the name | yes | yes | yes |
+
+The app does not force X11 on a Wayland session.
 
 The three main screens have a row of tabs at the top: Devices, Friends and Sound (task 6.4.1). The open tab is marked with `aria-selected`, not by the line under it alone. The arrow keys, Home and End move between the tabs, and only the open tab is in the order of the Tab key. A step of a flow, as an invite or a removal, shows no tabs. The level bar of the Sound tab is the element `meter`: the policy of the page allows no style in an attribute.
 

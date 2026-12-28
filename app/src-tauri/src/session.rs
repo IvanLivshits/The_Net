@@ -27,6 +27,7 @@ mod friends;
 mod shared;
 mod sound;
 mod state;
+mod window;
 
 use calls::CallDesk;
 pub use calls::CallView;
@@ -40,6 +41,9 @@ pub use sound::SoundView;
 pub use state::NodeState;
 use state::state_runs;
 pub(crate) use state::{message_for, message_of, relay_message, state_of};
+#[cfg(test)]
+pub use window::call_window;
+pub use window::{CallWindow, WIDTH as CALL_WINDOW_WIDTH};
 
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_OUTCOME: &str = "The result of the pairing is not known. Look at the new device.";
@@ -163,6 +167,7 @@ struct Inner {
     friends: Friends,
     calls: CallDesk,
     sound: SoundDesk,
+    window: window::WindowDesk,
 }
 
 pub struct Session {
@@ -249,6 +254,7 @@ impl Session {
                 friends: Friends::default(),
                 calls: CallDesk::default(),
                 sound: SoundDesk::default(),
+                window: window::WindowDesk::default(),
             }),
         })
     }

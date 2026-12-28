@@ -1,0 +1,13 @@
+{
+  "identifier": "call",
+  "description": "What the small window of a call may ask the bridge.",
+  "windows": ["call"],
+  "permissions": [
+    "allow-call-answer",
+    "allow-call-hang-up",
+    "allow-call-mute",
+    "allow-call-watch",
+    "allow-main-show",
+    "core:window:allow-start-dragging"
+  ]
+}

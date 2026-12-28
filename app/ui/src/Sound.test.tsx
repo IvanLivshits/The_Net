@@ -288,6 +288,9 @@ describe("the Sound tab, by clicks and keys", () => {
       call: {
         kind: "talking",
         person: BOB,
+        name: "Bob",
+        since: 0,
+        muted: false,
         route: "direct",
         ms: 12,
         microphone: null,
@@ -322,6 +325,9 @@ describe("the line of a call", () => {
       call: {
         kind: "talking",
         person: BOB,
+        name: "Bob",
+        since: 0,
+        muted: false,
         route: "direct",
         ms: 12,
         microphone: null,

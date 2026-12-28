@@ -40,7 +40,7 @@ pub(super) async fn befriended(mut alice: Machine, bob: Machine) -> Pair {
     }
 }
 
-async fn view(machine: &mut Machine, wanted: impl Fn(&CallView) -> bool) -> CallView {
+pub(super) async fn view(machine: &mut Machine, wanted: impl Fn(&CallView) -> bool) -> CallView {
     let event = machine
         .event(|event| matches!(event, AppEvent::Call { call } if wanted(call)))
         .await;
@@ -70,11 +70,12 @@ async fn a_call_starts_from_a_thread_that_is_outside_the_runtime() {
     assert_eq!(started, Ok(()));
     let incoming = CallView::Incoming {
         person: pair.alice_id.clone(),
+        name: Some("Alice".into()),
     };
     assert_eq!(view(&mut pair.bob, |_| true).await, incoming);
 }
 
-async fn rings(pair: &mut Pair) {
+pub(super) async fn rings(pair: &mut Pair) {
     pair.alice.session.call_start(pair.bob_id.clone()).unwrap();
     let calling = CallView::Calling {
         person: pair.bob_id.clone(),
@@ -82,6 +83,7 @@ async fn rings(pair: &mut Pair) {
     assert_eq!(view(&mut pair.alice, |_| true).await, calling);
     let incoming = CallView::Incoming {
         person: pair.alice_id.clone(),
+        name: Some("Alice".into()),
     };
     assert_eq!(view(&mut pair.bob, |_| true).await, incoming);
 }
