@@ -43,7 +43,7 @@ async fn services(session: Shared<'_>) -> Result<Services, String> {
 
 #[tauri::command]
 async fn services_set(session: Shared<'_>, on: bool) -> Result<Services, String> {
-    session.services_set(on).await
+    Box::pin(session.services_set(on)).await
 }
 
 const KERNEL_HOSTNAME: &str = "/proc/sys/kernel/hostname";
@@ -100,7 +100,7 @@ async fn plant_finish(
             message: error.to_string(),
         })
     })?;
-    session.start().await;
+    Box::pin(session.start()).await;
     Ok(planted)
 }
 
@@ -115,9 +115,7 @@ async fn device_finish(
     passphrase: String,
     name: String,
 ) -> Result<IdentityState, String> {
-    session
-        .device_finish(Zeroizing::new(passphrase), name)
-        .await
+    Box::pin(session.device_finish(Zeroizing::new(passphrase), name)).await
 }
 
 #[tauri::command]
@@ -144,7 +142,7 @@ async fn invite_cancel(session: Shared<'_>) -> Result<(), ()> {
 
 #[tauri::command]
 async fn join(session: Shared<'_>, name: String, invite: String) -> Result<IdentityState, String> {
-    session.join(name, Zeroizing::new(invite)).await
+    Box::pin(session.join(name, Zeroizing::new(invite))).await
 }
 
 #[tauri::command]
@@ -257,6 +255,44 @@ fn shared_relay() -> Option<SharedRelay> {
     }
 }
 
+fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        identity,
+        events,
+        services,
+        services_set,
+        name_hint,
+        plant_start,
+        plant_name,
+        plant_phrase,
+        plant_check,
+        plant_finish,
+        plant_cancel,
+        device_finish,
+        invite_start,
+        invite_answer,
+        invite_cancel,
+        join,
+        join_place,
+        join_cancel,
+        devices_probe,
+        device_remove,
+        device_reset,
+        friends,
+        friend_invite_start,
+        friend_invite_paste,
+        friend_answer,
+        friend_cancel,
+        friend_ping,
+        friend_remove,
+        call_start,
+        call_answer,
+        call_hang_up,
+        call_dismiss,
+        call_mute
+    ]
+}
+
 fn main() -> tauri::Result<()> {
     let locations = Locations::from_env();
     let store = RootStore::new(&locations.root_dir);
@@ -270,40 +306,6 @@ fn main() -> tauri::Result<()> {
             tauri::async_runtime::spawn(async move { session.start().await });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            identity,
-            events,
-            services,
-            services_set,
-            name_hint,
-            plant_start,
-            plant_name,
-            plant_phrase,
-            plant_check,
-            plant_finish,
-            plant_cancel,
-            device_finish,
-            invite_start,
-            invite_answer,
-            invite_cancel,
-            join,
-            join_place,
-            join_cancel,
-            devices_probe,
-            device_remove,
-            device_reset,
-            friends,
-            friend_invite_start,
-            friend_invite_paste,
-            friend_answer,
-            friend_cancel,
-            friend_ping,
-            friend_remove,
-            call_start,
-            call_answer,
-            call_hang_up,
-            call_dismiss,
-            call_mute
-        ])
+        .invoke_handler(handler())
         .run(tauri::generate_context!())
 }

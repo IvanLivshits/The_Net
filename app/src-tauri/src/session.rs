@@ -402,7 +402,7 @@ impl Session {
 
     async fn bind(self: &Arc<Self>, config: net_core::NodeConfig) -> Result<Arc<Node>, Error> {
         self.set_state(NodeState::Starting, None);
-        let node = Arc::new(Node::bind(config).await?);
+        let node = Arc::new(Box::pin(Node::bind(config)).await?);
         let watching = tokio::spawn(watch(
             node.events(),
             Arc::downgrade(self),

@@ -746,3 +746,4 @@ mod friends;
 mod pairing;
 mod services;
 mod shared;
+mod window;

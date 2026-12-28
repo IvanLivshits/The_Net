@@ -40,3 +40,12 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+[profile.test.package.tauri]
+debug-assertions = false
+
+[profile.test.package.tauri-runtime]
+debug-assertions = false
+
+[profile.test.package.tauri-runtime-wry]
+debug-assertions = false
