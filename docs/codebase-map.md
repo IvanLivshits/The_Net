@@ -325,6 +325,7 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   `chains.rs` (several nodes in one process, each step uses what the step before it
   made), `public_services.rs` (the choice for the public services) and
   `own_relay_spike.rs` (endpoints of iroh on a relay of localhost).
+- `crates/net-voice/src/tests/codec.rs`: the setting of Opus: the level of a tone at each place of its start, the size of a packet, the padding, the frames after a lost one.
 - `crates/net-voice/src/tests/buffer.rs`: the jitter buffer with a given clock and made-up arrival times, and the recovery of a lost frame.
 - `crates/net-voice/src/tests.rs`: a tone through the codec with
   the devices in memory.

@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use opus::{Application, Bitrate, Channels, Decoder, Encoder};
+use opus::{Application, Bitrate, Channels, Decoder, Encoder, Signal};
 use rtrb::{Consumer, Producer};
 
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
 
 const BITRATE: i32 = 32_000;
 const EXPECTED_LOSS: i32 = 7;
-const PACKET: usize = 400;
+pub(crate) const PACKET: usize = 80;
 const POLL: Duration = Duration::from_millis(1);
 const BACKLOG_FRAMES: usize = 4;
 
@@ -47,12 +47,23 @@ pub(crate) fn codec() -> Result<(Encoder, Decoder), VoiceError> {
         Encoder::new(RATE, Channels::Mono, Application::Voip).map_err(|_| VoiceError::Start)?;
     encoder
         .set_bitrate(Bitrate::Bits(BITRATE))
-        .and_then(|()| encoder.set_vbr(false))
+        .and_then(|()| encoder.set_vbr(true))
+        .and_then(|()| encoder.set_signal(Signal::Voice))
         .and_then(|()| encoder.set_inband_fec(true))
         .and_then(|()| encoder.set_packet_loss_perc(EXPECTED_LOSS))
         .map_err(|_| VoiceError::Start)?;
     let decoder = Decoder::new(RATE, Channels::Mono).map_err(|_| VoiceError::Start)?;
     Ok((encoder, decoder))
+}
+
+pub(crate) fn encode<'a>(
+    encoder: &mut Encoder,
+    samples: &[f32],
+    packet: &'a mut [u8; PACKET],
+) -> Option<&'a [u8]> {
+    let size = encoder.encode_float(samples, packet).ok()?;
+    opus::packet::pad(packet, size).ok()?;
+    Some(packet)
 }
 
 pub(crate) struct Ear {
@@ -186,8 +197,7 @@ impl Work {
                 self.to_codec.run(&self.raw)
             };
             if samples.len() == FRAME
-                && let Ok(size) = self.encoder.encode_float(samples, &mut packet)
-                && let Some(frame) = packet.get(..size)
+                && let Some(frame) = encode(&mut self.encoder, samples, &mut packet)
             {
                 send(frame);
             }

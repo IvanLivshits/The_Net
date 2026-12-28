@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, time::Duration};
 use crate::{
     FRAME, JITTER_FRAMES,
     jitter::{Jitter, Pulled},
-    worker::{Ear, codec},
+    worker::{Ear, PACKET, codec, encode},
 };
 
 const CEILING: usize = 20;
@@ -234,10 +234,10 @@ fn steady(millis: u64) -> Vec<(u64, u32)> {
     (0..millis / 10).map(|seq| (seq * 10, seq as u32)).collect()
 }
 
-struct Dice(u64);
+pub(super) struct Dice(pub(super) u64);
 
 impl Dice {
-    fn below(&mut self, limit: u64) -> u64 {
+    pub(super) fn below(&mut self, limit: u64) -> u64 {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -398,7 +398,7 @@ fn above_the_ceiling_late_packets_are_dropped_and_the_depth_does_not_pass_200_ms
     assert!(run.played().windows(2).all(|pair| pair[0] < pair[1]));
 }
 
-fn voiced(at: usize) -> f32 {
+pub(super) fn voiced(at: usize) -> f32 {
     let time = at as f32 / 48_000.0;
     (1..=12)
         .map(|part| (std::f32::consts::TAU * 140.0 * part as f32 * time).sin() / part as f32)
@@ -406,7 +406,7 @@ fn voiced(at: usize) -> f32 {
         * 0.25
 }
 
-fn loudness(samples: &[f32]) -> f32 {
+pub(super) fn loudness(samples: &[f32]) -> f32 {
     (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
@@ -425,9 +425,10 @@ fn the_first_frame_of_a_voice_comes_back_from_the_next_packet_and_not_from_a_gue
                     }
                 })
                 .collect();
-            let mut packet = [0_u8; 400];
-            let size = encoder.encode_float(&samples, &mut packet).unwrap();
-            packet[..size].to_vec()
+            let mut packet = [0_u8; PACKET];
+            encode(&mut encoder, &samples, &mut packet)
+                .unwrap()
+                .to_vec()
         })
         .collect();
     let heard = |how: &dyn Fn(&mut opus::Decoder, &mut [f32])| {
@@ -454,7 +455,7 @@ fn the_first_frame_of_a_voice_comes_back_from_the_next_packet_and_not_from_a_gue
         decoder.decode_float(&[], samples, false).unwrap();
     });
 
-    assert!(packets.iter().all(|packet| packet.len() == 40));
+    assert!(packets.iter().all(|packet| packet.len() == PACKET));
     assert!(whole > 0.05, "{whole}");
     assert!(recovered > whole * 0.7, "{recovered} {whole}");
     assert!(concealed < 0.005, "{concealed}");

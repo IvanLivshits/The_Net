@@ -11,6 +11,7 @@ use crate::{
 };
 
 mod buffer;
+mod codec;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SECOND: usize = RATE as usize;
@@ -102,7 +103,7 @@ fn the_tone_is_still_there_when_5_frames_of_100_are_lost() {
 }
 
 #[test]
-fn each_frame_has_40_bytes_for_a_tone_and_for_silence() {
+fn each_frame_has_80_bytes_for_a_tone_and_for_silence() {
     let line = line(0);
     after_a_second_of_sound(&line.heard);
     line.said.says(None);
@@ -115,7 +116,7 @@ fn each_frame_has_40_bytes_for_a_tone_and_for_silence() {
     }
 
     let sizes = line.sizes.lock().unwrap();
-    assert!(sizes.iter().all(|size| *size == 40), "{sizes:?}");
+    assert!(sizes.iter().all(|size| *size == 80), "{sizes:?}");
 }
 
 #[test]
