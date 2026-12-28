@@ -11,12 +11,14 @@ const LATE_AGAIN: Duration = Duration::from_millis(100);
 const SPARE: i64 = 2;
 
 const CEILING: usize = 20;
+pub(crate) const CONCEALED: usize = 6;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Pulled {
     Frame(Vec<u8>),
     Recovered(Vec<u8>),
     Missing,
+    Fading(usize),
     Wait,
 }
 
@@ -33,6 +35,7 @@ pub(crate) struct Jitter {
     next: u32,
     playing: bool,
     starved: bool,
+    concealed: usize,
     arrivals: VecDeque<Arrival>,
     grow: usize,
     skip: bool,
@@ -54,6 +57,7 @@ impl Jitter {
             next: 0,
             playing: false,
             starved: false,
+            concealed: 0,
             arrivals: VecDeque::new(),
             grow: 0,
             skip: false,
@@ -102,7 +106,7 @@ impl Jitter {
     pub(crate) fn pull(&mut self, now: Duration) -> Pulled {
         if !self.playing {
             if self.frames.len() < self.target {
-                return Pulled::Wait;
+                return self.fade();
             }
             self.start(now);
         }
@@ -123,7 +127,8 @@ impl Jitter {
         if frame.is_none() && self.frames.is_empty() {
             self.playing = false;
             self.starved = true;
-            return Pulled::Missing;
+            self.concealed = 0;
+            return self.fade();
         }
         self.next = self.next.wrapping_add(1);
         match (frame, self.frames.get(&self.next)) {
@@ -131,6 +136,14 @@ impl Jitter {
             (None, Some(following)) => Pulled::Recovered(following.clone()),
             (None, None) => Pulled::Missing,
         }
+    }
+
+    fn fade(&mut self) -> Pulled {
+        if !self.starved || self.concealed >= CONCEALED {
+            return Pulled::Wait;
+        }
+        self.concealed += 1;
+        Pulled::Fading(CONCEALED - self.concealed)
     }
 
     fn note(&mut self, seq: u32, now: Duration) {

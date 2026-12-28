@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, time::Duration};
 use crate::{
     FRAME, JITTER_FRAMES,
     jitter::{Jitter, Pulled},
-    worker::codec,
+    worker::{Ear, codec},
 };
 
 const CEILING: usize = 20;
@@ -79,20 +79,43 @@ fn a_frame_that_comes_after_its_turn_is_dropped_and_makes_the_buffer_deeper() {
 }
 
 #[test]
-fn an_empty_buffer_conceals_one_frame_and_then_fills_again_to_its_size() {
+fn an_empty_buffer_fades_while_it_fills_again_to_its_size() {
     let mut jitter = Jitter::new(2);
     jitter.push(1, frame(1), at(0));
     jitter.push(2, frame(2), at(1));
     jitter.pull(at(2));
     jitter.pull(at(12));
 
-    assert_eq!(jitter.pull(at(22)), Pulled::Missing);
-    assert_eq!(jitter.pull(at(32)), Pulled::Wait);
+    assert_eq!(jitter.pull(at(22)), Pulled::Fading(5));
+    assert_eq!(jitter.pull(at(32)), Pulled::Fading(4));
     jitter.push(5, frame(5), at(33));
-    assert_eq!(jitter.pull(at(42)), Pulled::Wait);
+    assert_eq!(jitter.pull(at(42)), Pulled::Fading(3));
     jitter.push(6, frame(6), at(43));
     assert_eq!(jitter.pull(at(52)), Pulled::Frame(frame(5)));
     assert_eq!(jitter.target(), 2);
+}
+
+#[test]
+fn an_empty_buffer_fades_for_6_frames_and_then_waits() {
+    let mut jitter = Jitter::new(2);
+    jitter.push(1, frame(1), at(0));
+    jitter.push(2, frame(2), at(1));
+    jitter.pull(at(2));
+    jitter.pull(at(12));
+
+    let pulled: Vec<Pulled> = (0..8).map(|turn| jitter.pull(at(22 + turn * 10))).collect();
+
+    let fading = [5, 4, 3, 2, 1, 0].map(Pulled::Fading);
+    assert_eq!(pulled[..6], fading);
+    assert_eq!(pulled[6..], [Pulled::Wait, Pulled::Wait]);
+}
+
+#[test]
+fn a_buffer_that_never_played_waits_and_does_not_fade() {
+    let mut jitter = Jitter::new(2);
+    jitter.push(1, frame(1), at(0));
+
+    assert_eq!(jitter.pull(at(5)), Pulled::Wait);
 }
 
 #[test]
@@ -143,7 +166,7 @@ impl Run {
                 let heard = match jitter.pull(at(now)) {
                     Pulled::Frame(frame) => Heard::Played(seq_of(&frame)),
                     Pulled::Recovered(_) => Heard::Recovered,
-                    Pulled::Missing => Heard::Concealed,
+                    Pulled::Missing | Pulled::Fading(_) => Heard::Concealed,
                     Pulled::Wait => Heard::Nothing,
                 };
                 pulls.push(Pull {
@@ -435,4 +458,406 @@ fn the_first_frame_of_a_voice_comes_back_from_the_next_packet_and_not_from_a_gue
     assert!(whole > 0.05, "{whole}");
     assert!(recovered > whole * 0.7, "{recovered} {whole}");
     assert!(concealed < 0.005, "{concealed}");
+}
+
+struct Before {
+    size: usize,
+    frames: BTreeMap<u32, Vec<u8>>,
+    next: u32,
+    playing: bool,
+}
+
+impl Before {
+    fn push(&mut self, seq: u32, frame: Vec<u8>) {
+        if self.playing && seq < self.next {
+            return;
+        }
+        self.frames.insert(seq, frame);
+        if self.frames.len() > self.size + 4 {
+            while self.frames.len() > self.size {
+                self.frames.pop_first();
+            }
+            self.start();
+        }
+    }
+
+    fn pull(&mut self) -> Pulled {
+        if !self.playing {
+            if self.frames.len() < self.size {
+                return Pulled::Wait;
+            }
+            self.start();
+        }
+        let frame = self.frames.remove(&self.next);
+        if frame.is_none() && self.frames.is_empty() {
+            self.playing = false;
+            return Pulled::Missing;
+        }
+        self.next = self.next.wrapping_add(1);
+        frame.map_or(Pulled::Missing, Pulled::Frame)
+    }
+
+    fn start(&mut self) {
+        if let Some(first) = self.frames.keys().next() {
+            self.next = *first;
+            self.playing = true;
+        }
+    }
+}
+
+trait Buffer {
+    fn take(&mut self, seq: u32, now: Duration);
+    fn give(&mut self, now: Duration) -> Pulled;
+    fn feeds_the_speaker_while_it_waits(&self) -> bool;
+    fn depth(&self) -> usize;
+}
+
+impl Buffer for Before {
+    fn take(&mut self, seq: u32, _: Duration) {
+        self.push(seq, frame(seq));
+    }
+
+    fn give(&mut self, _: Duration) -> Pulled {
+        self.pull()
+    }
+
+    fn feeds_the_speaker_while_it_waits(&self) -> bool {
+        false
+    }
+
+    fn depth(&self) -> usize {
+        self.size
+    }
+}
+
+impl Buffer for Jitter {
+    fn take(&mut self, seq: u32, now: Duration) {
+        self.push(seq, frame(seq), now);
+    }
+
+    fn give(&mut self, now: Duration) -> Pulled {
+        self.pull(now)
+    }
+
+    fn feeds_the_speaker_while_it_waits(&self) -> bool {
+        true
+    }
+
+    fn depth(&self) -> usize {
+        self.target()
+    }
+}
+
+const POLL: u64 = 48;
+const SAMPLES: u64 = 480;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Line {
+    waits: usize,
+    silent_millis: u64,
+    concealed: usize,
+    recovered: usize,
+    deepest: usize,
+    last: usize,
+    to_speaker_micros: u64,
+}
+
+fn line(
+    buffer: &mut impl Buffer,
+    (microphone, speaker, offset): (u64, u64, u64),
+    seconds: u64,
+    mut comes: impl FnMut(u32) -> bool,
+) -> Line {
+    let mut line = Line::default();
+    let (mut captured, mut seq, mut ring) = (0_u64, 0_u32, 0_u64);
+    let (mut silent, mut started, mut waiting) = (0_u64, false, false);
+    let (mut arrived, mut delays, mut frames) = (BTreeMap::new(), 0_u64, 0_u64);
+    for now in 0..seconds * 48_000 {
+        if now % microphone == 0 {
+            captured += microphone;
+        }
+        if now % POLL == 0 {
+            let time = Duration::from_micros(now * 1_000_000 / 48_000);
+            while captured >= SAMPLES {
+                captured -= SAMPLES;
+                if comes(seq) {
+                    arrived.insert(seq, now);
+                    buffer.take(seq, time);
+                }
+                seq += 1;
+            }
+            while ring < SAMPLES {
+                let pulled = buffer.give(time);
+                if pulled == Pulled::Wait {
+                    line.waits += usize::from(started && !waiting);
+                    waiting = true;
+                    if !buffer.feeds_the_speaker_while_it_waits() {
+                        break;
+                    }
+                    silent += if started { SAMPLES } else { 0 };
+                } else {
+                    started = true;
+                    waiting = false;
+                    if let Pulled::Frame(frame) = &pulled {
+                        delays += now - arrived[&seq_of(frame)] + ring;
+                        frames += 1;
+                    }
+                    line.concealed +=
+                        usize::from(matches!(pulled, Pulled::Missing | Pulled::Fading(_)));
+                    line.recovered += usize::from(matches!(pulled, Pulled::Recovered(_)));
+                }
+                ring += SAMPLES;
+            }
+            line.deepest = line.deepest.max(buffer.depth());
+        }
+        if now % speaker == offset {
+            if started {
+                silent += speaker.saturating_sub(ring);
+            }
+            ring = ring.saturating_sub(speaker);
+        }
+    }
+    line.silent_millis = silent / 48;
+    line.to_speaker_micros = delays * 1_000_000 / 48_000 / frames.max(1);
+    line.last = buffer.depth();
+    line
+}
+
+fn before() -> Before {
+    Before {
+        size: JITTER_FRAMES,
+        frames: BTreeMap::new(),
+        next: 0,
+        playing: false,
+    }
+}
+
+const PIECES: [(u64, u64, u64); 7] = [
+    (240, 240, 0),
+    (480, 480, 0),
+    (256, 256, 0),
+    (256, 256, 60),
+    (256, 256, 200),
+    (960, 256, 0),
+    (960, 256, 130),
+];
+
+#[test]
+fn with_the_pieces_of_a_real_device_and_10_percent_lost_the_buffer_never_waits() {
+    for pieces in PIECES {
+        let mut dice = Dice(11);
+        let old = line(&mut before(), pieces, 120, |_| dice.below(100) >= 10);
+        let mut dice = Dice(11);
+        let new = line(&mut Jitter::new(JITTER_FRAMES), pieces, 120, |_| {
+            dice.below(100) >= 10
+        });
+
+        eprintln!(
+            "pieces {pieces:?}, 10 % lost, 120 s:\n  before 3.2.3 {old:?}\n  now          {new:?}"
+        );
+        assert!(old.waits > 0);
+        assert_eq!((new.waits, new.silent_millis), (0, 0));
+        assert!(new.deepest <= if pieces.0 > SAMPLES { 3 } else { 2 });
+        assert_eq!(new.last, 2);
+        assert!(new.recovered > new.concealed * 3, "{new:?}");
+    }
+}
+
+#[test]
+fn with_the_pieces_of_a_real_device_a_clean_network_brings_no_wait_and_no_silence() {
+    for pieces in PIECES {
+        let old = line(&mut before(), pieces, 120, |_| true);
+        let new = line(&mut Jitter::new(JITTER_FRAMES), pieces, 120, |_| true);
+
+        eprintln!(
+            "pieces {pieces:?}, clean, 120 s:\n  before 3.2.3 {old:?}\n  now          {new:?}"
+        );
+        assert_eq!((new.waits, new.silent_millis), (0, 0));
+        if pieces.0 <= SAMPLES {
+            assert_eq!((new.concealed, new.deepest, new.last), (0, 2, 2));
+        } else {
+            assert!(new.deepest <= 3, "{new:?}");
+        }
+    }
+}
+
+#[test]
+fn two_packets_lost_in_a_row_bring_no_silence_and_the_depth_is_2_frames_a_second_later() {
+    let arrivals: Vec<(u64, u32)> = steady(3_000)
+        .into_iter()
+        .filter(|(_, seq)| !(100..102).contains(seq))
+        .collect();
+
+    let run = Run::of(&arrivals, 3_000);
+
+    let around: Vec<Heard> = run
+        .pulls
+        .iter()
+        .filter(|pull| (990..1_040).contains(&pull.at))
+        .map(|pull| pull.heard)
+        .collect();
+    eprintln!("two lost in a row: {around:?}");
+    assert_eq!(run.count(Heard::Nothing), 0);
+    assert_eq!(run.count(Heard::Concealed), 2);
+    assert!(run.pulls.iter().all(|pull| pull.target == 2));
+    let later = run.pulls.iter().find(|pull| pull.at >= 2_020).unwrap();
+    assert_eq!((later.target, later.held), (2, 1));
+    assert!(
+        run.waits().iter().all(|wait| *wait == 15),
+        "{:?}",
+        run.waits()
+    );
+}
+
+#[test]
+fn a_hole_of_200_ms_is_60_ms_of_fading_sound_then_silence_then_sound_with_no_click() {
+    let (mut encoder, decoder) = codec().unwrap();
+    let mut ear = Ear::new(decoder);
+    let hole = 100..120_u32;
+    let mut heard = Vec::new();
+    for seq in 0..300_u32 {
+        let samples: Vec<f32> = (0..FRAME)
+            .map(|at| voiced(seq as usize * FRAME + at))
+            .collect();
+        let mut packet = [0_u8; 400];
+        let size = encoder.encode_float(&samples, &mut packet).unwrap();
+        let now = at(u64::from(seq) * 10);
+        if !hole.contains(&seq) {
+            ear.take(seq, packet[..size].to_vec(), now);
+        }
+        heard.push(ear.give(now + at(5)));
+    }
+
+    let level: Vec<f32> = heard.iter().map(|frame| loudness(frame)).collect();
+    let step = |frames: &[[f32; FRAME]]| {
+        let flat: Vec<f32> = frames.iter().flatten().copied().collect();
+        flat.windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0_f32, f32::max)
+    };
+    let fading: Vec<usize> = (0..300)
+        .filter(|at| level[*at] > 0.0 && level[*at] < 0.1)
+        .collect();
+    let silent: Vec<usize> = (0..300)
+        .filter(|at| *at > 50 && level[*at] == 0.0)
+        .collect();
+    eprintln!(
+        "hole of 200 ms: sound {:.3}; frames {:?} fade {:?}; frames {} to {} are silence; first frame after it starts at {:.5} and has level {:.3}; largest step in steady sound {:.4}, around the hole {:.4}",
+        level[90],
+        (hole.start as usize - 1..hole.start as usize + 6).collect::<Vec<_>>(),
+        level[hole.start as usize - 1..hole.start as usize + 6]
+            .iter()
+            .map(|level| (level * 1000.0).round() / 1000.0)
+            .collect::<Vec<_>>(),
+        silent.first().unwrap(),
+        silent.last().unwrap(),
+        heard[silent.last().unwrap() + 1][0],
+        level[silent.last().unwrap() + 1],
+        step(&heard[50..95]),
+        step(&heard[95..130]),
+    );
+    let first = *silent.first().unwrap();
+    let last = *silent.last().unwrap();
+    assert_eq!(silent, (first..=last).collect::<Vec<_>>());
+    assert!((104..=107).contains(&first), "{first}");
+    assert!(
+        level[first - 6..first]
+            .windows(2)
+            .all(|pair| pair[1] < pair[0]),
+        "{fading:?}"
+    );
+    assert!(level[first - 1] < level[90] * 0.2);
+    assert!(heard[first - 1][FRAME - 1].abs() < 0.01);
+    assert!(heard[last + 1][0].abs() < 0.01);
+    assert!(level[last + 6] > level[last + 2]);
+    assert!(level[last + 20] > level[90] * 0.7, "{}", level[last + 20]);
+    assert!(step(&heard[95..130]) <= step(&heard[50..95]) * 1.1);
+}
+
+#[test]
+fn after_a_hole_of_200_ms_the_depth_is_what_it_was_and_a_frame_waits_as_long_as_before() {
+    let arrivals: Vec<(u64, u32)> = steady(3_000)
+        .into_iter()
+        .filter(|(_, seq)| !(100..120).contains(seq))
+        .collect();
+
+    let run = Run::of(&arrivals, 3_000);
+
+    let hole: Vec<Heard> = run
+        .pulls
+        .iter()
+        .filter(|pull| (1_000..1_230).contains(&pull.at))
+        .map(|pull| pull.heard)
+        .collect();
+    eprintln!(
+        "hole of 200 ms: {} concealed, {} of nothing, deepest {} frames, a frame waits {:?} ms after it",
+        run.count(Heard::Concealed),
+        run.count(Heard::Nothing),
+        run.deepest(),
+        run.waits().last().unwrap(),
+    );
+    assert_eq!(
+        hole.iter()
+            .filter(|heard| **heard == Heard::Concealed)
+            .count(),
+        6
+    );
+    assert_eq!(run.count(Heard::Concealed), 6);
+    assert_eq!(run.count(Heard::Nothing), 14);
+    assert!(run.pulls.iter().all(|pull| pull.target == 2));
+    assert!(
+        run.waits().iter().all(|wait| *wait == 15),
+        "{:?}",
+        run.waits()
+    );
+}
+
+#[test]
+fn packets_held_for_200_ms_make_the_buffer_as_deep_as_the_hold_and_no_deeper() {
+    let arrivals: Vec<(u64, u32)> = steady(30_000)
+        .into_iter()
+        .map(|(time, seq)| {
+            if (1_000..1_200).contains(&time) {
+                (1_200, seq)
+            } else {
+                (time, seq)
+            }
+        })
+        .collect();
+
+    let run = Run::of(&arrivals, 30_000);
+
+    eprintln!(
+        "held for 200 ms: deepest {} frames, {} concealed, {} of nothing, depth at the end {}",
+        run.deepest(),
+        run.count(Heard::Concealed),
+        run.count(Heard::Nothing),
+        run.pulls.last().unwrap().target,
+    );
+    assert!(run.deepest() <= 21, "{}", run.deepest());
+    assert_eq!(run.pulls.last().unwrap().target, 2);
+    assert_eq!(*run.waits().last().unwrap(), 15);
+}
+
+#[test]
+fn on_a_clean_network_with_pieces_of_256_samples_the_depth_is_exactly_2_frames_all_the_time() {
+    for offset in (0..256).step_by(16) {
+        let old = line(&mut before(), (256, 256, offset), 60, |_| true);
+        let new = line(
+            &mut Jitter::new(JITTER_FRAMES),
+            (256, 256, offset),
+            60,
+            |_| true,
+        );
+
+        assert_eq!((new.deepest, new.last), (2, 2), "{offset}");
+        assert_eq!((new.waits, new.concealed), (0, 0), "{offset}");
+        if offset % 64 == 0 {
+            eprintln!(
+                "pieces of 256, speaker {offset} samples after the microphone: from the arrival to the speaker {:.1} ms before, {:.1} ms now",
+                old.to_speaker_micros as f64 / 1000.0,
+                new.to_speaker_micros as f64 / 1000.0,
+            );
+        }
+    }
 }

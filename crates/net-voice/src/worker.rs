@@ -13,7 +13,7 @@ use rtrb::{Consumer, Producer};
 
 use crate::{
     FRAME, JITTER_FRAMES, Lost, RATE, VoiceError,
-    jitter::{Jitter, Pulled},
+    jitter::{CONCEALED, Jitter, Pulled},
     resample::Rate,
 };
 
@@ -22,6 +22,21 @@ const EXPECTED_LOSS: i32 = 7;
 const PACKET: usize = 400;
 const POLL: Duration = Duration::from_millis(1);
 const BACKLOG_FRAMES: usize = 4;
+
+pub(crate) fn part(left: usize, of: usize) -> f32 {
+    let scale = |count: usize| f32::from(u8::try_from(count).unwrap_or(u8::MAX));
+    (scale(left) / scale(of).max(1.0)).min(1.0)
+}
+
+pub(crate) fn ramp(samples: &mut [f32], from: f32, to: f32) {
+    let count = samples.iter().fold(0.0_f32, |count, _| count + 1.0);
+    let step = (to - from) / count.max(1.0);
+    let mut gain = from;
+    for sample in samples {
+        gain += step;
+        *sample *= gain;
+    }
+}
 
 fn frames_of(rate: u32, frames: usize) -> usize {
     usize::try_from(rate / 100).map_or(FRAME, |frame| frame * frames)
@@ -40,6 +55,57 @@ pub(crate) fn codec() -> Result<(Encoder, Decoder), VoiceError> {
     Ok((encoder, decoder))
 }
 
+pub(crate) struct Ear {
+    decoder: Decoder,
+    jitter: Jitter,
+    gain: f32,
+    heard: bool,
+}
+
+impl Ear {
+    pub(crate) fn new(decoder: Decoder) -> Self {
+        Self {
+            decoder,
+            jitter: Jitter::new(JITTER_FRAMES),
+            gain: 1.0,
+            heard: false,
+        }
+    }
+
+    pub(crate) fn take(&mut self, seq: u32, frame: Vec<u8>, now: Duration) {
+        self.jitter.push(seq, frame, now);
+    }
+
+    pub(crate) fn give(&mut self, now: Duration) -> [f32; FRAME] {
+        let mut samples = [0.0_f32; FRAME];
+        let (decoded, gain) = match self.jitter.pull(now) {
+            Pulled::Wait => {
+                if self.heard {
+                    self.gain = 0.0;
+                }
+                return samples;
+            }
+            Pulled::Frame(frame) => (self.decoder.decode_float(&frame, &mut samples, false), 1.0),
+            Pulled::Recovered(following) => (
+                self.decoder.decode_float(&following, &mut samples, true),
+                1.0,
+            ),
+            Pulled::Missing => (self.decoder.decode_float(&[], &mut samples, false), 1.0),
+            Pulled::Fading(left) => (
+                self.decoder.decode_float(&[], &mut samples, false),
+                part(left, CONCEALED),
+            ),
+        };
+        if decoded.is_err() {
+            samples = [0.0; FRAME];
+        }
+        ramp(&mut samples, self.gain, gain);
+        self.gain = gain;
+        self.heard = true;
+        samples
+    }
+}
+
 pub(crate) struct Work {
     capture: Consumer<f32>,
     playback: Producer<f32>,
@@ -54,8 +120,7 @@ pub(crate) struct Work {
     to_speaker: Rate,
     raw: Vec<f32>,
     encoder: Encoder,
-    decoder: Decoder,
-    jitter: Jitter,
+    ear: Ear,
 }
 
 impl Work {
@@ -80,8 +145,7 @@ impl Work {
             to_speaker: Rate::from_frames(RATE, speaker, FRAME)?,
             raw: Vec::new(),
             encoder,
-            decoder,
-            jitter: Jitter::new(JITTER_FRAMES),
+            ear: Ear::new(decoder),
         })
     }
 
@@ -94,7 +158,7 @@ impl Work {
             self.say(&mut send);
             while let Ok((at, seq, frame)) = self.frames.try_recv() {
                 let at = at.saturating_duration_since(self.started);
-                self.jitter.push(seq, frame, at);
+                self.ear.take(seq, frame, at);
             }
             self.play();
             thread::sleep(POLL);
@@ -131,19 +195,8 @@ impl Work {
     }
 
     fn play(&mut self) {
-        let mut samples = [0.0_f32; FRAME];
         while self.held() < self.playout {
-            let decoded = match self.jitter.pull(self.started.elapsed()) {
-                Pulled::Wait => return,
-                Pulled::Frame(frame) => self.decoder.decode_float(&frame, &mut samples, false),
-                Pulled::Recovered(following) => {
-                    self.decoder.decode_float(&following, &mut samples, true)
-                }
-                Pulled::Missing => self.decoder.decode_float(&[], &mut samples, false),
-            };
-            if decoded.is_err() {
-                samples = [0.0; FRAME];
-            }
+            let samples = self.ear.give(self.started.elapsed());
             for sample in self.to_speaker.run(&samples) {
                 let _ = self.playback.push(*sample);
             }
