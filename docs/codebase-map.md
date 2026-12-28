@@ -34,7 +34,7 @@ crates/net-cli    the `net` binary: a thin shell over net-core. Parses arguments
                   `net-core/relay`. The relay server itself is in net-core.
                   ~6k lines of code, ~11k of tests.
 crates/net-voice  the sound of a call: the sound devices (`system.rs`, cpal), Opus and
-                  the worker thread (`worker.rs`), the fixed jitter buffer (`jitter.rs`),
+                  the worker thread (`worker.rs`), the jitter buffer that follows the network (`jitter.rs`),
                   the change of rate for a device that does not run at 48 kHz
                   (`resample.rs`, rubato),
                   the devices in memory for tests (`memory.rs`, debug build only). It
@@ -325,7 +325,8 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   `chains.rs` (several nodes in one process, each step uses what the step before it
   made), `public_services.rs` (the choice for the public services) and
   `own_relay_spike.rs` (endpoints of iroh on a relay of localhost).
-- `crates/net-voice/src/tests.rs`: the jitter buffer, and a tone through the codec with
+- `crates/net-voice/src/tests/buffer.rs`: the jitter buffer with a given clock and made-up arrival times, and the recovery of a lost frame.
+- `crates/net-voice/src/tests.rs`: a tone through the codec with
   the devices in memory.
 - `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests.
 - `app/ui/src/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app. `tests/calls.rs`
