@@ -24,6 +24,7 @@ use crate::{
 
 mod calls;
 mod friends;
+mod numbers;
 mod shared;
 mod sound;
 mod state;
@@ -33,17 +34,19 @@ use calls::CallDesk;
 pub use calls::CallView;
 use friends::Friends;
 pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
+#[cfg(test)]
+pub use numbers::NumbersView;
 pub use shared::JoinPlace;
 #[cfg(test)]
 pub use sound::Listed;
 use sound::SoundDesk;
 pub use sound::SoundView;
-pub use state::NodeState;
 use state::state_runs;
+pub use state::{NodeState, sentence};
 pub(crate) use state::{message_for, message_of, relay_message, state_of};
 #[cfg(test)]
 pub use window::call_window;
-pub use window::{CallWindow, WIDTH as CALL_WINDOW_WIDTH};
+pub use window::{CallTold, CallWindow, WIDTH as CALL_WINDOW_WIDTH};
 
 const OUTCOME_TIMEOUT: Duration = Duration::from_secs(30);
 const NO_OUTCOME: &str = "The result of the pairing is not known. Look at the new device.";
@@ -168,6 +171,7 @@ struct Inner {
     calls: CallDesk,
     sound: SoundDesk,
     window: window::WindowDesk,
+    numbers: numbers::NumbersDesk,
 }
 
 pub struct Session {
@@ -204,16 +208,6 @@ pub fn told(error: &Error, side: PairSide) -> String {
         Error::PairRefused(reason) | Error::PairFailed(reason) => reason.explain(side),
         other => sentence(&other.to_string()),
     }
-}
-
-pub fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    let Some(first) = chars.next() else {
-        return String::new();
-    };
-    let rest = chars.as_str();
-    let end = if rest.ends_with('.') { "" } else { "." };
-    format!("{}{rest}{end}", first.to_uppercase())
 }
 
 async fn blocking<T: Send + 'static>(
@@ -255,6 +249,7 @@ impl Session {
                 calls: CallDesk::default(),
                 sound: SoundDesk::default(),
                 window: window::WindowDesk::default(),
+                numbers: numbers::NumbersDesk::default(),
             }),
         })
     }

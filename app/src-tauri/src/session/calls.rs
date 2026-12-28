@@ -4,7 +4,7 @@ use std::{
 };
 
 use net_core::{
-    Call, CallEnd, CallSender, Calls, Error, MicrophoneNotice, Node, PersonId, Route, SoundFallback,
+    Call, CallEnd, CallSender, Calls, Error, MicrophoneNotice, Node, PersonId, SoundFallback,
 };
 use net_voice::{Devices, Microphone, Voice, VoiceError};
 use serde::Serialize;
@@ -14,7 +14,9 @@ use tokio::{
     task::{JoinHandle, spawn_blocking},
 };
 
-use super::{AppEvent, NO_NODE, Session, friends::person_of, now, sentence, sound::chosen};
+use super::{
+    AppEvent, NO_NODE, Session, friends::person_of, now, numbers::second, sentence, sound::chosen,
+};
 
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -35,8 +37,9 @@ pub enum CallView {
         name: Option<String>,
         since: u64,
         muted: bool,
-        route: Option<&'static str>,
-        ms: Option<u64>,
+        line: &'static str,
+        trouble: Option<&'static str>,
+        delay: Option<String>,
         microphone: Option<&'static str>,
         devices: Option<&'static str>,
     },
@@ -80,18 +83,6 @@ pub(super) struct CallDesk {
     placing: Option<JoinHandle<()>>,
     taking: Option<JoinHandle<()>>,
     runtime: Option<Handle>,
-}
-
-fn path(call: &Call) -> (Option<&'static str>, Option<u64>) {
-    let route = call.route().map(|route| match route {
-        Route::Direct(_) => "direct",
-        Route::Relay(_) => "relay",
-        _ => "other",
-    });
-    let ms = call
-        .rtt()
-        .map(|rtt| rtt.as_millis().try_into().unwrap_or(u64::MAX));
-    (route, ms)
 }
 
 fn microphone(voice: &Voice) -> Option<&'static str> {
@@ -188,7 +179,8 @@ impl Session {
     async fn open_sound(
         &self,
         sender: CallSender,
-    ) -> Result<(Arc<Voice>, oneshot::Receiver<()>), String> {
+    ) -> Result<(Arc<Voice>, oneshot::Receiver<()>, bool), String> {
+        let (numbers, noted) = std::sync::mpsc::channel();
         let devices = self.sound();
         {
             let mut inner = self.inner();
@@ -204,6 +196,7 @@ impl Session {
         let (lost, device_lost) = oneshot::channel();
         let started = spawn_blocking(move || {
             let choice = choice.sound_choice().unwrap_or_default();
+            let _ = numbers.send(choice.call_numbers);
             Voice::start_on(
                 &*devices,
                 &chosen(&choice),
@@ -223,7 +216,7 @@ impl Session {
             Err(_) => return Err(sentence(&VoiceError::Start.to_string())),
         };
         self.inner().calls.voice = Some(Arc::clone(&voice));
-        Ok((voice, device_lost))
+        Ok((voice, device_lost, noted.try_recv().unwrap_or(false)))
     }
 
     async fn close_sound(&self, voice: Option<Arc<Voice>>) {
@@ -299,6 +292,7 @@ impl Session {
             let _ = task.await;
         }
         self.close_sound(None).await;
+        self.numbers_end();
         if let CallView::Calling { person }
         | CallView::Incoming { person, .. }
         | CallView::Talking { person, .. } = view
@@ -392,7 +386,7 @@ async fn talk(
     let Some(opening) = session.upgrade() else {
         return;
     };
-    let (voice, mut device_lost) = match opening.open_sound(call.sender()).await {
+    let (voice, mut device_lost, numbers) = match opening.open_sound(call.sender()).await {
         Ok(opened) => opened,
         Err(text) => {
             call.hang_up();
@@ -401,26 +395,32 @@ async fn talk(
         }
     };
     let name = opening.friend_name(&person);
-    drop(opening);
     let since = now();
-    let showing = |call: &Call| {
-        let (route, ms) = path(call);
+    let counted = |call: &Call| second(call.rtt(), call.route(), voice.numbers());
+    let mut first = Some(opening.numbers_start(numbers, counted(&call)));
+    drop(opening);
+    let mut showing = |call: &Call| {
         if let Some(session) = session.upgrade() {
+            let words = match first.take() {
+                Some(first) => first,
+                None => session.numbers_second(counted(call)),
+            };
             let muted = session.inner().calls.muted;
             session.show(CallView::Talking {
                 person: person.clone(),
                 name: name.clone(),
                 since,
                 muted,
-                route,
-                ms,
+                line: words.line,
+                trouble: words.trouble,
+                delay: words.delay,
                 microphone: heard(&voice, muted),
                 devices: fallback(&voice),
             });
         }
     };
     showing(&call);
-    let mut looking = tokio::time::interval(LOOK);
+    let mut looking = tokio::time::interval_at(tokio::time::Instant::now() + LOOK, LOOK);
     let end = loop {
         tokio::select! {
             frame = call.recv() => {
@@ -442,6 +442,7 @@ async fn talk(
     };
     if let Some(session) = session.upgrade() {
         session.close_sound(Some(voice)).await;
+        session.numbers_end();
         session.end_call(person, &end);
     }
 }

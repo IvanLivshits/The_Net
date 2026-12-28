@@ -993,3 +993,83 @@ body {
   background: color-mix(in srgb, var(--ink) 16%, transparent);
   box-shadow: inset 0 2px 0 color-mix(in srgb, var(--ink) 35%, transparent);
 }
+
+.numbers {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.numbers-top {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  height: 44px;
+}
+
+.numbers-cell {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.numbers-label,
+.numbers-minute {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.numbers-now {
+  font-family: var(--mono);
+  font-size: 22px;
+  line-height: 28px;
+}
+
+.numbers-value {
+  font-family: var(--mono);
+  font-size: 15px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.graph {
+  display: block;
+  width: 100%;
+  height: 56px;
+  margin: 8px 0 10px;
+  border: var(--line) solid var(--muted);
+  border-radius: var(--radius);
+}
+
+.graph-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.numbers-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  height: 36px;
+}
+
+.sound-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 12px;
+  cursor: pointer;
+}
+
+.sound-switch input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+}

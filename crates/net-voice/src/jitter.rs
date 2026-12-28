@@ -31,7 +31,7 @@ struct Arrival {
 pub(crate) struct Jitter {
     floor: usize,
     target: usize,
-    frames: BTreeMap<u32, Vec<u8>>,
+    frames: BTreeMap<u32, (Duration, Vec<u8>)>,
     next: u32,
     playing: bool,
     starved: bool,
@@ -42,6 +42,8 @@ pub(crate) struct Jitter {
     troubled: Option<Duration>,
     since: Duration,
     lowered: Duration,
+    waited: Duration,
+    latest: Duration,
 }
 
 fn micros(time: Duration) -> i64 {
@@ -64,6 +66,8 @@ impl Jitter {
             troubled: None,
             since: Duration::ZERO,
             lowered: Duration::ZERO,
+            waited: Duration::ZERO,
+            latest: Duration::ZERO,
         }
     }
 
@@ -94,7 +98,7 @@ impl Jitter {
         if self.playing && seq < self.next {
             return;
         }
-        self.frames.insert(seq, frame);
+        self.frames.insert(seq, (now, frame));
         if self.frames.len() > (self.target + SLACK).min(CEILING) {
             while self.frames.len() > self.target {
                 self.frames.pop_first();
@@ -132,8 +136,11 @@ impl Jitter {
         }
         self.next = self.next.wrapping_add(1);
         match (frame, self.frames.get(&self.next)) {
-            (Some(frame), _) => Pulled::Frame(frame),
-            (None, Some(following)) => Pulled::Recovered(following.clone()),
+            (Some((came, frame)), _) => {
+                self.waited = now.saturating_sub(came);
+                Pulled::Frame(frame)
+            }
+            (None, Some((_, following))) => Pulled::Recovered(following.clone()),
             (None, None) => Pulled::Missing,
         }
     }
@@ -146,14 +153,28 @@ impl Jitter {
         Pulled::Fading(CONCEALED - self.concealed)
     }
 
+    pub(crate) fn waited(&self) -> Duration {
+        self.waited
+    }
+
+    pub(crate) fn latest(&self) -> Duration {
+        self.latest
+    }
+
     fn note(&mut self, seq: u32, now: Duration) {
         let ahead = self.playing.then(|| i64::from(seq) - i64::from(self.next));
+        let offset = micros(now) - i64::from(seq) * FRAME_MICROS;
+        self.forget(now);
+        let earliest = self.arrivals.iter().map(|arrival| arrival.offset).min();
+        let late = earliest.map_or(0, |earliest| offset.saturating_sub(earliest));
+        self.latest = self
+            .latest
+            .max(Duration::from_micros(u64::try_from(late).unwrap_or(0)));
         self.arrivals.push_back(Arrival {
             at: now,
-            offset: micros(now) - i64::from(seq) * FRAME_MICROS,
+            offset,
             ahead,
         });
-        self.forget(now);
     }
 
     fn forget(&mut self, now: Duration) {

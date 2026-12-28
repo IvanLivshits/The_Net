@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use super::{CallView, Session};
+use serde::Serialize;
+
+use super::{CallView, Session, numbers::NumbersView};
 
 pub const WIDTH: u32 = 360;
 const INCOMING: u32 = 176;
@@ -8,6 +10,7 @@ const TALKING: u32 = 148;
 const NOTE_GAP: u32 = 10;
 const NOTE_LINE: u32 = 20;
 const NOTE_LETTERS: usize = 40;
+const NUMBERS: u32 = 170;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallWindow {
@@ -15,7 +18,14 @@ pub struct CallWindow {
 }
 
 pub type WindowHook = Arc<dyn Fn(Option<CallWindow>) + Send + Sync>;
-pub type CallSink = Arc<dyn Fn(CallView) + Send + Sync>;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallTold {
+    Call { call: CallView },
+    Numbers { numbers: Option<NumbersView> },
+}
+
+pub type CallSink = Arc<dyn Fn(CallTold) + Send + Sync>;
 
 pub(super) struct WindowDesk {
     main_in_focus: bool,
@@ -40,24 +50,25 @@ fn lines(sentence: &str) -> u32 {
     u32::try_from(letters).unwrap_or(u32::MAX)
 }
 
-pub fn call_window(view: &CallView, main_in_focus: bool) -> Option<CallWindow> {
+pub fn call_window(view: &CallView, main_in_focus: bool, numbers: bool) -> Option<CallWindow> {
     if main_in_focus {
         return None;
     }
     match view {
         CallView::Incoming { .. } => Some(CallWindow { height: INCOMING }),
         CallView::Talking {
+            trouble,
             microphone,
             devices,
             ..
         } => {
-            let note: u32 = [microphone, devices]
+            let note: u32 = [trouble, microphone, devices]
                 .into_iter()
                 .flatten()
                 .map(|sentence| NOTE_GAP + lines(sentence).saturating_mul(NOTE_LINE))
                 .sum();
             Some(CallWindow {
-                height: TALKING + note,
+                height: TALKING + note + if numbers { NUMBERS } else { 0 },
             })
         }
         _ => None,
@@ -85,21 +96,37 @@ impl Session {
             inner.window.watch = Some(Arc::clone(&sink));
             inner.calls.view.clone()
         };
-        sink(view);
+        sink(CallTold::Call { call: view });
+        if let Some(numbers) = self.numbers_now() {
+            sink(CallTold::Numbers {
+                numbers: Some(numbers),
+            });
+        }
     }
 
     pub(super) fn tell_call_window(&self, view: &CallView) {
         let watch = self.inner().window.watch.clone();
         if let Some(watch) = watch {
-            watch(view.clone());
+            watch(CallTold::Call { call: view.clone() });
         }
         self.place_call_window();
     }
 
-    fn place_call_window(&self) {
+    pub(super) fn tell_call_numbers(&self, numbers: Option<NumbersView>) {
+        let watch = self.inner().window.watch.clone();
+        if let Some(watch) = watch {
+            watch(CallTold::Numbers { numbers });
+        }
+    }
+
+    pub(super) fn place_call_window(&self) {
         let (hook, wanted) = {
             let mut inner = self.inner();
-            let wanted = call_window(&inner.calls.view, inner.window.main_in_focus);
+            let wanted = call_window(
+                &inner.calls.view,
+                inner.window.main_in_focus,
+                inner.numbers.on,
+            );
             if wanted == inner.window.asked {
                 return;
             }

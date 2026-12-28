@@ -66,7 +66,24 @@ export type SoundView = {
   microphone: string | null;
   speaker: string | null;
   not_there: string;
+  numbers: boolean;
+  numbers_label: string;
+  copy_label: string;
+  copied: string;
 };
+
+export type NumbersView = {
+  label: string;
+  now: string;
+  minute: string;
+  graph: (number | null)[];
+  graph_text: string;
+  values: { label: string; value: string }[];
+};
+
+export type CallTold =
+  | { kind: "call"; call: CallView }
+  | { kind: "numbers"; numbers: NumbersView | null };
 
 export type CallView =
   | { kind: "none" }
@@ -78,8 +95,9 @@ export type CallView =
       name: string | null;
       since: number;
       muted: boolean;
-      route: "direct" | "relay" | "other" | null;
-      ms: number | null;
+      line: string;
+      trouble: string | null;
+      delay: string | null;
       microphone: string | null;
       devices: string | null;
     }
@@ -228,15 +246,26 @@ export const callDismiss = () => tell<null>("call_dismiss");
 export const callMute = (muted: boolean) => tell<null>("call_mute", { muted });
 export const mainShow = () => tell<null>("main_show");
 
-export function callWatch(onCall: (call: CallView) => void): void {
-  const channel = new Channel<CallView>();
-  channel.onmessage = onCall;
+export function callWatch(
+  onCall: (call: CallView) => void,
+  onNumbers: (numbers: NumbersView | null) => void,
+): void {
+  const channel = new Channel<CallTold>();
+  channel.onmessage = (told) => {
+    if (told.kind === "call") {
+      onCall(told.call);
+    } else {
+      onNumbers(told.numbers);
+    }
+  };
   void invoke("call_watch", { channel });
 }
 
 export const soundView = () => tell<SoundView>("sound_view");
 export const soundChoose = (microphone: boolean, id: string | null) =>
   tell<SoundView>("sound_choose", { microphone, id });
+export const numbersSet = (on: boolean) => tell<SoundView>("numbers_set", { on });
+export const numbersText = () => tell<string>("numbers_text");
 export const soundTest = () => tell<string | null>("sound_test");
 export const soundOpen = () => tell<null>("sound_open");
 export const soundClose = () => tell<null>("sound_close");

@@ -136,8 +136,9 @@ function talk(changed: Partial<Extract<CallView, { kind: "talking" }>>): CallVie
     name: "Bob",
     since: NOW,
     muted: false,
-    route: "direct",
-    ms: 12,
+    line: "Good connection, direct",
+    trouble: null,
+    delay: null,
     microphone: null,
     devices: null,
     ...changed,
@@ -355,7 +356,10 @@ describe("the screens of the friends, by clicks and typing", () => {
   it("show the wait for the friend after 'They match', and the sentence of a name that is refused", async () => {
     let confirm: (answered: Told<FriendAnswered>) => void = () => undefined;
     const answers: Promise<Told<FriendAnswered>>[] = [
-      Promise.resolve({ ok: false, text: "The name of a friend is not valid: the name is empty." }),
+      Promise.resolve({
+        ok: false,
+        text: "The name of a friend is not valid: the name is empty.",
+      }),
       new Promise((resolve) => {
         confirm = resolve;
       }),
@@ -378,7 +382,10 @@ describe("the screens of the friends, by clicks and typing", () => {
 
     fake.state.friends = [friend(BOB, "Bob")];
     await act(async () =>
-      confirm({ ok: true, value: { kind: "added", friend: friend(BOB, "Bob") } }),
+      confirm({
+        ok: true,
+        value: { kind: "added", friend: friend(BOB, "Bob") },
+      }),
     );
     onTheList();
     expect(rows()).toEqual([["Bob", "Not pinged yet"]]);
@@ -480,8 +487,19 @@ describe("the screens of the friends, by clicks and typing", () => {
     fake.state.friends = [friend(BOB, "Bob"), friend(CAROL, "Carol")];
     fake.state.ping = (person) =>
       person === BOB
-        ? { ok: true, value: { answered: true, ms: 42, text: "Answered in 42 ms", at: NOW } }
-        : { ok: true, value: { answered: false, ms: null, text: "No answer", at: NOW } };
+        ? {
+            ok: true,
+            value: {
+              answered: true,
+              ms: 42,
+              text: "Answered in 42 ms",
+              at: NOW,
+            },
+          }
+        : {
+            ok: true,
+            value: { answered: false, ms: null, text: "No answer", at: NOW },
+          };
     await open();
     expect(rows()).toEqual([
       ["Bob", "Not pinged yet"],
@@ -556,7 +574,10 @@ describe("the screens of the friends, by clicks and typing", () => {
       fake.state.friends = fake.state.friends.map((row) =>
         row.person === person ? { ...row, note: null } : row,
       );
-      return { ok: true, value: { answered: true, ms: 42, text: "Answered in 42 ms", at: NOW } };
+      return {
+        ok: true,
+        value: { answered: true, ms: 42, text: "Answered in 42 ms", at: NOW },
+      };
     };
     await open();
     const note = (name: string) => row(name).querySelector('[role="note"]');
@@ -620,7 +641,10 @@ describe("the call bar", () => {
 
   it("shows who calls, and accepts or declines with one click", async () => {
     await open();
-    await told({ kind: "call", call: { kind: "incoming", person: BOB, name: "Bob" } });
+    await told({
+      kind: "call",
+      call: { kind: "incoming", person: BOB, name: "Bob" },
+    });
     expect(line()).toBe("Bob calls you");
     expect(barButtons()).toEqual(["Accept", "Decline"]);
 
@@ -630,13 +654,14 @@ describe("the call bar", () => {
     expect(callsOf("call_answer")).toEqual(["call_answer true", "call_answer false"]);
   });
 
-  it("shows the path and the delay of a call, mutes, and hangs up", async () => {
+  it("shows the words of a call and no number, mutes, and hangs up", async () => {
     await open();
     await told({
       kind: "call",
       call: talk({}),
     });
-    expect(line()).toBe("In a call with Bob. Direct connection, 12 ms there and back");
+    expect(line()).toBe("In a call with Bob. Good connection, direct");
+    expect(line()).not.toMatch(/[0-9]/);
     expect(barButtons()).toEqual(["Mute", "Hang up"]);
 
     await click("Mute", bar());
@@ -648,9 +673,34 @@ describe("the call bar", () => {
 
     await told({
       kind: "call",
-      call: talk({ route: "relay", ms: null }),
+      call: talk({
+        line: "Good connection, through a relay",
+        delay: "12 ms there and back",
+      }),
     });
-    expect(line()).toBe("In a call with Bob. Through a relay");
+    expect(line()).toBe(
+      "In a call with Bob. Good connection, through a relay, 12 ms there and back",
+    );
+
+    await told({
+      kind: "call",
+      call: talk({
+        line: "Through a relay",
+        trouble: "The network loses sound now.",
+        delay: "12 ms there and back",
+      }),
+    });
+    expect(line()).toBe(
+      "In a call with Bob. Through a relay, 12 ms there and back. The network loses sound now.",
+    );
+    await told({
+      kind: "call",
+      call: talk({
+        line: "",
+        trouble: "The network is slow now: the sound comes late.",
+      }),
+    });
+    expect(line()).toBe("In a call with Bob. The network is slow now: the sound comes late.");
 
     await click("Hang up", bar());
     expect(callsOf("call_hang_up")).toEqual(["call_hang_up"]);
@@ -680,7 +730,7 @@ describe("the call bar", () => {
 
     await talking("The microphone does not work.");
     expect(note()).toBe("The microphone does not work.");
-    expect(line()).toBe("In a call with Bob. Direct connection, 12 ms there and back");
+    expect(line()).toBe("In a call with Bob. Good connection, direct");
     expect(barButtons()).toEqual(["Mute", "Hang up"]);
 
     await talking("The microphone gives no sound.");

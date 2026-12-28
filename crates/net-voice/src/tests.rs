@@ -13,6 +13,7 @@ use rtrb::RingBuffer;
 use crate::{
     Consumer, FRAME, Level, Lost, Producer, RATE, RING, Voice,
     memory::{Memory, level, level_at},
+    numbers::Counts,
     resample::Rate,
     worker::Work,
 };
@@ -20,6 +21,7 @@ use crate::{
 mod buffer;
 mod codec;
 mod microphone;
+mod numbers;
 mod sound;
 
 const LIMIT: Duration = Duration::from_secs(10);
@@ -271,6 +273,7 @@ struct Side {
     played: Vec<f32>,
     muted: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
+    counts: Counts,
     _frames: Sender<(Instant, u32, Vec<u8>)>,
 }
 
@@ -281,13 +284,14 @@ impl Side {
         let (frames, arriving) = channel();
         let (muted, silent) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
         let signs = (Arc::default(), Arc::clone(&muted), Lost::default());
+        let counts = Counts::default();
         Self {
             work: Work::new(
                 (capture, playback),
                 (rate, rate),
                 arriving,
                 signs,
-                (Arc::clone(&silent), Level::default()),
+                (Arc::clone(&silent), Level::default(), counts.clone()),
             )
             .unwrap(),
             muted,
@@ -298,6 +302,7 @@ impl Side {
             ticks: 0,
             at: 0,
             played: Vec::new(),
+            counts,
             _frames: frames,
         }
     }
@@ -319,7 +324,11 @@ impl Side {
     }
 }
 
-fn mouth_to_ear((says_at, hears_at): (u32, u32), speaker_after: u64) -> u64 {
+fn mouth_to_ear(rates: (u32, u32), speaker_after: u64) -> u64 {
+    mouth_to_ear_and_the_wait(rates, speaker_after).0
+}
+
+fn mouth_to_ear_and_the_wait((says_at, hears_at): (u32, u32), speaker_after: u64) -> (u64, u64) {
     let (mut says, mut hears) = (Side::new(says_at), Side::new(hears_at));
     let tone_from = u64::from(says_at) / 2;
     let mut seq = 0_u32;
@@ -345,7 +354,11 @@ fn mouth_to_ear((says_at, hears_at): (u32, u32), speaker_after: u64) -> u64 {
         .iter()
         .position(|sample| sample.abs() > 0.05)
         .unwrap() as u64;
-    first * 1_000_000 / u64::from(hears_at) - tone_from * 1_000_000 / u64::from(says_at)
+    let counts = hears.counts.get();
+    let waited = counts.waited.as_micros() as u64 / counts.played.max(1);
+    let delay =
+        first * 1_000_000 / u64::from(hears_at) - tone_from * 1_000_000 / u64::from(says_at);
+    (delay, waited)
 }
 
 #[test]

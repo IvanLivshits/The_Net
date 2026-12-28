@@ -14,6 +14,7 @@ use rtrb::{Consumer, Producer};
 use crate::{
     FRAME, JITTER_FRAMES, Level, Lost, Peaks, RATE, VoiceError,
     jitter::{CONCEALED, Jitter, Pulled},
+    numbers::{Counts, FRAME_TIME, own_path},
     resample::Rate,
 };
 
@@ -61,15 +62,17 @@ pub(crate) struct Ear {
     jitter: Jitter,
     gain: f32,
     heard: bool,
+    counts: Counts,
 }
 
 impl Ear {
-    pub(crate) fn new(decoder: Decoder) -> Self {
+    pub(crate) fn new(decoder: Decoder, counts: Counts) -> Self {
         Self {
             decoder,
             jitter: Jitter::new(JITTER_FRAMES),
             gain: 1.0,
             heard: false,
+            counts,
         }
     }
 
@@ -79,7 +82,9 @@ impl Ear {
 
     pub(crate) fn give(&mut self, now: Duration) -> [f32; FRAME] {
         let mut samples = [0.0_f32; FRAME];
-        let (decoded, gain) = match self.jitter.pull(now) {
+        let pulled = self.jitter.pull(now);
+        self.count(&pulled);
+        let (decoded, gain) = match pulled {
             Pulled::Wait => {
                 if self.heard {
                     self.gain = 0.0;
@@ -107,6 +112,27 @@ impl Ear {
     }
 }
 
+impl Ear {
+    fn count(&self, pulled: &Pulled) {
+        let (waited, latest, heard) = (self.jitter.waited(), self.jitter.latest(), self.heard);
+        self.counts.change(|numbers| {
+            numbers.latest = latest;
+            match pulled {
+                Pulled::Frame(_) => {
+                    numbers.played += 1;
+                    numbers.waited = numbers.waited.saturating_add(waited);
+                }
+                Pulled::Recovered(_) => numbers.recovered += 1,
+                Pulled::Missing | Pulled::Fading(_) => numbers.concealed += 1,
+                Pulled::Wait if heard => {
+                    numbers.silence = numbers.silence.saturating_add(FRAME_TIME);
+                }
+                Pulled::Wait => {}
+            }
+        });
+    }
+}
+
 pub(crate) struct Work {
     capture: Consumer<f32>,
     playback: Producer<f32>,
@@ -117,6 +143,7 @@ pub(crate) struct Work {
     lost: Lost,
     silent: Arc<AtomicBool>,
     level: Level,
+    counts: Counts,
     peaks: Peaks,
     sound: bool,
     listened: Duration,
@@ -136,9 +163,10 @@ impl Work {
         (microphone, speaker): (u32, u32),
         frames: Receiver<(Instant, u32, Vec<u8>)>,
         (stop, muted, lost): (Arc<AtomicBool>, Arc<AtomicBool>, Lost),
-        (silent, level): (Arc<AtomicBool>, Level),
+        (silent, level, counts): (Arc<AtomicBool>, Level, Counts),
     ) -> Result<Self, VoiceError> {
         let (encoder, decoder) = codec()?;
+        counts.change(|numbers| numbers.path = own_path(microphone, speaker));
         Ok(Self {
             capture,
             playback,
@@ -159,7 +187,8 @@ impl Work {
             to_speaker: Rate::from_frames(RATE, speaker, FRAME)?,
             raw: Vec::new(),
             encoder,
-            ear: Ear::new(decoder),
+            ear: Ear::new(decoder, counts.clone()),
+            counts,
         })
     }
 
@@ -227,6 +256,11 @@ impl Work {
                 && let Some(frame) = packet.get(..size)
             {
                 send(frame);
+                let bytes = u64::try_from(size).unwrap_or(0);
+                self.counts.change(|numbers| {
+                    numbers.sent += 1;
+                    numbers.sent_bytes += bytes;
+                });
             }
         }
     }

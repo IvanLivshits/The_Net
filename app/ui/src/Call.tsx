@@ -10,15 +10,9 @@ import {
 } from "./bridge";
 import { TEXT } from "./wording";
 
-export function pathText(view: Extract<CallView, { kind: "talking" }>): string {
-  const route =
-    view.route === "direct"
-      ? TEXT.callDirect
-      : view.route === "relay"
-        ? TEXT.callRelay
-        : null;
-  const delay = view.ms === null ? null : TEXT.callDelay(view.ms);
-  return [route, delay].filter((part) => part !== null).join(", ");
+export function wordsOf(view: Extract<CallView, { kind: "talking" }>): string {
+  const head = [view.line, view.delay].filter((part) => part !== null && part !== "").join(", ");
+  return [head === "" ? null : head, view.trouble].filter((part) => part !== null).join(". ");
 }
 
 function CallBarView({
@@ -66,14 +60,10 @@ function CallBarView({
         <>
           <span className="call-line">
             {TEXT.callTalking(name)}
-            <span className="quiet"> {pathText(call)}</span>
+            <span className="quiet"> {wordsOf(call)}</span>
           </span>
-          {call.microphone === null ? null : (
-            <span className="call-note">{call.microphone}</span>
-          )}
-          {call.devices === null ? null : (
-            <span className="call-note">{call.devices}</span>
-          )}
+          {call.microphone === null ? null : <span className="call-note">{call.microphone}</span>}
+          {call.devices === null ? null : <span className="call-note">{call.devices}</span>}
           <button
             type="button"
             className="button outlined"
@@ -107,11 +97,7 @@ export function CallBar({ call }: { call: CallView }) {
     if (person !== null && names[person] === undefined) {
       void friendsList().then((listed) => {
         if (listed.ok) {
-          setNames(
-            Object.fromEntries(
-              listed.value.map((friend) => [friend.person, friend.name]),
-            ),
-          );
+          setNames(Object.fromEntries(listed.value.map((friend) => [friend.person, friend.name])));
         }
       });
     }

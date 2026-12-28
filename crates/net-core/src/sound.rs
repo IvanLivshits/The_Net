@@ -10,6 +10,8 @@ const MICROPHONE_ID: &str = "microphone-id: ";
 const MICROPHONE_NAME: &str = "microphone-name: ";
 const SPEAKER_ID: &str = "speaker-id: ";
 const SPEAKER_NAME: &str = "speaker-name: ";
+const CALL_NUMBERS: &str = "call-numbers: ";
+const ON: &str = "on";
 const LIMIT: u64 = 8192;
 const LONGEST: usize = 1024;
 
@@ -30,7 +32,8 @@ impl ChosenDevice {
 }
 
 /// The microphone and the speaker that the person chose for calls on this device. `None`
-/// is the default of the system.
+/// is the default of the system. The file also holds whether the screens of a call show
+/// its numbers.
 ///
 /// The choice is stored in a small text file next to the node key. It is not a secret, it
 /// is no part of the identity, and no other device and no other person gets it.
@@ -40,6 +43,9 @@ pub struct SoundChoice {
     pub microphone: Option<ChosenDevice>,
     /// The speaker.
     pub speaker: Option<ChosenDevice>,
+    /// Whether the screens of a call show its numbers. They show only words when it is
+    /// `false`.
+    pub call_numbers: bool,
 }
 
 fn fits(text: &str) -> bool {
@@ -82,8 +88,14 @@ impl SoundChoice {
         if lines.next() != Some(HEADER) {
             return Err(damaged(path));
         }
-        let mut found: [Option<&str>; 4] = [None; 4];
-        let keys = [MICROPHONE_ID, MICROPHONE_NAME, SPEAKER_ID, SPEAKER_NAME];
+        let mut found: [Option<&str>; 5] = [None; 5];
+        let keys = [
+            MICROPHONE_ID,
+            MICROPHONE_NAME,
+            SPEAKER_ID,
+            SPEAKER_NAME,
+            CALL_NUMBERS,
+        ];
         for line in lines {
             let place = keys
                 .iter()
@@ -94,8 +106,18 @@ impl SoundChoice {
                 _ => return Err(damaged(path)),
             }
         }
-        let [microphone_id, microphone_name, speaker_id, speaker_name] = found;
+        let [
+            microphone_id,
+            microphone_name,
+            speaker_id,
+            speaker_name,
+            numbers,
+        ] = found;
+        if numbers.is_some_and(|numbers| numbers != ON) {
+            return Err(damaged(path));
+        }
         Ok(Self {
+            call_numbers: numbers.is_some(),
             microphone: device(microphone_id, microphone_name).ok_or_else(|| damaged(path))?,
             speaker: device(speaker_id, speaker_name).ok_or_else(|| damaged(path))?,
         })
@@ -118,6 +140,9 @@ impl SoundChoice {
                 }
                 text.push_str(&format!("{id}{}\n{name}{}\n", chosen.id, chosen.name));
             }
+        }
+        if self.call_numbers {
+            text.push_str(&format!("{CALL_NUMBERS}{ON}\n"));
         }
         let failed = |source| Error::WriteFile {
             path: path.to_path_buf(),
@@ -195,13 +220,14 @@ mod tests {
         let choice = SoundChoice {
             microphone: chosen("wasapi:{0.0.1}", "Headset (USB)"),
             speaker: chosen("wasapi:{0.0.0}", "Screen"),
+            call_numbers: true,
         };
 
         choice.store(&path).unwrap();
 
         assert_eq!(
             read(&path).unwrap(),
-            b"thenet-sound v1\nmicrophone-id: wasapi:{0.0.1}\nmicrophone-name: Headset (USB)\nspeaker-id: wasapi:{0.0.0}\nspeaker-name: Screen\n"
+            b"thenet-sound v1\nmicrophone-id: wasapi:{0.0.1}\nmicrophone-name: Headset (USB)\nspeaker-id: wasapi:{0.0.0}\nspeaker-name: Screen\ncall-numbers: on\n"
         );
         assert_eq!(SoundChoice::load(&path).unwrap(), choice);
     }
@@ -215,6 +241,7 @@ mod tests {
         let choice = SoundChoice {
             microphone: None,
             speaker: chosen("alsa:hw:0,0", "Card"),
+            call_numbers: false,
         };
         choice.store(&path).unwrap();
 
@@ -239,6 +266,8 @@ mod tests {
             "thenet-sound v1\nmicrophone-name: b\n",
             "thenet-sound v1\nmicrophone-id: a\nmicrophone-name: b\nmicrophone-id: c\n",
             "thenet-sound v1\nvolume: 3\n",
+            "thenet-sound v1\ncall-numbers: off\n",
+            "thenet-sound v1\ncall-numbers: on\ncall-numbers: on\n",
             "thenet-sound v1\nmicrophone-id: \nmicrophone-name: b\n",
             "thenet-sound v1\nmicrophone-id: a\tb\nmicrophone-name: b\n",
         ];
@@ -271,6 +300,7 @@ mod tests {
         let good = SoundChoice {
             microphone: chosen("a", "b"),
             speaker: None,
+            call_numbers: false,
         };
         good.store(&path).unwrap();
 
@@ -283,12 +313,14 @@ mod tests {
             let bad = SoundChoice {
                 microphone: chosen(id, name),
                 speaker: None,
+                call_numbers: false,
             };
             assert!(matches!(bad.store(&path), Err(Error::SoundFile { .. })));
         }
         let long = SoundChoice {
             microphone: chosen(&"a".repeat(1025), "b"),
             speaker: None,
+            call_numbers: false,
         };
         assert!(matches!(long.store(&path), Err(Error::SoundFile { .. })));
 

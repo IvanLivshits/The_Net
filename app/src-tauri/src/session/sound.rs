@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use net_core::{ChosenDevice, Error, MicrophoneNotice, SoundChoice, SoundFallback};
+use net_core::{CallNumbers, ChosenDevice, Error, MicrophoneNotice, SoundChoice, SoundFallback};
 use net_voice::{Chosen, Meter, Microphone, SoundDevice, play_test_sound};
 use serde::Serialize;
 use tokio::task::{JoinHandle, spawn_blocking};
@@ -26,6 +26,10 @@ pub struct SoundView {
     pub microphone: Option<String>,
     pub speaker: Option<String>,
     pub not_there: &'static str,
+    pub numbers: bool,
+    pub numbers_label: &'static str,
+    pub copy_label: &'static str,
+    pub copied: &'static str,
 }
 
 #[derive(Default)]
@@ -81,15 +85,19 @@ fn pick(
 }
 
 impl Session {
-    fn sound_view_now(&self) -> Result<SoundView, String> {
+    pub(super) fn sound_view_now(&self) -> Result<SoundView, String> {
         let choice = self.locations().sound_choice().map_err(told)?;
         let list = self.sound().list();
         Ok(SoundView {
             microphones: listed(list.microphones, choice.microphone.as_ref()),
             speakers: listed(list.speakers, choice.speaker.as_ref()),
-            microphone: choice.microphone.map(|device| device.id),
-            speaker: choice.speaker.map(|device| device.id),
+            microphone: choice.microphone.as_ref().map(|device| device.id.clone()),
+            speaker: choice.speaker.as_ref().map(|device| device.id.clone()),
             not_there: ChosenDevice::NOT_THERE,
+            numbers: choice.call_numbers,
+            numbers_label: CallNumbers::SWITCH,
+            copy_label: CallNumbers::COPY,
+            copied: CallNumbers::COPIED,
         })
     }
 
@@ -238,7 +246,7 @@ impl Session {
     }
 }
 
-fn told(error: Error) -> String {
+pub(super) fn told(error: Error) -> String {
     sentence(&error.to_string())
 }
 

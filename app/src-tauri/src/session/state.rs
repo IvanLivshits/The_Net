@@ -68,3 +68,13 @@ pub(crate) fn message_of(state: NodeState) -> Option<String> {
     };
     Some(text.to_string())
 }
+
+pub fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let rest = chars.as_str();
+    let end = if rest.ends_with('.') { "" } else { "." };
+    format!("{}{rest}{end}", first.to_uppercase())
+}

@@ -2,13 +2,14 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import {
   type CallView,
+  type NumbersView,
   callAnswer,
   callHangUp,
   callMute,
   callWatch,
   mainShow,
 } from "./bridge";
-import { pathText } from "./Call";
+import { Graph } from "./Graph";
 import { TEXT } from "./wording";
 
 export function callTime(seconds: number): string {
@@ -38,13 +39,39 @@ function Small({ children }: { children: ReactNode }) {
   );
 }
 
+function Numbers({ numbers }: { numbers: NumbersView }) {
+  return (
+    <section className="numbers" aria-label={numbers.label}>
+      <div className="numbers-top">
+        <div className="numbers-cell">
+          <span className="numbers-label">{numbers.label}</span>
+          <span className="numbers-now">{numbers.now}</span>
+        </div>
+        <span className="numbers-minute">{numbers.minute}</span>
+      </div>
+      <Graph values={numbers.graph} text={numbers.graph_text} />
+      <div className="numbers-row">
+        {numbers.values.map((value) => (
+          <div className="numbers-cell" key={value.label}>
+            <span className="numbers-value">{value.value}</span>
+            <span className="numbers-label">{value.label}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function Talking({
   call,
   now,
+  numbers,
 }: {
   call: Extract<CallView, { kind: "talking" }>;
   now: number;
+  numbers: NumbersView | null;
 }) {
+  const notes = [call.trouble, call.microphone, call.devices].filter((note) => note !== null);
   return (
     <Small>
       <div className="small-top">
@@ -53,13 +80,13 @@ function Talking({
           {callTime(now / 1000 - call.since)}
         </span>
       </div>
-      <p className="small-line">{pathText(call)}</p>
-      {call.microphone === null ? null : (
-        <p className="small-note">{call.microphone}</p>
-      )}
-      {call.devices === null ? null : (
-        <p className="small-note">{call.devices}</p>
-      )}
+      <p className="small-line">{call.line}</p>
+      {notes.map((note) => (
+        <p className="small-note" key={note}>
+          {note}
+        </p>
+      ))}
+      {numbers === null ? null : <Numbers numbers={numbers} />}
       <div className="small-buttons">
         <button
           type="button"
@@ -69,11 +96,7 @@ function Talking({
         >
           {call.muted ? TEXT.callUnmute : TEXT.callMute}
         </button>
-        <button
-          type="button"
-          className="button filled"
-          onClick={() => void callHangUp()}
-        >
+        <button type="button" className="button filled" onClick={() => void callHangUp()}>
           {TEXT.callHangUp}
         </button>
       </div>
@@ -83,10 +106,11 @@ function Talking({
 
 export function CallWindow() {
   const [call, setCall] = useState<CallView>({ kind: "none" });
+  const [numbers, setNumbers] = useState<NumbersView | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const talking = call.kind === "talking";
 
-  useEffect(() => callWatch(setCall), []);
+  useEffect(() => callWatch(setCall, setNumbers), []);
 
   useEffect(() => {
     if (!talking) {
@@ -98,7 +122,7 @@ export function CallWindow() {
   }, [talking]);
 
   if (call.kind === "talking") {
-    return <Talking call={call} now={now} />;
+    return <Talking call={call} now={now} numbers={numbers} />;
   }
   if (call.kind !== "incoming") {
     return null;
@@ -109,18 +133,10 @@ export function CallWindow() {
       <Name name={call.name ?? TEXT.callFriend} />
       <p className="small-line">{TEXT.callsYou}</p>
       <div className="small-buttons">
-        <button
-          type="button"
-          className="button outlined"
-          onClick={() => void callAnswer(false)}
-        >
+        <button type="button" className="button outlined" onClick={() => void callAnswer(false)}>
           {TEXT.callDecline}
         </button>
-        <button
-          type="button"
-          className="button filled"
-          onClick={() => void callAnswer(true)}
-        >
+        <button type="button" className="button filled" onClick={() => void callAnswer(true)}>
           {TEXT.callAccept}
         </button>
       </div>

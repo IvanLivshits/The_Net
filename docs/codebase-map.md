@@ -38,6 +38,7 @@ crates/net-voice  the sound of a call: the sound devices (`system.rs`, cpal), Op
                   the change of rate for a device that does not run at 48 kHz
                   (`resample.rs`, rubato),
                   the level of the microphone outside a call and the test sound (`meter.rs`),
+                  the counts of a call (`numbers.rs`),
                   the devices in memory for tests (`memory.rs`, debug build only). It
                   does not depend on net-core: it takes a function that sends a frame
                   and gets the frames that arrived. ~550 lines of code.
@@ -140,10 +141,10 @@ All in `crates/net-cli/src`.
   `session.rs` is the one node of the app and what the commands do with it, with
   `session/state.rs` (what the session holds and the events that it sends to the screens),
   `session/friends.rs`, `session/shared.rs` (the shared relay of the build: its sentences and the place of a join) and `session/calls.rs` (the one call: it opens the sound of
-  `net-voice` after the accept and closes it at each end) `session/window.rs` (when the small window of a call shows, and its height) and `session/sound.rs` (the Sound tab: the lists of the devices, the stored choice, the level of the microphone and the test sound). `plant.rs` makes or restores an
+  `net-voice` after the accept and closes it at each end) `session/window.rs` (when the small window of a call shows, and its height), `session/numbers.rs` (the numbers of the call that goes on and of the last one, the switch and the text to copy) and `session/sound.rs` (the Sound tab: the lists of the devices, the stored choice, the level of the microphone and the test sound). `plant.rs` makes or restores an
   identity, `bridge.rs` holds the types that cross to the screens, `qr.rs` draws the QR
   code. The tests are in `tests.rs` and `tests/`.
-- **The screens**, in `app/ui/src`. `App.tsx` chooses the screen and holds the call bar. The small window of a call is a page of its own: `call.html`, `small.tsx` and `CallWindow.tsx`.
+- **The screens**, in `app/ui/src`. `App.tsx` chooses the screen and holds the call bar. The small window of a call is a page of its own: `call.html`, `small.tsx` and `CallWindow.tsx`, with `Graph.tsx` for the line of the last minute.
   `bridge.ts` is the only file that calls a command. `wording.ts` holds each text that the
   app writes itself, and `flow.ts` the reducers of the steps. One file for each screen:
   `Plant.tsx`, `Identity.tsx`, `Roots.tsx`, `Pair.tsx`, `Join.tsx`, `Screen.tsx` (the
@@ -329,6 +330,7 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   `own_relay_spike.rs` (endpoints of iroh on a relay of localhost).
 - `crates/net-voice/src/tests/buffer.rs`: the jitter buffer with a given clock and made-up arrival times, and the recovery of a lost frame.
 - `crates/net-voice/src/tests/microphone.rs`: the own microphone that does not open, fails later or gives zeros, with a given clock.
+- `crates/net-voice/src/tests/numbers.rs`: the counts of a call on made-up arrivals, the own path, and the share that is not heard for random loss and for a mixed network.
 - `crates/net-voice/src/tests/sound.rs`: the chosen devices, the fallback to the default, the level and the test sound.
 - `crates/net-voice/src/tests/codec.rs`: a tone through the codec alone, with its start set by the test.
 - `crates/net-voice/src/tests.rs`: a tone through the codec with
