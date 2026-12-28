@@ -148,6 +148,8 @@ The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-
 
 The app uses no plugin of Tauri: no shell, no updater, no opener.
 
+The three main screens have a row of tabs at the top: Devices, Friends and Sound (task 6.4.1). The open tab is marked with `aria-selected`, not by the line under it alone. The arrow keys, Home and End move between the tabs, and only the open tab is in the order of the Tab key. A step of a flow, as an invite or a removal, shows no tabs. The level bar of the Sound tab is the element `meter`: the policy of the page allows no style in an attribute.
+
 ## Consequences
 
 - Other devices reach this one only while the window is open. Share requests, the catch-up after a rotation and the delivery of shares wait for the next start of the app. A person who needs a device that always answers runs `net listen` there.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 
 import {
   type FriendInvite,
@@ -287,7 +287,9 @@ export function Friends({
   canChange,
   inCall,
   clock,
+  tabs,
 }: {
+  tabs?: ReactNode;
   befriending: Befriending;
   send: (event: BefriendingEvent) => void;
   changes: number;
@@ -345,6 +347,7 @@ export function Friends({
     case "list":
       return (
         <StepScreen>
+          {tabs}
           <FriendList
             rows={rows}
             refusal={befriending.refusal}

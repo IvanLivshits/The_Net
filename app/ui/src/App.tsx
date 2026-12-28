@@ -5,6 +5,7 @@ import {
   type Device,
   type IdentityState,
   type Services,
+  type SoundLevel,
   devicesProbe,
   listen,
   loadIdentity,
@@ -36,6 +37,8 @@ import { Pair } from "./Pair";
 import { Plant } from "./Plant";
 import { Remove, Reset } from "./Remove";
 import { Screen, StepScreen } from "./Screen";
+import { Sound } from "./Sound";
+import { type Tab, Tabs } from "./Tabs";
 
 function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) => void }) {
   const [identity, setIdentity] = useState<IdentityState | null>(null);
@@ -53,6 +56,9 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
   const [joining, sendJoining] = useReducer(joiningNext, NO_JOINING);
   const [befriending, sendFriends] = useReducer(befriendingNext, NO_FRIENDS);
   const [friendChanges, setFriendChanges] = useState(0);
+  const [sounding, setSounding] = useState(false);
+  const [tabFocused, setTabFocused] = useState(false);
+  const [level, setLevel] = useState<SoundLevel | null>(null);
 
   const reload = useCallback(() => {
     void loadIdentity().then(setIdentity);
@@ -90,6 +96,8 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
         setFriendChanges((before) => before + 1);
       } else if (event.kind === "call") {
         onCall(event.call);
+      } else if (event.kind === "sound_level") {
+        setLevel(event);
       } else {
         sendPairing({ type: "stream", event });
         sendJoining({ type: "stream", event });
@@ -116,6 +124,7 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
     joining.step === "closed" &&
     pairing.step === "closed" &&
     befriending.step === "closed" &&
+    !sounding &&
     finishing === null &&
     removing === null &&
     !resetting &&
@@ -143,6 +152,14 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
   const hinted = (open: (hint: string) => void) => {
     void nameHint().then((hint) => open(hint.ok ? hint.value : ""));
   };
+
+  const openTab = (tab: Tab, byKey: boolean) => {
+    setTabFocused(byKey);
+    setLevel(null);
+    setSounding(tab === "sound");
+    sendFriends({ type: tab === "friends" ? "open" : "close" });
+  };
+  const tabs = (tab: Tab) => <Tabs open={tab} focused={tabFocused} onOpen={openTab} />;
 
   if (flow.step !== "closed") {
     return (
@@ -176,10 +193,16 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
       <Friends
         befriending={befriending}
         send={sendFriends}
+        tabs={tabs("friends")}
         changes={friendChanges}
         inCall={call.kind !== "none" && call.kind !== "ended"}
         canChange={identity?.state === "present" && identity.role === "full"}
       />
+    );
+  }
+  if (sounding && identity?.state === "present" && identity.proved) {
+    return (
+      <Sound tabs={tabs("sound")} node={node} level={level} inCall={call.kind === "talking"} />
     );
   }
   if (finishing !== null) {
@@ -238,7 +261,7 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
       onPlant={() => send({ type: "open", notice: services?.shared ?? null })}
       onJoin={() => hinted((hint) => sendJoining({ type: "open", hint }))}
       onAdd={() => sendPairing({ type: "open" })}
-      onFriends={() => sendFriends({ type: "open" })}
+      tabs={tabs("devices")}
       onFinish={() => hinted(setFinishing)}
       onCheck={check}
       onRemove={setRemoving}

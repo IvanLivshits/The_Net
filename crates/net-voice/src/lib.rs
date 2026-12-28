@@ -10,6 +10,7 @@ mod jitter;
 #[cfg(any(test, debug_assertions))]
 #[doc(hidden)]
 pub mod memory;
+mod meter;
 mod resample;
 mod system;
 #[cfg(test)]
@@ -19,13 +20,14 @@ mod worker;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc::{Sender, channel},
     },
     thread::{self, JoinHandle},
     time::Instant,
 };
 
+pub use meter::{Meter, play_test_sound};
 use rtrb::RingBuffer;
 pub use rtrb::{Consumer, Producer};
 pub use system::System;
@@ -57,10 +59,50 @@ pub enum VoiceError {
     Lost,
 }
 
-/// An open microphone and an open speaker. Both close when the value is dropped.
+/// One microphone or one speaker of the system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundDevice {
+    /// The identifier that the system gives. It stays the same between starts.
+    pub id: String,
+    /// The name for a person.
+    pub name: String,
+}
+
+/// The microphones and the speakers that the system gives now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceList {
+    /// The microphones.
+    pub microphones: Vec<SoundDevice>,
+    /// The speakers.
+    pub speakers: Vec<SoundDevice>,
+}
+
+/// The identifiers of the devices that the person chose. `None` is the default of the system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Chosen {
+    /// The microphone.
+    pub microphone: Option<String>,
+    /// The speaker.
+    pub speaker: Option<String>,
+}
+
+/// The chosen devices that the system did not give. The default of the system runs in
+/// place of each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Missing {
+    /// The chosen microphone is not there.
+    pub microphone: bool,
+    /// The chosen speaker is not there.
+    pub speaker: bool,
+}
+
+/// An open microphone, an open speaker, or both. They close when the value is dropped.
 pub trait Stream: Send + Sync {
     /// Samples in one second: of the microphone, then of the speaker.
     fn rates(&self) -> (u32, u32);
+
+    /// The chosen devices that were not there.
+    fn missing(&self) -> Missing;
 }
 
 /// The signs that a device went away or did not open. The devices give them.
@@ -103,16 +145,60 @@ pub enum Microphone {
 
 /// The microphone and the speaker of a machine.
 pub trait Devices: Send + Sync {
-    /// Opens both. The microphone writes its samples to `captured`, and the speaker reads
-    /// its samples from `played`. One channel each, at the rates that the stream names.
-    /// A microphone that does not open is no error: it is reported to `lost`, and the
-    /// speaker opens alone. A device that goes away later reports it to `lost` too.
+    /// The devices that the system gives now. It opens none of them.
+    fn list(&self) -> DeviceList;
+
+    /// Opens the microphone when `captured` is given and the speaker when `played` is
+    /// given. The microphone writes its samples to `captured`, and the speaker reads its
+    /// samples from `played`. One channel each, at the rates that the stream names.
+    /// A chosen device that is not there is no error: the default of the system opens, and
+    /// the stream says so. A microphone that does not open is no error: it is reported to
+    /// `lost`. A device that goes away later reports it to `lost` too.
     fn open(
         &self,
-        captured: Producer<f32>,
-        played: Consumer<f32>,
+        chosen: &Chosen,
+        captured: Option<Producer<f32>>,
+        played: Option<Consumer<f32>>,
         lost: Lost,
     ) -> Result<Box<dyn Stream>, VoiceError>;
+}
+
+pub(crate) fn peak(samples: &[f32]) -> f32 {
+    samples
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Level(Arc<AtomicU32>);
+
+impl Level {
+    pub(crate) fn set(&self, level: f32) {
+        self.0
+            .store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
+pub(crate) const LEVEL_PIECES: usize = 5;
+
+#[derive(Debug, Default)]
+pub(crate) struct Peaks {
+    last: [f32; LEVEL_PIECES],
+    at: usize,
+}
+
+impl Peaks {
+    pub(crate) fn push(&mut self, samples: &[f32]) -> f32 {
+        if let Some(slot) = self.last.get_mut(self.at) {
+            *slot = peak(samples);
+        }
+        self.at = (self.at + 1) % LEVEL_PIECES;
+        peak(&self.last)
+    }
 }
 
 /// The running sound of one call. The devices close when the value is dropped.
@@ -121,6 +207,8 @@ pub struct Voice {
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
+    level: Level,
+    missing: Missing,
     gone: Lost,
     heard: Sender<(Instant, u32, Vec<u8>)>,
     worker: Option<JoinHandle<()>>,
@@ -134,6 +222,16 @@ impl Voice {
         send: impl FnMut(&[u8]) + Send + 'static,
         lost: impl FnOnce() + Send + 'static,
     ) -> Result<Self, VoiceError> {
+        Self::start_on(devices, &Chosen::default(), send, lost)
+    }
+
+    /// As [`Voice::start`], on the devices that the person chose.
+    pub fn start_on(
+        devices: &dyn Devices,
+        chosen: &Chosen,
+        send: impl FnMut(&[u8]) + Send + 'static,
+        lost: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, VoiceError> {
         let (captured, capture) = RingBuffer::new(RING);
         let (playback, played) = RingBuffer::new(RING);
         let stop = Arc::new(AtomicBool::new(false));
@@ -141,13 +239,15 @@ impl Voice {
         let silent = Arc::new(AtomicBool::new(false));
         let gone = Lost::default();
         let (heard, frames) = channel();
-        let stream = devices.open(captured, played, gone.clone())?;
+        let level = Level::default();
+        let stream = devices.open(chosen, Some(captured), Some(played), gone.clone())?;
+        let missing = stream.missing();
         let work = worker::Work::new(
             (capture, playback),
             stream.rates(),
             frames,
             (Arc::clone(&stop), Arc::clone(&muted), gone.clone()),
-            Arc::clone(&silent),
+            (Arc::clone(&silent), level.clone()),
         )?;
         let worker = thread::Builder::new()
             .name("net-voice".into())
@@ -158,6 +258,8 @@ impl Voice {
             stop,
             muted,
             silent,
+            level,
+            missing,
             gone,
             heard,
             worker: Some(worker),
@@ -180,6 +282,21 @@ impl Voice {
         } else {
             Microphone::Works
         }
+    }
+
+    /// How loud the own microphone is now, from 0 to 1: the highest sample of the last
+    /// 50 ms. A muted microphone still shows its level.
+    pub fn level(&self) -> f32 {
+        if self.gone.microphone_is_reported() {
+            0.0
+        } else {
+            self.level.get()
+        }
+    }
+
+    /// The chosen devices that were not there when the call started.
+    pub fn missing(&self) -> Missing {
+        self.missing
     }
 
     /// Sends silence in place of the microphone, or stops doing so.

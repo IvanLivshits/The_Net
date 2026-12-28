@@ -1,0 +1,336 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { type Root, createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { AppEvent, IdentityState, Services, SoundLevel, SoundView, Told } from "./bridge";
+
+type Fake = {
+  view: SoundView;
+  onEvent: (event: AppEvent) => void;
+  calls: string[];
+  test: Told<string | null>;
+};
+
+const fake = vi.hoisted(() => ({ state: {} as Fake }));
+
+const PERSON = "tnp_abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst";
+const NODE = "bf585af6f83f9933d8b7c92122abc16d45585f5264e8c66e1c36c63126e2b48a";
+const BOB = "tnp_bobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbobbob";
+const FAILED = "The friend does not hear you, because the microphone does not work.";
+const SERVICES: Services = {
+  choice: "on",
+  line: "Online through public relays.",
+  notice: { operator: "", sees: [], cannot_see: [], without: "" },
+  shared: null,
+  uses_shared: false,
+};
+const IDENTITY: IdentityState = {
+  state: "present",
+  person: PERSON,
+  node: NODE,
+  name: "desk",
+  role: "full",
+  root: true,
+  proved: true,
+  devices: [{ node: NODE, name: "desk", role: "full", own: true }],
+  protection: null,
+  after_removal: null,
+};
+
+vi.mock("./bridge", () => {
+  const told = <T,>(value: T) => Promise.resolve({ ok: true as const, value });
+  const call = (name: string) => fake.state.calls.push(name);
+  return {
+    refusalOf: (error: unknown) => ({ kind: "core", message: String(error) }),
+    loadIdentity: () => Promise.resolve(IDENTITY),
+    loadServices: () => told(SERVICES),
+    setServices: () => told(SERVICES),
+    nameHint: () => told("desk"),
+    devicesProbe: () => told({ at: 0, devices: [] }),
+    friendsList: () => told([{ person: BOB, name: "Bob", devices: 1, last: null, note: null }]),
+    listen: (onEvent: (event: AppEvent) => void) => {
+      fake.state.onEvent = onEvent;
+    },
+    soundView: () => {
+      call("sound_view");
+      return told(fake.state.view);
+    },
+    soundChoose: (microphone: boolean, id: string | null) => {
+      call(`sound_choose ${microphone} ${id}`);
+      fake.state.view = {
+        ...fake.state.view,
+        ...(microphone ? { microphone: id } : { speaker: id }),
+      };
+      return told(fake.state.view);
+    },
+    soundOpen: () => {
+      call("sound_open");
+      return told(null);
+    },
+    soundClose: () => {
+      call("sound_close");
+      return told(null);
+    },
+    soundTest: () => {
+      call("sound_test");
+      return Promise.resolve(fake.state.test);
+    },
+  };
+});
+
+import { App } from "./App";
+
+let host: HTMLElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  fake.state = {
+    view: {
+      microphones: [
+        { id: "m-1", name: "Headset", there: true },
+        { id: "m-2", name: "Camera", there: true },
+      ],
+      speakers: [{ id: "s-1", name: "Screen", there: true }],
+      microphone: null,
+      speaker: null,
+      not_there: "not connected now",
+    },
+    onEvent: () => undefined,
+    calls: [],
+    test: { ok: true, value: null },
+  };
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+const tabs = () => [...host.querySelectorAll('[role="tab"]')] as HTMLButtonElement[];
+const tab = (name: string) => tabs().find((found) => found.textContent === name);
+const selected = () =>
+  tabs()
+    .filter((found) => found.getAttribute("aria-selected") === "true")
+    .map((found) => found.textContent);
+const title = () => host.querySelector(".step-title")?.textContent ?? null;
+const lists = () => [...host.querySelectorAll("select")] as [HTMLSelectElement, HTMLSelectElement];
+const options = (list: HTMLSelectElement) => [...list.options].map((found) => found.textContent);
+const meter = () => host.querySelector("meter");
+const playButton = () =>
+  [...host.querySelectorAll("button")].find((found) => found.textContent === "Play a test sound");
+const callsOf = (prefix: string) => fake.state.calls.filter((call) => call.startsWith(prefix));
+
+async function told(event: AppEvent): Promise<void> {
+  await act(async () => fake.state.onEvent(event));
+}
+
+async function level(event: Partial<SoundLevel>): Promise<void> {
+  await told({
+    kind: "sound_level",
+    level: 0,
+    failed: null,
+    fallback: null,
+    in_call: false,
+    ...event,
+  });
+}
+
+async function open(): Promise<void> {
+  await act(async () => root.render(<App />));
+  await act(async () => tab("Sound")?.click());
+}
+
+describe("the Sound tab, by clicks and keys", () => {
+  it("is the third tab, and the open tab is marked for a screen reader", async () => {
+    await act(async () => root.render(<App />));
+
+    expect(host.querySelector('[role="tablist"]')).not.toBeNull();
+    expect(tabs().map((found) => found.textContent)).toEqual(["Devices", "Friends", "Sound"]);
+    expect(selected()).toEqual(["Devices"]);
+    expect(tabs().map((found) => found.tabIndex)).toEqual([0, -1, -1]);
+
+    await act(async () => tab("Sound")?.click());
+
+    expect(selected()).toEqual(["Sound"]);
+    expect(title()).toBe("Sound and connection");
+    expect(tabs().map((found) => found.tabIndex)).toEqual([-1, -1, 0]);
+  });
+
+  it("moves between the tabs with the arrow keys, Home and End", async () => {
+    await act(async () => root.render(<App />));
+    const press = async (key: string) => {
+      const from = tabs().find((found) => found.getAttribute("aria-selected") === "true");
+      from?.focus();
+      await act(async () =>
+        from?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })),
+      );
+    };
+
+    await press("ArrowRight");
+    expect(selected()).toEqual(["Friends"]);
+    expect(document.activeElement?.textContent).toBe("Friends");
+    await press("ArrowRight");
+    expect(selected()).toEqual(["Sound"]);
+    await press("ArrowRight");
+    expect(selected()).toEqual(["Devices"]);
+    await press("ArrowLeft");
+    expect(selected()).toEqual(["Sound"]);
+    await press("Home");
+    expect(selected()).toEqual(["Devices"]);
+    await press("End");
+    expect(selected()).toEqual(["Sound"]);
+  });
+
+  it("shows the two lists with the default first, and stores a choice", async () => {
+    await open();
+
+    const [microphones, speakers] = lists();
+    expect(options(microphones)).toEqual(["System default", "Headset", "Camera"]);
+    expect(options(speakers)).toEqual(["System default", "Screen"]);
+    expect(microphones.value).toBe("");
+    expect(host.textContent).toContain("A change takes effect at the next call.");
+    expect(host.textContent).toContain(
+      "These settings stay on this device. Nothing here is sent to anyone.",
+    );
+
+    await act(async () => {
+      microphones.value = "m-2";
+      microphones.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(callsOf("sound_choose")).toEqual(["sound_choose true m-2"]);
+    expect(lists()[0].value).toBe("m-2");
+
+    await act(async () => {
+      const list = lists()[0];
+      list.value = "";
+      list.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(callsOf("sound_choose")).toEqual(["sound_choose true m-2", "sound_choose true null"]);
+  });
+
+  it("lists a chosen device that is not there with its stored name and a mark", async () => {
+    fake.state.view = {
+      ...fake.state.view,
+      microphones: [
+        { id: "m-1", name: "Headset", there: true },
+        { id: "m-9", name: "Old headset", there: false },
+      ],
+      microphone: "m-9",
+    };
+    await open();
+
+    expect(options(lists()[0])).toEqual([
+      "System default",
+      "Headset",
+      "Old headset (not connected now)",
+    ]);
+    expect(lists()[0].value).toBe("m-9");
+  });
+
+  it("opens the microphone for the bar with the tab and closes it when the person leaves", async () => {
+    await open();
+    expect(callsOf("sound_open")).toEqual(["sound_open"]);
+    expect(callsOf("sound_close")).toEqual([]);
+    expect(meter()?.value).toBe(0);
+
+    await level({ level: 0.4 });
+    expect(meter()?.value).toBeCloseTo(0.4);
+    expect(meter()?.getAttribute("aria-label")).toBe("Level of the microphone");
+
+    await act(async () => tab("Devices")?.click());
+    expect(callsOf("sound_close")).toEqual(["sound_close"]);
+    expect(meter()).toBeNull();
+  });
+
+  it("shows the sentence of the microphone in place of the bar", async () => {
+    await open();
+
+    await level({ failed: FAILED });
+
+    expect(meter()).toBeNull();
+    expect(host.querySelector(".sound-failed")?.textContent).toBe(FAILED);
+  });
+
+  it("says under the bar that the default runs for a chosen microphone that is not there", async () => {
+    await open();
+
+    await level({ level: 0.2, fallback: "The chosen microphone is not connected." });
+
+    expect(meter()?.value).toBeCloseTo(0.2);
+    expect(host.querySelector(".sound-fallback")?.textContent).toBe(
+      "The chosen microphone is not connected.",
+    );
+  });
+
+  it("plays the test sound and shows what the core says about it", async () => {
+    fake.state.test = { ok: true, value: "The chosen speaker is not connected." };
+    await open();
+
+    await act(async () => playButton()?.click());
+
+    expect(callsOf("sound_test")).toEqual(["sound_test"]);
+    expect(host.querySelector(".sound-played")?.textContent).toBe(
+      "The chosen speaker is not connected.",
+    );
+  });
+
+  it("shows only the level while a call goes on, with no button of the test sound", async () => {
+    await open();
+    expect(playButton()).toBeDefined();
+
+    await told({
+      kind: "call",
+      call: {
+        kind: "talking",
+        person: BOB,
+        route: "direct",
+        ms: 12,
+        microphone: null,
+        devices: null,
+      },
+    });
+    await level({ level: 0.7, in_call: true });
+
+    expect(playButton()).toBeUndefined();
+    expect(meter()?.value).toBeCloseTo(0.7);
+    expect(callsOf("sound_test")).toEqual([]);
+  });
+
+  it("shows the state of the connection in the right column", async () => {
+    await open();
+    await told({ kind: "node", state: "online", message: null });
+
+    const columns = host.querySelectorAll(".sound-column");
+    expect(columns).toHaveLength(2);
+    expect(columns[1]?.querySelector(".sound-head")?.textContent).toBe("Connection");
+    expect(columns[1]?.querySelector(".node-state")).not.toBeNull();
+    expect(columns[0]?.querySelectorAll(".sound-head")).toHaveLength(2);
+  });
+});
+
+describe("the line of a call", () => {
+  it("says in one sentence that a chosen device is not there", async () => {
+    await act(async () => root.render(<App />));
+
+    await told({
+      kind: "call",
+      call: {
+        kind: "talking",
+        person: BOB,
+        route: "direct",
+        ms: 12,
+        microphone: null,
+        devices: "The chosen microphone is not connected.",
+      },
+    });
+
+    expect(host.querySelector(".call-bar .call-note")?.textContent).toBe(
+      "The chosen microphone is not connected.",
+    );
+  });
+});

@@ -13,13 +13,13 @@ use super::{
 use crate::session::{AppEvent, CallView, sentence};
 
 pub(super) struct Pair {
-    alice: Machine,
-    bob: Machine,
-    alice_id: String,
-    bob_id: String,
+    pub(super) alice: Machine,
+    pub(super) bob: Machine,
+    pub(super) alice_id: String,
+    pub(super) bob_id: String,
 }
 
-async fn friends(name: &str) -> Pair {
+pub(super) async fn friends(name: &str) -> Pair {
     let directory = LocalDirectory::new();
     let alice = Machine::root(&format!("{name}-alice"), &directory).await;
     let bob = Machine::root(&format!("{name}-bob"), &directory).await;
@@ -50,7 +50,7 @@ async fn view(machine: &mut Machine, wanted: impl Fn(&CallView) -> bool) -> Call
     }
 }
 
-async fn ended(machine: &mut Machine) -> String {
+pub(super) async fn ended(machine: &mut Machine) -> String {
     match view(machine, |call| matches!(call, CallView::Ended { .. })).await {
         CallView::Ended { text, .. } => text,
         other => panic!("the call did not end: {other:?}"),
@@ -86,7 +86,7 @@ async fn rings(pair: &mut Pair) {
     assert_eq!(view(&mut pair.bob, |_| true).await, incoming);
 }
 
-async fn talks(pair: &mut Pair) {
+pub(super) async fn talks(pair: &mut Pair) {
     rings(pair).await;
     pair.bob.session.call_answer(true);
     for machine in [&mut pair.alice, &mut pair.bob] {

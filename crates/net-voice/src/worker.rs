@@ -12,7 +12,7 @@ use opus::{Application, Bitrate, Channels, Decoder, Encoder};
 use rtrb::{Consumer, Producer};
 
 use crate::{
-    FRAME, JITTER_FRAMES, Lost, RATE, VoiceError,
+    FRAME, JITTER_FRAMES, Level, Lost, Peaks, RATE, VoiceError,
     jitter::{CONCEALED, Jitter, Pulled},
     resample::Rate,
 };
@@ -116,6 +116,8 @@ pub(crate) struct Work {
     muted: Arc<AtomicBool>,
     lost: Lost,
     silent: Arc<AtomicBool>,
+    level: Level,
+    peaks: Peaks,
     sound: bool,
     listened: Duration,
     looked: Duration,
@@ -134,7 +136,7 @@ impl Work {
         (microphone, speaker): (u32, u32),
         frames: Receiver<(Instant, u32, Vec<u8>)>,
         (stop, muted, lost): (Arc<AtomicBool>, Arc<AtomicBool>, Lost),
-        silent: Arc<AtomicBool>,
+        (silent, level): (Arc<AtomicBool>, Level),
     ) -> Result<Self, VoiceError> {
         let (encoder, decoder) = codec()?;
         Ok(Self {
@@ -146,6 +148,8 @@ impl Work {
             muted,
             lost,
             silent,
+            level,
+            peaks: Peaks::default(),
             sound: false,
             listened: Duration::ZERO,
             looked: Duration::ZERO,
@@ -211,6 +215,7 @@ impl Work {
                 self.raw.push(self.capture.pop().unwrap_or(0.0));
             }
             self.sound = self.sound || self.raw.iter().any(|sample| *sample != 0.0);
+            self.level.set(self.peaks.push(&self.raw));
             let silence = [0.0_f32; FRAME];
             let samples = if self.muted.load(Ordering::Relaxed) {
                 &silence

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sound-close"
+description = "Enables the sound_close command without any pre-configured scope."
+commands.allow = ["sound_close"]
+
+[[permission]]
+identifier = "deny-sound-close"
+description = "Denies the sound_close command without any pre-configured scope."
+commands.deny = ["sound_close"]

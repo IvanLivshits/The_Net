@@ -3,7 +3,9 @@ use std::{
     time::Duration,
 };
 
-use net_core::{Call, CallEnd, CallSender, Calls, Error, MicrophoneNotice, Node, PersonId, Route};
+use net_core::{
+    Call, CallEnd, CallSender, Calls, Error, MicrophoneNotice, Node, PersonId, Route, SoundFallback,
+};
 use net_voice::{Devices, Microphone, Voice, VoiceError};
 use serde::Serialize;
 use tokio::{
@@ -12,7 +14,7 @@ use tokio::{
     task::{JoinHandle, spawn_blocking},
 };
 
-use super::{AppEvent, NO_NODE, Session, friends::person_of, sentence};
+use super::{AppEvent, NO_NODE, Session, friends::person_of, sentence, sound::chosen};
 
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -32,6 +34,7 @@ pub enum CallView {
         route: Option<&'static str>,
         ms: Option<u64>,
         microphone: Option<&'static str>,
+        devices: Option<&'static str>,
     },
     Ended {
         person: String,
@@ -64,7 +67,8 @@ pub(super) struct CallDesk {
     view: CallView,
     stop: Option<oneshot::Sender<()>>,
     answer: Option<oneshot::Sender<bool>>,
-    voice: Option<Arc<Voice>>,
+    pub(super) voice: Option<Arc<Voice>>,
+    pub(super) opening: bool,
     sound: Option<Arc<dyn Devices>>,
     #[cfg(test)]
     loss: Option<u8>,
@@ -91,6 +95,11 @@ fn microphone(voice: &Voice) -> Option<&'static str> {
         Microphone::Failed => Some(MicrophoneNotice::Failed.explain()),
         Microphone::Silent => Some(MicrophoneNotice::Silent.explain()),
     }
+}
+
+fn fallback(voice: &Voice) -> Option<&'static str> {
+    let missing = voice.missing();
+    SoundFallback::of(missing.microphone, missing.speaker).map(|fallback| fallback.explain())
 }
 
 impl Session {
@@ -132,7 +141,7 @@ impl Session {
         inner.calls.loss = loss;
     }
 
-    fn sound(&self) -> Arc<dyn Devices> {
+    pub(super) fn sound(&self) -> Arc<dyn Devices> {
         let devices = self.inner().calls.sound.clone();
         devices.unwrap_or_else(default_sound)
     }
@@ -142,14 +151,19 @@ impl Session {
         sender: CallSender,
     ) -> Result<(Arc<Voice>, oneshot::Receiver<()>), String> {
         let devices = self.sound();
+        self.inner().calls.opening = true;
+        self.close_meter().await;
+        let choice = self.locations().clone();
         #[cfg(test)]
         if let Some(percent) = self.inner().calls.loss {
             sender.lose(percent);
         }
         let (lost, device_lost) = oneshot::channel();
         let started = spawn_blocking(move || {
-            Voice::start(
+            let choice = choice.sound_choice().unwrap_or_default();
+            Voice::start_on(
                 &*devices,
+                &chosen(&choice),
                 move |frame| {
                     let _ = sender.send(frame);
                 },
@@ -159,6 +173,7 @@ impl Session {
             )
         })
         .await;
+        self.inner().calls.opening = false;
         let voice = match started {
             Ok(Ok(voice)) => Arc::new(voice),
             Ok(Err(error)) => return Err(sentence(&error.to_string())),
@@ -350,6 +365,7 @@ async fn talk(
                 route,
                 ms,
                 microphone: microphone(&voice),
+                devices: fallback(&voice),
             });
         }
     };
