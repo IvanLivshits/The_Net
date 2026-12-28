@@ -80,6 +80,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "main_show",
         "sound_view",
         "sound_choose",
+        "numbers_set",
+        "numbers_text",
         "sound_test",
         "sound_open",
         "sound_close",

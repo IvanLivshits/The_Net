@@ -149,7 +149,7 @@ pub(super) async fn tones_cross_between(mut pair: Pair, loss: Option<u8>, rate_o
     ] {
         let talking = view(machine, |call| matches!(call, CallView::Talking { .. })).await;
         assert!(
-            matches!(&talking, CallView::Talking { person: with, route: Some("direct"), .. } if with == person),
+            matches!(&talking, CallView::Talking { person: with, line: "Good connection, direct", .. } if with == person),
             "{talking:?}"
         );
     }

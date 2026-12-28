@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use net_core::{MicrophoneNotice, SoundFallback};
+use net_core::{CallTrouble, MicrophoneNotice, SoundFallback};
 use serde_json::{Value, json};
 use tauri::{
     Manager, PhysicalPosition, WebviewWindow, WebviewWindowBuilder,
@@ -18,7 +18,7 @@ use crate::{
     call_window::{LABEL, MAIN, corner},
     handler,
     plant::Planting,
-    session::{CallView, CallWindow, call_window},
+    session::{CallTold, CallView, CallWindow, call_window},
 };
 
 const COMMANDS: &str = include_str!("../../build.rs");
@@ -43,15 +43,16 @@ fn talking(microphone: Option<&'static str>, devices: Option<&'static str>) -> C
         name: Some("Alice".into()),
         since: 0,
         muted: false,
-        route: Some("direct"),
-        ms: Some(12),
+        line: "Good connection, direct",
+        trouble: None,
+        delay: None,
         microphone,
         devices,
     }
 }
 
 fn height(view: &CallView) -> u32 {
-    call_window(view, false).unwrap().height
+    call_window(view, false, false).unwrap().height
 }
 
 #[test]
@@ -68,12 +69,12 @@ fn the_small_window_is_asked_for_only_while_a_call_rings_in_or_goes_on_and_the_m
     ];
 
     for view in &shown {
-        assert!(call_window(view, false).is_some(), "{view:?}");
-        assert_eq!(call_window(view, true), None, "{view:?}");
+        assert!(call_window(view, false, false).is_some(), "{view:?}");
+        assert_eq!(call_window(view, true, true), None, "{view:?}");
     }
     for view in &hidden {
-        assert_eq!(call_window(view, false), None, "{view:?}");
-        assert_eq!(call_window(view, true), None, "{view:?}");
+        assert_eq!(call_window(view, false, true), None, "{view:?}");
+        assert_eq!(call_window(view, true, true), None, "{view:?}");
     }
 }
 
@@ -91,6 +92,22 @@ fn the_small_window_grows_for_each_sentence_that_it_shows() {
         height(&talking(Some(silent), Some(fallback))) > height(&talking(None, Some(fallback)))
     );
     assert!(height(&incoming()) > plain);
+    let trouble = CallView::Talking {
+        person: "tnp_a".into(),
+        name: None,
+        since: 0,
+        muted: false,
+        line: "Direct connection",
+        trouble: Some(CallTrouble::Loses.explain()),
+        delay: None,
+        microphone: None,
+        devices: None,
+    };
+    assert!(height(&trouble) > plain);
+    let with_numbers = call_window(&talking(None, None), false, true)
+        .unwrap()
+        .height;
+    assert!(with_numbers >= plain + 150, "{with_numbers}");
 }
 
 #[test]
@@ -166,8 +183,10 @@ async fn nothing_asks_for_the_small_window_while_the_main_one_is_in_focus() {
 async fn the_two_windows_get_one_state_of_the_call_with_the_name_and_the_mute() {
     let mut pair = friends("small-window-state").await;
     let (told, mut watched) = unbounded_channel();
-    pair.bob.session.call_watch(Arc::new(move |call| {
-        let _ = told.send(call);
+    pair.bob.session.call_watch(Arc::new(move |message| {
+        if let CallTold::Call { call } = message {
+            let _ = told.send(call);
+        }
     }));
     assert_eq!(watched.recv().await, Some(CallView::None));
 

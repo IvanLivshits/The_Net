@@ -18,7 +18,7 @@ use crate::{
     bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
-        Answered, AppEvent, CallView, FriendCode, FriendInvite, FriendRow, InviteShown, JoinPlace,
+        Answered, AppEvent, CallTold, FriendCode, FriendInvite, FriendRow, InviteShown, JoinPlace,
         Pinged, Probed, Session, SoundView, now,
     },
 };
@@ -244,7 +244,7 @@ fn call_mute(session: Shared<'_>, muted: bool) {
 }
 
 #[tauri::command]
-fn call_watch(session: Shared<'_>, channel: Channel<CallView>) {
+fn call_watch(session: Shared<'_>, channel: Channel<CallTold>) {
     session.call_watch(Arc::new(move |call| {
         let _ = channel.send(call);
     }));
@@ -267,6 +267,16 @@ async fn sound_choose(
     id: Option<String>,
 ) -> Result<SoundView, String> {
     session.sound_choose(microphone, id).await
+}
+
+#[tauri::command]
+async fn numbers_set(session: Shared<'_>, on: bool) -> Result<SoundView, String> {
+    session.numbers_set(on).await
+}
+
+#[tauri::command]
+fn numbers_text(session: Shared<'_>) -> Result<String, String> {
+    session.numbers_text()
 }
 
 #[tauri::command]
@@ -338,6 +348,8 @@ fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send
         main_show,
         sound_view,
         sound_choose,
+        numbers_set,
+        numbers_text,
         sound_test,
         sound_open,
         sound_close

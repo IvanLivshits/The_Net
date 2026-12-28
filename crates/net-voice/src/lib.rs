@@ -11,6 +11,7 @@ mod jitter;
 #[doc(hidden)]
 pub mod memory;
 mod meter;
+mod numbers;
 mod resample;
 mod system;
 #[cfg(test)]
@@ -28,6 +29,7 @@ use std::{
 };
 
 pub use meter::{Meter, play_test_sound};
+pub use numbers::VoiceNumbers;
 use rtrb::RingBuffer;
 pub use rtrb::{Consumer, Producer};
 pub use system::System;
@@ -208,6 +210,7 @@ pub struct Voice {
     muted: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
     level: Level,
+    counts: numbers::Counts,
     missing: Missing,
     gone: Lost,
     heard: Sender<(Instant, u32, Vec<u8>)>,
@@ -240,6 +243,7 @@ impl Voice {
         let gone = Lost::default();
         let (heard, frames) = channel();
         let level = Level::default();
+        let counts = numbers::Counts::default();
         let stream = devices.open(chosen, Some(captured), Some(played), gone.clone())?;
         let missing = stream.missing();
         let work = worker::Work::new(
@@ -247,7 +251,7 @@ impl Voice {
             stream.rates(),
             frames,
             (Arc::clone(&stop), Arc::clone(&muted), gone.clone()),
-            (Arc::clone(&silent), level.clone()),
+            (Arc::clone(&silent), level.clone(), counts.clone()),
         )?;
         let worker = thread::Builder::new()
             .name("net-voice".into())
@@ -259,6 +263,7 @@ impl Voice {
             muted,
             silent,
             level,
+            counts,
             missing,
             gone,
             heard,
@@ -292,6 +297,11 @@ impl Voice {
         } else {
             self.level.get()
         }
+    }
+
+    /// The counts of the call up to now. They hold no sample of sound.
+    pub fn numbers(&self) -> VoiceNumbers {
+        self.counts.get()
     }
 
     /// The chosen devices that were not there when the call started.

@@ -10,6 +10,8 @@ type Fake = {
   onEvent: (event: AppEvent) => void;
   calls: string[];
   test: Told<string | null>;
+  text: Told<string>;
+  copied: string[];
 };
 
 const fake = vi.hoisted(() => ({ state: {} as Fake }));
@@ -72,6 +74,15 @@ vi.mock("./bridge", () => {
       call("sound_close");
       return told(null);
     },
+    numbersSet: (on: boolean) => {
+      call(`numbers_set ${on}`);
+      fake.state.view = { ...fake.state.view, numbers: on };
+      return told(fake.state.view);
+    },
+    numbersText: () => {
+      call("numbers_text");
+      return Promise.resolve(fake.state.text);
+    },
     soundTest: () => {
       call("sound_test");
       return Promise.resolve(fake.state.test);
@@ -96,7 +107,13 @@ beforeEach(() => {
       microphone: null,
       speaker: null,
       not_there: "not connected now",
+      numbers: false,
+      numbers_label: "Show the numbers of a call",
+      copy_label: "Copy the numbers of the last call",
+      copied: "The numbers are on the clipboard.",
     },
+    text: { ok: true, value: "The Net 0.1.0, linux x86_64\nCall: 12 s" },
+    copied: [],
     onEvent: () => undefined,
     calls: [],
     test: { ok: true, value: null },
@@ -259,7 +276,10 @@ describe("the Sound tab, by clicks and keys", () => {
   it("says under the bar that the default runs for a chosen microphone that is not there", async () => {
     await open();
 
-    await level({ level: 0.2, fallback: "The chosen microphone is not connected." });
+    await level({
+      level: 0.2,
+      fallback: "The chosen microphone is not connected.",
+    });
 
     expect(meter()?.value).toBeCloseTo(0.2);
     expect(host.querySelector(".sound-fallback")?.textContent).toBe(
@@ -268,7 +288,10 @@ describe("the Sound tab, by clicks and keys", () => {
   });
 
   it("plays the test sound and shows what the core says about it", async () => {
-    fake.state.test = { ok: true, value: "The chosen speaker is not connected." };
+    fake.state.test = {
+      ok: true,
+      value: "The chosen speaker is not connected.",
+    };
     await open();
 
     await act(async () => playButton()?.click());
@@ -291,8 +314,9 @@ describe("the Sound tab, by clicks and keys", () => {
         name: "Bob",
         since: 0,
         muted: false,
-        route: "direct",
-        ms: 12,
+        line: "Good connection, direct",
+        trouble: null,
+        delay: null,
         microphone: null,
         devices: null,
       },
@@ -316,6 +340,70 @@ describe("the Sound tab, by clicks and keys", () => {
   });
 });
 
+describe("the numbers of a call on the Sound tab", () => {
+  const numbersSwitch = () => host.querySelector('input[role="switch"]') as HTMLInputElement;
+  const copyButton = () =>
+    [...host.querySelectorAll("button")].find(
+      (found) => found.textContent === "Copy the numbers of the last call",
+    );
+
+  beforeEach(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          fake.state.copied.push(text);
+          return Promise.resolve();
+        },
+      },
+    });
+  });
+
+  it("has a switch in the connection column that is off, and turns the numbers on and off", async () => {
+    await open();
+    const column = host.querySelectorAll(".sound-column")[1];
+
+    expect(column?.contains(numbersSwitch())).toBe(true);
+    expect(numbersSwitch().closest("label")?.textContent).toBe("Show the numbers of a call");
+    expect(numbersSwitch().checked).toBe(false);
+
+    await act(async () => numbersSwitch().click());
+    expect(numbersSwitch().checked).toBe(true);
+    await act(async () => numbersSwitch().click());
+
+    expect(numbersSwitch().checked).toBe(false);
+    expect(callsOf("numbers_set")).toEqual(["numbers_set true", "numbers_set false"]);
+  });
+
+  it("copies the text of the last call under the switch and says so", async () => {
+    await open();
+    const after = numbersSwitch().compareDocumentPosition(copyButton() as Node);
+    expect(after & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+    await act(async () => copyButton()?.click());
+
+    expect(fake.state.copied).toEqual(["The Net 0.1.0, linux x86_64\nCall: 12 s"]);
+    expect(host.querySelector(".sound-copied")?.textContent).toBe(
+      "The numbers are on the clipboard.",
+    );
+  });
+
+  it("copies nothing and shows the sentence of the core when no call was made", async () => {
+    fake.state.text = {
+      ok: false,
+      text: "No call was made since the app started.",
+    };
+    await open();
+
+    await act(async () => copyButton()?.click());
+
+    expect(fake.state.copied).toEqual([]);
+    expect(host.querySelector(".sound-copied")?.textContent).toBe(
+      "No call was made since the app started.",
+    );
+  });
+});
+
 describe("the line of a call", () => {
   it("says in one sentence that a chosen device is not there", async () => {
     await act(async () => root.render(<App />));
@@ -328,8 +416,9 @@ describe("the line of a call", () => {
         name: "Bob",
         since: 0,
         muted: false,
-        route: "direct",
-        ms: 12,
+        line: "Good connection, direct",
+        trouble: null,
+        delay: null,
         microphone: null,
         devices: "The chosen microphone is not connected.",
       },

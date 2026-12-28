@@ -4,6 +4,8 @@ import {
   type Listed,
   type SoundLevel,
   type SoundView,
+  numbersSet,
+  numbersText,
   soundChoose,
   soundClose,
   soundOpen,
@@ -11,6 +13,7 @@ import {
   soundView,
 } from "./bridge";
 import { type NodeLine, StateLine } from "./Identity";
+import { copyText } from "./Pair";
 import { StepScreen } from "./Screen";
 import { TEXT } from "./wording";
 
@@ -62,6 +65,7 @@ export function Sound({
   const [problem, setProblem] = useState<string | null>(null);
   const [played, setPlayed] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
     void soundView().then((shown) => {
@@ -92,6 +96,27 @@ export function Sound({
     void soundTest().then((done) => {
       setPlaying(false);
       setPlayed(done.ok ? done.value : done.text);
+    });
+  };
+  const show = (on: boolean) => {
+    void numbersSet(on).then((shown) => {
+      if (shown.ok) {
+        setView(shown.value);
+        setProblem(null);
+      } else {
+        setProblem(shown.text);
+      }
+    });
+  };
+  const copy = () => {
+    void numbersText().then(async (text) => {
+      if (!text.ok) {
+        setCopied(text.text);
+      } else if (await copyText(text.value)) {
+        setCopied(view?.copied ?? null);
+      } else {
+        setCopied(TEXT.notCopied);
+      }
     });
   };
   const busy = inCall || level?.in_call === true;
@@ -164,6 +189,27 @@ export function Sound({
           <section aria-label={TEXT.soundConnection}>
             <h3 className="sound-head">{TEXT.soundConnection}</h3>
             <StateLine node={node} />
+            {view === null ? null : (
+              <>
+                <label className="sound-switch">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={view.numbers}
+                    onChange={(event) => show(event.target.checked)}
+                  />
+                  <span>{view.numbers_label}</span>
+                </label>
+                <button type="button" className="button outlined" onClick={copy}>
+                  {view.copy_label}
+                </button>
+                {copied === null ? null : (
+                  <p className="quiet sound-copied" role="status">
+                    {copied}
+                  </p>
+                )}
+              </>
+            )}
           </section>
         </div>
       </div>

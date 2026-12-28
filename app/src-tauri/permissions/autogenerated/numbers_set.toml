@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-numbers-set"
+description = "Enables the numbers_set command without any pre-configured scope."
+commands.allow = ["numbers_set"]
+
+[[permission]]
+identifier = "deny-numbers-set"
+description = "Denies the numbers_set command without any pre-configured scope."
+commands.deny = ["numbers_set"]

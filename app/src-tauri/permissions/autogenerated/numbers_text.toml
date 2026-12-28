@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-numbers-text"
+description = "Enables the numbers_text command without any pre-configured scope."
+commands.allow = ["numbers_text"]
+
+[[permission]]
+identifier = "deny-numbers-text"
+description = "Denies the numbers_text command without any pre-configured scope."
+commands.deny = ["numbers_text"]

@@ -712,7 +712,7 @@ fn two_packets_lost_in_a_row_bring_no_silence_and_the_depth_is_2_frames_a_second
 #[test]
 fn a_hole_of_200_ms_is_60_ms_of_fading_sound_then_silence_then_sound_with_no_click() {
     let (mut encoder, decoder) = codec().unwrap();
-    let mut ear = Ear::new(decoder);
+    let mut ear = Ear::new(decoder, Default::default());
     let hole = 100..120_u32;
     let mut heard = Vec::new();
     for seq in 0..300_u32 {
