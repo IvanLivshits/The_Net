@@ -48,7 +48,25 @@ export type AppEvent =
   | { kind: "friend_request"; code: string }
   | { kind: "friend_ended"; text: string }
   | { kind: "friends" }
-  | { kind: "call"; call: CallView };
+  | { kind: "call"; call: CallView }
+  | ({ kind: "sound_level" } & SoundLevel);
+
+export type SoundLevel = {
+  level: number;
+  failed: string | null;
+  fallback: string | null;
+  in_call: boolean;
+};
+
+export type Listed = { id: string; name: string; there: boolean };
+
+export type SoundView = {
+  microphones: Listed[];
+  speakers: Listed[];
+  microphone: string | null;
+  speaker: string | null;
+  not_there: string;
+};
 
 export type CallView =
   | { kind: "none" }
@@ -60,6 +78,7 @@ export type CallView =
       route: "direct" | "relay" | "other" | null;
       ms: number | null;
       microphone: string | null;
+      devices: string | null;
     }
   | { kind: "ended"; person: string; text: string };
 
@@ -204,3 +223,9 @@ export const callAnswer = (accept: boolean) => tell<null>("call_answer", { accep
 export const callHangUp = () => tell<null>("call_hang_up");
 export const callDismiss = () => tell<null>("call_dismiss");
 export const callMute = (muted: boolean) => tell<null>("call_mute", { muted });
+export const soundView = () => tell<SoundView>("sound_view");
+export const soundChoose = (microphone: boolean, id: string | null) =>
+  tell<SoundView>("sound_choose", { microphone, id });
+export const soundTest = () => tell<string | null>("sound_test");
+export const soundOpen = () => tell<null>("sound_open");
+export const soundClose = () => tell<null>("sound_close");

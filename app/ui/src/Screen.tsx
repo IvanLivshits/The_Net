@@ -32,7 +32,6 @@ export type Actions = {
   onPlant?: () => void;
   onJoin?: () => void;
   onAdd?: () => void;
-  onFriends?: () => void;
   onFinish?: () => void;
   onCheck?: () => void;
   onRemove?: (device: Device) => void;
@@ -89,7 +88,6 @@ function Below({
       checking={checking}
       onRelays={actions.onRelays}
       onAdd={actions.onAdd}
-      onFriends={actions.onFriends}
       onFinish={actions.onFinish}
       onCheck={actions.onCheck}
       onRemove={actions.onRemove}
@@ -104,8 +102,10 @@ export function Screen({
   services,
   grown,
   checking,
+  tabs,
   ...actions
 }: {
+  tabs?: ReactNode;
   identity: IdentityState | null;
   node?: NodeLine;
   services?: Services | null;
@@ -119,6 +119,7 @@ export function Screen({
     <Frame>
       <Roots person={present?.person} dots={dots} growing={grown} />
       <section className="below">
+        {present?.proved === true ? tabs : null}
         <Below
           identity={identity}
           node={node}

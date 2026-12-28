@@ -11,7 +11,7 @@ use std::{
 use rtrb::RingBuffer;
 
 use crate::{
-    Consumer, FRAME, Lost, Producer, RATE, RING, Voice,
+    Consumer, FRAME, Level, Lost, Producer, RATE, RING, Voice,
     memory::{Memory, level, level_at},
     resample::Rate,
     worker::Work,
@@ -20,6 +20,7 @@ use crate::{
 mod buffer;
 mod codec;
 mod microphone;
+mod sound;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SECOND: usize = RATE as usize;
@@ -286,7 +287,7 @@ impl Side {
                 (rate, rate),
                 arriving,
                 signs,
-                Arc::clone(&silent),
+                (Arc::clone(&silent), Level::default()),
             )
             .unwrap(),
             muted,

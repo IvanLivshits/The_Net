@@ -1,0 +1,313 @@
+use std::{io, path::Path};
+
+use crate::{
+    error::{Error, Result},
+    fs,
+};
+
+const HEADER: &str = "thenet-sound v1";
+const MICROPHONE_ID: &str = "microphone-id: ";
+const MICROPHONE_NAME: &str = "microphone-name: ";
+const SPEAKER_ID: &str = "speaker-id: ";
+const SPEAKER_NAME: &str = "speaker-name: ";
+const LIMIT: u64 = 8192;
+const LONGEST: usize = 1024;
+
+/// A sound device that the person chose: the identifier that the system gave and the name
+/// that the person saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenDevice {
+    /// The identifier of the system.
+    pub id: String,
+    /// The name, for showing. It is stored so that a device that is not there now still
+    /// has a name.
+    pub name: String,
+}
+
+impl ChosenDevice {
+    /// The mark of a chosen device that the system does not give now.
+    pub const NOT_THERE: &'static str = "not connected now";
+}
+
+/// The microphone and the speaker that the person chose for calls on this device. `None`
+/// is the default of the system.
+///
+/// The choice is stored in a small text file next to the node key. It is not a secret, it
+/// is no part of the identity, and no other device and no other person gets it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SoundChoice {
+    /// The microphone.
+    pub microphone: Option<ChosenDevice>,
+    /// The speaker.
+    pub speaker: Option<ChosenDevice>,
+}
+
+fn fits(text: &str) -> bool {
+    !text.is_empty() && text.len() <= LONGEST && !text.chars().any(char::is_control)
+}
+
+fn device(id: Option<&str>, name: Option<&str>) -> Option<Option<ChosenDevice>> {
+    match (id, name) {
+        (None, None) => Some(None),
+        (Some(id), Some(name)) if fits(id) && fits(name) => Some(Some(ChosenDevice {
+            id: id.to_string(),
+            name: name.to_string(),
+        })),
+        _ => None,
+    }
+}
+
+impl SoundChoice {
+    /// Reads the choice from its file. A file that does not exist is the default of the
+    /// system for both devices.
+    ///
+    /// A file with any other content is an [`Error::SoundFile`]. It is never read as a
+    /// choice.
+    pub fn load(path: &Path) -> Result<Self> {
+        let bytes = match fs::read_limited(path, LIMIT) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                return Err(damaged(path));
+            }
+            Err(source) => {
+                return Err(Error::ReadFile {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|_| damaged(path))?;
+        let mut lines = text.lines();
+        if lines.next() != Some(HEADER) {
+            return Err(damaged(path));
+        }
+        let mut found: [Option<&str>; 4] = [None; 4];
+        let keys = [MICROPHONE_ID, MICROPHONE_NAME, SPEAKER_ID, SPEAKER_NAME];
+        for line in lines {
+            let place = keys
+                .iter()
+                .zip(found.iter_mut())
+                .find_map(|(key, slot)| Some((line.strip_prefix(key)?, slot)));
+            match place {
+                Some((value, slot)) if slot.is_none() => *slot = Some(value),
+                _ => return Err(damaged(path)),
+            }
+        }
+        let [microphone_id, microphone_name, speaker_id, speaker_name] = found;
+        Ok(Self {
+            microphone: device(microphone_id, microphone_name).ok_or_else(|| damaged(path))?,
+            speaker: device(speaker_id, speaker_name).ok_or_else(|| damaged(path))?,
+        })
+    }
+
+    /// Writes the choice to its file and replaces an older choice.
+    ///
+    /// An identifier or a name that is empty, longer than 1024 bytes or holds a control
+    /// character is an [`Error::SoundFile`], and the file stays as it was.
+    pub fn store(&self, path: &Path) -> Result<()> {
+        let mut text = format!("{HEADER}\n");
+        let lines = [
+            (&self.microphone, MICROPHONE_ID, MICROPHONE_NAME),
+            (&self.speaker, SPEAKER_ID, SPEAKER_NAME),
+        ];
+        for (chosen, id, name) in lines {
+            if let Some(chosen) = chosen {
+                if !fits(&chosen.id) || !fits(&chosen.name) {
+                    return Err(damaged(path));
+                }
+                text.push_str(&format!("{id}{}\n{name}{}\n", chosen.id, chosen.name));
+            }
+        }
+        let failed = |source| Error::WriteFile {
+            path: path.to_path_buf(),
+            source,
+        };
+        let tmp = fs::stage(path, text.as_bytes()).map_err(failed)?;
+        fs::promote(&tmp, path).map_err(failed)
+    }
+}
+
+fn damaged(path: &Path) -> Error {
+    Error::SoundFile {
+        path: path.to_path_buf(),
+    }
+}
+
+/// The chosen sound devices that the system does not give now. The default of the system
+/// runs in place of each, and the stored choice stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SoundFallback {
+    /// The chosen microphone is not there.
+    Microphone,
+    /// The chosen speaker is not there.
+    Speaker,
+    /// Neither of the two is there.
+    Both,
+}
+
+impl SoundFallback {
+    /// The fallback for the devices that are missing, or `None` when each one is there.
+    pub fn of(microphone_missing: bool, speaker_missing: bool) -> Option<Self> {
+        match (microphone_missing, speaker_missing) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Microphone),
+            (false, true) => Some(Self::Speaker),
+            (false, false) => None,
+        }
+    }
+
+    /// One sentence for the person. It names no command and no button.
+    pub fn explain(&self) -> &'static str {
+        match self {
+            Self::Microphone => {
+                "The chosen microphone is not connected, so the microphone of the system is used."
+            }
+            Self::Speaker => {
+                "The chosen speaker is not connected, so the speaker of the system is used."
+            }
+            Self::Both => {
+                "The chosen microphone and the chosen speaker are not connected, so those of the system are used."
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{read, write};
+
+    use super::{ChosenDevice, SoundChoice, SoundFallback};
+    use crate::{error::Error, fs::testing::TempDir};
+
+    fn chosen(id: &str, name: &str) -> Option<ChosenDevice> {
+        Some(ChosenDevice {
+            id: id.into(),
+            name: name.into(),
+        })
+    }
+
+    #[test]
+    fn the_bytes_of_the_file_of_the_choice_are_pinned() {
+        let dir = TempDir::new("sound-1");
+        let path = dir.file("node.sound");
+        let choice = SoundChoice {
+            microphone: chosen("wasapi:{0.0.1}", "Headset (USB)"),
+            speaker: chosen("wasapi:{0.0.0}", "Screen"),
+        };
+
+        choice.store(&path).unwrap();
+
+        assert_eq!(
+            read(&path).unwrap(),
+            b"thenet-sound v1\nmicrophone-id: wasapi:{0.0.1}\nmicrophone-name: Headset (USB)\nspeaker-id: wasapi:{0.0.0}\nspeaker-name: Screen\n"
+        );
+        assert_eq!(SoundChoice::load(&path).unwrap(), choice);
+    }
+
+    #[test]
+    fn no_file_is_the_default_of_the_system_and_a_choice_of_one_device_keeps_the_other_default() {
+        let dir = TempDir::new("sound-2");
+        let path = dir.file("node.sound");
+        assert_eq!(SoundChoice::load(&path).unwrap(), SoundChoice::default());
+
+        let choice = SoundChoice {
+            microphone: None,
+            speaker: chosen("alsa:hw:0,0", "Card"),
+        };
+        choice.store(&path).unwrap();
+
+        assert_eq!(
+            read(&path).unwrap(),
+            b"thenet-sound v1\nspeaker-id: alsa:hw:0,0\nspeaker-name: Card\n"
+        );
+        assert_eq!(SoundChoice::load(&path).unwrap(), choice);
+        SoundChoice::default().store(&path).unwrap();
+        assert_eq!(SoundChoice::load(&path).unwrap(), SoundChoice::default());
+    }
+
+    #[test]
+    fn a_file_with_anything_else_is_an_error_and_never_a_choice() {
+        let dir = TempDir::new("sound-3");
+        let path = dir.file("node.sound");
+        let whole = "thenet-sound v1\nmicrophone-id: a\nmicrophone-name: b\n";
+        let damaged = [
+            "",
+            "thenet-sound v2\n",
+            "thenet-sound v1\nmicrophone-id: a\n",
+            "thenet-sound v1\nmicrophone-name: b\n",
+            "thenet-sound v1\nmicrophone-id: a\nmicrophone-name: b\nmicrophone-id: c\n",
+            "thenet-sound v1\nvolume: 3\n",
+            "thenet-sound v1\nmicrophone-id: \nmicrophone-name: b\n",
+            "thenet-sound v1\nmicrophone-id: a\tb\nmicrophone-name: b\n",
+        ];
+
+        write(&path, whole).unwrap();
+        assert!(SoundChoice::load(&path).is_ok());
+        for text in damaged {
+            write(&path, text).unwrap();
+            assert!(
+                matches!(SoundChoice::load(&path), Err(Error::SoundFile { .. })),
+                "{text:?}"
+            );
+        }
+        write(&path, [0xff, 0xfe]).unwrap();
+        assert!(matches!(
+            SoundChoice::load(&path),
+            Err(Error::SoundFile { .. })
+        ));
+        write(&path, vec![b'a'; 9000]).unwrap();
+        assert!(matches!(
+            SoundChoice::load(&path),
+            Err(Error::SoundFile { .. })
+        ));
+    }
+
+    #[test]
+    fn a_name_with_a_line_break_is_not_stored_and_the_file_stays_as_it_was() {
+        let dir = TempDir::new("sound-4");
+        let path = dir.file("node.sound");
+        let good = SoundChoice {
+            microphone: chosen("a", "b"),
+            speaker: None,
+        };
+        good.store(&path).unwrap();
+
+        for (id, name) in [
+            ("a", "b\nspeaker-id: x"),
+            ("a\n", "b"),
+            ("", "b"),
+            ("a", ""),
+        ] {
+            let bad = SoundChoice {
+                microphone: chosen(id, name),
+                speaker: None,
+            };
+            assert!(matches!(bad.store(&path), Err(Error::SoundFile { .. })));
+        }
+        let long = SoundChoice {
+            microphone: chosen(&"a".repeat(1025), "b"),
+            speaker: None,
+        };
+        assert!(matches!(long.store(&path), Err(Error::SoundFile { .. })));
+
+        assert_eq!(SoundChoice::load(&path).unwrap(), good);
+    }
+
+    #[test]
+    fn the_fallback_names_the_devices_that_are_missing_in_one_sentence() {
+        assert_eq!(SoundFallback::of(false, false), None);
+        let texts = [
+            (SoundFallback::of(true, false), "microphone of the system"),
+            (SoundFallback::of(false, true), "speaker of the system"),
+            (SoundFallback::of(true, true), "those of the system"),
+        ];
+        for (fallback, part) in texts {
+            let text = fallback.unwrap().explain();
+            assert!(text.contains(part), "{text}");
+            assert_eq!(text.matches('.').count(), 1);
+            assert!(text.ends_with('.'));
+        }
+    }
+}

@@ -69,6 +69,7 @@ function CallBarView({
           {call.microphone !== null && !muted ? (
             <span className="call-note">{call.microphone}</span>
           ) : null}
+          {call.devices === null ? null : <span className="call-note">{call.devices}</span>}
           <button type="button" className="button outlined" aria-pressed={muted} onClick={onMute}>
             {muted ? TEXT.callUnmute : TEXT.callMute}
           </button>

@@ -1,0 +1,257 @@
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use net_core::{ChosenDevice, Error, MicrophoneNotice, SoundChoice, SoundFallback};
+use net_voice::{Chosen, Meter, Microphone, SoundDevice, play_test_sound};
+use serde::Serialize;
+use tokio::task::{JoinHandle, spawn_blocking};
+
+use super::{AppEvent, Session, blocking, sentence};
+
+const LEVEL_EACH: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    pub there: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SoundView {
+    pub microphones: Vec<Listed>,
+    pub speakers: Vec<Listed>,
+    pub microphone: Option<String>,
+    pub speaker: Option<String>,
+    pub not_there: &'static str,
+}
+
+#[derive(Default)]
+pub(super) struct SoundDesk {
+    showing: Option<JoinHandle<()>>,
+    meter: Option<Meter>,
+    failed: bool,
+}
+
+pub(super) fn chosen(choice: &SoundChoice) -> Chosen {
+    let id = |device: &Option<ChosenDevice>| device.as_ref().map(|device| device.id.clone());
+    Chosen {
+        microphone: id(&choice.microphone),
+        speaker: id(&choice.speaker),
+    }
+}
+
+fn listed(devices: Vec<SoundDevice>, choice: Option<&ChosenDevice>) -> Vec<Listed> {
+    let mut all: Vec<Listed> = devices
+        .into_iter()
+        .map(|device| Listed {
+            id: device.id,
+            name: device.name,
+            there: true,
+        })
+        .collect();
+    if let Some(choice) = choice
+        && !all.iter().any(|device| device.id == choice.id)
+    {
+        all.push(Listed {
+            id: choice.id.clone(),
+            name: choice.name.clone(),
+            there: false,
+        });
+    }
+    all
+}
+
+fn pick(
+    listed: &[Listed],
+    id: Option<String>,
+    gone: SoundFallback,
+) -> Result<Option<ChosenDevice>, String> {
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    let found = listed.iter().find(|device| device.id == id);
+    let device = found.ok_or_else(|| gone.explain().to_string())?;
+    Ok(Some(ChosenDevice {
+        id,
+        name: device.name.clone(),
+    }))
+}
+
+impl Session {
+    fn sound_view_now(&self) -> Result<SoundView, String> {
+        let choice = self.locations().sound_choice().map_err(told)?;
+        let list = self.sound().list();
+        Ok(SoundView {
+            microphones: listed(list.microphones, choice.microphone.as_ref()),
+            speakers: listed(list.speakers, choice.speaker.as_ref()),
+            microphone: choice.microphone.map(|device| device.id),
+            speaker: choice.speaker.map(|device| device.id),
+            not_there: ChosenDevice::NOT_THERE,
+        })
+    }
+
+    pub async fn sound_view(self: &Arc<Self>) -> Result<SoundView, String> {
+        let session = Arc::clone(self);
+        blocking(move || session.sound_view_now()).await
+    }
+
+    pub async fn sound_choose(
+        self: &Arc<Self>,
+        microphone: bool,
+        id: Option<String>,
+    ) -> Result<SoundView, String> {
+        let session = Arc::clone(self);
+        let view = blocking(move || {
+            let view = session.sound_view_now()?;
+            let mut choice = session.locations().sound_choice().map_err(told)?;
+            if microphone {
+                choice.microphone = pick(&view.microphones, id, SoundFallback::Microphone)?;
+            } else {
+                choice.speaker = pick(&view.speakers, id, SoundFallback::Speaker)?;
+            }
+            session
+                .locations()
+                .set_sound_choice(&choice)
+                .map_err(told)?;
+            session.sound_view_now()
+        })
+        .await?;
+        if microphone {
+            self.close_meter().await;
+        }
+        Ok(view)
+    }
+
+    pub async fn sound_test(self: &Arc<Self>) -> Result<Option<&'static str>, String> {
+        if self.sound_in_a_call() {
+            return Err(sentence(&Error::InACall.to_string()));
+        }
+        let session = Arc::clone(self);
+        blocking(move || {
+            let choice = session.locations().sound_choice().map_err(told)?;
+            let missing = play_test_sound(&*session.sound(), &chosen(&choice))
+                .map_err(|error| sentence(&error.to_string()))?;
+            Ok(SoundFallback::of(false, missing.speaker).map(|fallback| fallback.explain()))
+        })
+        .await
+    }
+
+    pub fn sound_open(self: &Arc<Self>) {
+        let showing = tokio::spawn(show(Arc::downgrade(self)));
+        if let Some(old) = self.inner().sound.showing.replace(showing) {
+            old.abort();
+        }
+    }
+
+    pub async fn sound_close(&self) {
+        let showing = self.inner().sound.showing.take();
+        if let Some(showing) = showing {
+            showing.abort();
+            let _ = showing.await;
+        }
+        self.close_meter().await;
+    }
+
+    pub(super) async fn close_meter(&self) {
+        let meter = {
+            let mut inner = self.inner();
+            inner.sound.failed = false;
+            inner.sound.meter.take()
+        };
+        if meter.is_some() {
+            let _ = spawn_blocking(move || drop(meter)).await;
+        }
+    }
+
+    fn sound_in_a_call(&self) -> bool {
+        let inner = self.inner();
+        inner.calls.opening || inner.calls.voice.is_some()
+    }
+
+    async fn open_meter(self: &Arc<Self>) {
+        let session = Arc::clone(self);
+        let opened = spawn_blocking(move || {
+            let choice = session.locations().sound_choice().unwrap_or_default();
+            Meter::start(&*session.sound(), &chosen(&choice)).ok()
+        })
+        .await
+        .ok()
+        .flatten();
+        let unused = {
+            let mut inner = self.inner();
+            let in_a_call = inner.calls.opening || inner.calls.voice.is_some();
+            if in_a_call || inner.sound.showing.is_none() {
+                opened
+            } else {
+                inner.sound.failed = opened.is_none();
+                inner.sound.meter = opened;
+                None
+            }
+        };
+        if unused.is_some() {
+            let _ = spawn_blocking(move || drop(unused)).await;
+        }
+    }
+
+    fn sound_level(&self) -> Option<AppEvent> {
+        let inner = self.inner();
+        let failed = Some(MicrophoneNotice::Failed.explain());
+        if let Some(voice) = &inner.calls.voice {
+            return Some(AppEvent::SoundLevel {
+                level: voice.level(),
+                failed: (voice.microphone() == Microphone::Failed)
+                    .then_some(failed)
+                    .flatten(),
+                fallback: None,
+                in_call: true,
+            });
+        }
+        if inner.calls.opening {
+            return Some(AppEvent::SoundLevel {
+                level: 0.0,
+                failed: None,
+                fallback: None,
+                in_call: true,
+            });
+        }
+        if inner.sound.failed {
+            return Some(AppEvent::SoundLevel {
+                level: 0.0,
+                failed,
+                fallback: None,
+                in_call: false,
+            });
+        }
+        let meter = inner.sound.meter.as_ref()?;
+        let missing = meter.missing().microphone;
+        Some(AppEvent::SoundLevel {
+            level: meter.level(),
+            failed: (meter.microphone() == Microphone::Failed)
+                .then_some(failed)
+                .flatten(),
+            fallback: SoundFallback::of(missing, false).map(|fallback| fallback.explain()),
+            in_call: false,
+        })
+    }
+}
+
+fn told(error: Error) -> String {
+    sentence(&error.to_string())
+}
+
+async fn show(session: Weak<Session>) {
+    let mut each = tokio::time::interval(LEVEL_EACH);
+    loop {
+        each.tick().await;
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        match session.sound_level() {
+            Some(event) => session.emit(event),
+            None => session.open_meter().await,
+        }
+    }
+}

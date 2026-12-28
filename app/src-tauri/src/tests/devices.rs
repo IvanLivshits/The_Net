@@ -11,7 +11,7 @@ use crate::{
     session::{AppEvent, NodeState, Session},
 };
 
-async fn paired(desk: &mut Machine, name: &str, directory: &LocalDirectory) -> Machine {
+pub(super) async fn paired(desk: &mut Machine, name: &str, directory: &LocalDirectory) -> Machine {
     let device = Machine::new(&format!("devices-{name}"), directory);
     let invite = desk.invite().await;
     let joining = device.join(name, &invite);

@@ -1,17 +1,18 @@
 use std::{
+    str::FromStr,
     sync::mpsc::{Receiver, Sender, channel},
     thread::{self, JoinHandle},
     time::Duration,
 };
 
 use cpal::{
-    BufferSize, Device, ErrorKind, FromSample, I24, Sample, SampleFormat, SizedSample,
+    BufferSize, Device, DeviceId, ErrorKind, FromSample, I24, Sample, SampleFormat, SizedSample,
     StreamConfig, SupportedBufferSize, SupportedStreamConfig, U24,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use rtrb::{Consumer, Producer};
 
-use crate::{Devices, Lost, Stream, VoiceError};
+use crate::{Chosen, DeviceList, Devices, Lost, Missing, RATE, SoundDevice, Stream, VoiceError};
 
 const DEVICE_FRAMES: u32 = 256;
 const OPEN_LIMIT: Duration = Duration::from_secs(10);
@@ -23,12 +24,22 @@ pub struct System;
 struct Running {
     stop: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    opened: Opened,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Opened {
     rates: (u32, u32),
+    missing: Missing,
 }
 
 impl Stream for Running {
     fn rates(&self) -> (u32, u32) {
-        self.rates
+        self.opened.rates
+    }
+
+    fn missing(&self) -> Missing {
+        self.opened.missing
     }
 }
 
@@ -41,41 +52,72 @@ impl Drop for Running {
     }
 }
 
+fn named(device: &Device) -> Option<SoundDevice> {
+    let id = device.id().ok()?.to_string();
+    let name = device.description().ok()?.name().to_string();
+    Some(SoundDevice { id, name })
+}
+
 impl Devices for System {
+    fn list(&self) -> DeviceList {
+        let host = cpal::default_host();
+        let microphones = host.input_devices().ok();
+        let speakers = host.output_devices().ok();
+        DeviceList {
+            microphones: microphones
+                .into_iter()
+                .flatten()
+                .filter_map(|device| named(&device))
+                .collect(),
+            speakers: speakers
+                .into_iter()
+                .flatten()
+                .filter_map(|device| named(&device))
+                .collect(),
+        }
+    }
+
     fn open(
         &self,
-        captured: Producer<f32>,
-        played: Consumer<f32>,
+        chosen: &Chosen,
+        captured: Option<Producer<f32>>,
+        played: Option<Consumer<f32>>,
         lost: Lost,
     ) -> Result<Box<dyn Stream>, VoiceError> {
         let (stop, stopped) = channel::<()>();
         let (ready, opened) = channel();
+        let chosen = chosen.clone();
         let thread = thread::Builder::new()
             .name("net-voice-devices".into())
-            .spawn(move || hold(captured, played, lost, &ready, &stopped))
+            .spawn(move || hold(&chosen, (captured, played), lost, &ready, &stopped))
             .map_err(|_| VoiceError::Start)?;
         let mut running = Running {
             stop: Some(stop),
             thread: Some(thread),
-            rates: (0, 0),
+            opened: Opened {
+                rates: (RATE, RATE),
+                missing: Missing::default(),
+            },
         };
-        running.rates = opened
+        running.opened = opened
             .recv_timeout(OPEN_LIMIT)
             .map_err(|_| VoiceError::Device)??;
         Ok(Box::new(running))
     }
 }
 
+type Wires = (Option<Producer<f32>>, Option<Consumer<f32>>);
+
 fn hold(
-    captured: Producer<f32>,
-    played: Consumer<f32>,
+    chosen: &Chosen,
+    wires: Wires,
     lost: Lost,
-    ready: &Sender<Result<(u32, u32), VoiceError>>,
+    ready: &Sender<Result<Opened, VoiceError>>,
     stopped: &Receiver<()>,
 ) {
-    match open(captured, played, lost) {
-        Ok((streams, rates)) => {
-            let _ = ready.send(Ok(rates));
+    match open(chosen, wires, lost) {
+        Ok((streams, opened)) => {
+            let _ = ready.send(Ok(opened));
             let _ = stopped.recv();
             drop(streams);
         }
@@ -122,42 +164,86 @@ fn failed(lost: Lost) -> impl FnMut(cpal::Error) + Send + 'static {
     }
 }
 
-type Streams = (Option<cpal::Stream>, cpal::Stream);
+type Streams = (Option<cpal::Stream>, Option<cpal::Stream>);
+
+fn chosen_device(host: &cpal::Host, id: Option<&String>) -> Option<Device> {
+    host.device_by_id(&DeviceId::from_str(id?).ok()?)
+}
 
 fn listen(
     host: &cpal::Host,
+    chosen: Option<&String>,
     captured: Producer<f32>,
     lost: Lost,
-) -> Result<(cpal::Stream, u32), VoiceError> {
-    let microphone = host.default_input_device().ok_or(VoiceError::Device)?;
-    let heard = microphone
-        .default_input_config()
-        .map_err(|_| VoiceError::Device)?;
-    let stream = capture(&microphone, &heard, captured, lost)?;
-    stream.play().map_err(|_| VoiceError::Device)?;
-    Ok((stream, heard.sample_rate()))
+) -> (Result<(cpal::Stream, u32), VoiceError>, bool) {
+    let found = chosen_device(host, chosen).filter(|device| device.default_input_config().is_ok());
+    let missing = chosen.is_some() && found.is_none();
+    let opened = (|| {
+        let microphone = found
+            .or_else(|| host.default_input_device())
+            .ok_or(VoiceError::Device)?;
+        let heard = microphone
+            .default_input_config()
+            .map_err(|_| VoiceError::Device)?;
+        let stream = capture(&microphone, &heard, captured, lost)?;
+        stream.play().map_err(|_| VoiceError::Device)?;
+        Ok((stream, heard.sample_rate()))
+    })();
+    (opened, missing)
 }
 
-fn open(
-    captured: Producer<f32>,
+fn sound(
+    host: &cpal::Host,
+    chosen: Option<&String>,
     played: Consumer<f32>,
     lost: Lost,
-) -> Result<(Streams, (u32, u32)), VoiceError> {
-    let host = cpal::default_host();
-    let speaker = host.default_output_device().ok_or(VoiceError::NoSpeaker)?;
+) -> Result<(cpal::Stream, u32, bool), VoiceError> {
+    let found = chosen_device(host, chosen).filter(|device| device.default_output_config().is_ok());
+    let missing = chosen.is_some() && found.is_none();
+    let speaker = found
+        .or_else(|| host.default_output_device())
+        .ok_or(VoiceError::NoSpeaker)?;
     let said = speaker
         .default_output_config()
         .map_err(|_| VoiceError::Device)?;
-    let (capture, heard) = match listen(&host, captured, lost.clone()) {
-        Ok((stream, rate)) => (Some(stream), rate),
-        Err(_) => {
-            lost.report_microphone();
-            (None, said.sample_rate())
+    let stream = playback(&speaker, &said, played, lost)?;
+    stream.play().map_err(|_| VoiceError::Device)?;
+    Ok((stream, said.sample_rate(), missing))
+}
+
+fn open(
+    chosen: &Chosen,
+    (captured, played): Wires,
+    lost: Lost,
+) -> Result<(Streams, Opened), VoiceError> {
+    let host = cpal::default_host();
+    let mut missing = Missing::default();
+    let (playback, said) = match played {
+        Some(played) => {
+            let (stream, rate, absent) =
+                sound(&host, chosen.speaker.as_ref(), played, lost.clone())?;
+            missing.speaker = absent;
+            (Some(stream), rate)
         }
+        None => (None, RATE),
     };
-    let playback = playback(&speaker, &said, played, lost)?;
-    playback.play().map_err(|_| VoiceError::Device)?;
-    Ok(((capture, playback), (heard, said.sample_rate())))
+    let (capture, heard) = match captured {
+        Some(captured) => {
+            let (opened, absent) =
+                listen(&host, chosen.microphone.as_ref(), captured, lost.clone());
+            missing.microphone = absent;
+            match opened {
+                Ok((stream, rate)) => (Some(stream), rate),
+                Err(_) => {
+                    lost.report_microphone();
+                    (None, said)
+                }
+            }
+        }
+        None => (None, said),
+    };
+    let rates = (heard, said);
+    Ok(((capture, playback), Opened { rates, missing }))
 }
 
 fn capture(

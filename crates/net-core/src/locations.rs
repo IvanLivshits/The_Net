@@ -21,6 +21,7 @@ use crate::{
     root_store::RootStore,
     rotation::KeyLog,
     services::PublicServices,
+    sound::SoundChoice,
 };
 
 const KEY_FILE: &str = "NET_KEY_FILE";
@@ -34,6 +35,7 @@ const FRIENDS: &str = "friends";
 const DEVICES: &str = "devices";
 const PENDING_SHARES: &str = "pending-shares";
 const SERVICES: &str = "services";
+const SOUND: &str = "sound";
 const RELAYS: &str = "relays";
 const ADDRESSES: &str = "addresses";
 const RELAY_KEY: &str = "relay-key";
@@ -42,7 +44,9 @@ const RELAY_ADMITTED: &str = "relay-admitted";
 const RELAY_REVOKED: &str = "relay-revoked";
 const RUNNING: &str = "running";
 const GUEST: &str = "guest";
-const BESIDE: [&str; 7] = [PROOF, REVOKED, BUNDLE, SHARE, SERVICES, RELAYS, ADDRESSES];
+const BESIDE: [&str; 8] = [
+    PROOF, REVOKED, BUNDLE, SHARE, SERVICES, RELAYS, ADDRESSES, SOUND,
+];
 
 /// Where The Net keeps the files of this machine when nobody names another place.
 ///
@@ -141,6 +145,23 @@ impl Locations {
     /// runs keeps its old choice until it starts again.
     pub fn set_public_services(&self, choice: PublicServices) -> Result<()> {
         choice.store(&self.services_file())
+    }
+
+    /// The file of the sound devices that the person chose on this device: the name of
+    /// [`Locations::proof_file`] with the extension `sound`. Nothing sends it anywhere.
+    pub fn sound_file(&self) -> PathBuf {
+        self.proof_file().with_extension(SOUND)
+    }
+
+    /// The sound devices that the person chose on this device. The call reads a file: do
+    /// not make it on an async thread.
+    pub fn sound_choice(&self) -> Result<SoundChoice> {
+        SoundChoice::load(&self.sound_file())
+    }
+
+    /// Stores the sound devices that the person chose on this device.
+    pub fn set_sound_choice(&self, choice: &SoundChoice) -> Result<()> {
+        choice.store(&self.sound_file())
     }
 
     /// The file with the relay list of the person. It lies next to the key file and has

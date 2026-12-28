@@ -12,7 +12,7 @@ use std::{
 
 use rtrb::{Consumer, Producer};
 
-use crate::{Devices, Lost, RATE, Stream, VoiceError};
+use crate::{Chosen, DeviceList, Devices, Lost, Missing, RATE, SoundDevice, Stream, VoiceError};
 
 const TICKS_IN_A_SECOND: u64 = 200;
 const TICK: Duration = Duration::from_millis(5);
@@ -32,6 +32,8 @@ struct State {
     quiet_room: AtomicBool,
     rate: AtomicU32,
     opened_at: Mutex<Option<Instant>>,
+    list: Mutex<DeviceList>,
+    opened_on: Mutex<Chosen>,
     spoke_at: Mutex<Option<Instant>>,
 }
 
@@ -52,11 +54,16 @@ struct Running {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     state: Arc<State>,
+    missing: Missing,
 }
 
 impl Stream for Running {
     fn rates(&self) -> (u32, u32) {
         (self.state.rate(), self.state.rate())
+    }
+
+    fn missing(&self) -> Missing {
+        self.missing
     }
 }
 
@@ -100,6 +107,32 @@ impl Memory {
     /// How many times the devices were opened.
     pub fn opened(&self) -> usize {
         self.0.opened.load(Ordering::SeqCst)
+    }
+
+    /// The system gives these devices from now on: an identifier and a name for each.
+    pub fn has(&self, microphones: &[(&str, &str)], speakers: &[(&str, &str)]) {
+        let named = |devices: &[(&str, &str)]| {
+            devices
+                .iter()
+                .map(|(id, name)| SoundDevice {
+                    id: (*id).to_string(),
+                    name: (*name).to_string(),
+                })
+                .collect()
+        };
+        *self.0.list.lock().unwrap_or_else(PoisonError::into_inner) = DeviceList {
+            microphones: named(microphones),
+            speakers: named(speakers),
+        };
+    }
+
+    /// The devices that the last opening ran on. `None` is the default of the system.
+    pub fn opened_on(&self) -> Chosen {
+        self.0
+            .opened_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The microphone does not open from now on. The speaker does.
@@ -157,15 +190,42 @@ impl Memory {
 }
 
 impl Devices for Memory {
+    fn list(&self) -> DeviceList {
+        self.0
+            .list
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn open(
         &self,
-        captured: Producer<f32>,
-        played: Consumer<f32>,
+        chosen: &Chosen,
+        captured: Option<Producer<f32>>,
+        played: Option<Consumer<f32>>,
         lost: Lost,
     ) -> Result<Box<dyn Stream>, VoiceError> {
         if self.0.broken.load(Ordering::SeqCst) {
             return Err(VoiceError::Device);
         }
+        let list = self.list();
+        let there = |devices: &[SoundDevice], id: &Option<String>| {
+            id.clone()
+                .filter(|id| devices.iter().any(|device| device.id == *id))
+        };
+        let on = Chosen {
+            microphone: there(&list.microphones, &chosen.microphone),
+            speaker: there(&list.speakers, &chosen.speaker),
+        };
+        let missing = Missing {
+            microphone: captured.is_some() && on.microphone != chosen.microphone,
+            speaker: played.is_some() && on.speaker != chosen.speaker,
+        };
+        *self
+            .0
+            .opened_on
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = on;
         self.0.fails.store(false, Ordering::SeqCst);
         self.0.microphone_fails.store(false, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
@@ -181,14 +241,15 @@ impl Devices for Memory {
             stop,
             thread: Some(thread),
             state: Arc::clone(&self.0),
+            missing,
         }))
     }
 }
 
 fn run(
     state: &State,
-    mut captured: Producer<f32>,
-    mut played: Consumer<f32>,
+    mut captured: Option<Producer<f32>>,
+    mut played: Option<Consumer<f32>>,
     stop: &AtomicBool,
     lost: &Lost,
 ) {
@@ -239,10 +300,12 @@ fn run(
             } else {
                 0.0
             };
-            if microphone {
+            if microphone && let Some(captured) = &mut captured {
                 let _ = captured.push(said + room);
             }
-            played_now.push(played.pop().unwrap_or(0.0));
+            if let Some(played) = &mut played {
+                played_now.push(played.pop().unwrap_or(0.0));
+            }
             at += 1;
         }
         state

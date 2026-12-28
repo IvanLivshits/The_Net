@@ -25,6 +25,7 @@ use crate::{
 mod calls;
 mod friends;
 mod shared;
+mod sound;
 mod state;
 
 use calls::CallDesk;
@@ -32,6 +33,10 @@ pub use calls::CallView;
 use friends::Friends;
 pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
 pub use shared::JoinPlace;
+#[cfg(test)]
+pub use sound::Listed;
+use sound::SoundDesk;
+pub use sound::SoundView;
 pub use state::NodeState;
 use state::state_runs;
 pub(crate) use state::{message_for, message_of, relay_message, state_of};
@@ -54,7 +59,7 @@ const HOLDS_ROOT_KEYS: &str = "This machine holds the root keys, so it is not re
 
 pub type Sink = Arc<dyn Fn(AppEvent) + Send + Sync>;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AppEvent {
     Node {
@@ -85,6 +90,12 @@ pub enum AppEvent {
     Friends,
     Call {
         call: CallView,
+    },
+    SoundLevel {
+        level: f32,
+        failed: Option<&'static str>,
+        fallback: Option<&'static str>,
+        in_call: bool,
     },
 }
 
@@ -151,6 +162,7 @@ struct Inner {
     telling: Option<JoinHandle<()>>,
     friends: Friends,
     calls: CallDesk,
+    sound: SoundDesk,
 }
 
 pub struct Session {
@@ -236,6 +248,7 @@ impl Session {
                 telling: None,
                 friends: Friends::default(),
                 calls: CallDesk::default(),
+                sound: SoundDesk::default(),
             }),
         })
     }

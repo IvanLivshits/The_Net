@@ -18,7 +18,7 @@ use crate::{
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
         Answered, AppEvent, FriendCode, FriendInvite, FriendRow, InviteShown, JoinPlace, Pinged,
-        Probed, Session, now,
+        Probed, Session, SoundView, now,
     },
 };
 
@@ -242,6 +242,37 @@ fn call_mute(session: Shared<'_>, muted: bool) {
     session.call_mute(muted);
 }
 
+#[tauri::command]
+async fn sound_view(session: Shared<'_>) -> Result<SoundView, String> {
+    session.sound_view().await
+}
+
+#[tauri::command]
+async fn sound_choose(
+    session: Shared<'_>,
+    microphone: bool,
+    id: Option<String>,
+) -> Result<SoundView, String> {
+    session.sound_choose(microphone, id).await
+}
+
+#[tauri::command]
+async fn sound_test(session: Shared<'_>) -> Result<Option<&'static str>, String> {
+    session.sound_test().await
+}
+
+#[tauri::command]
+async fn sound_open(session: Shared<'_>) -> Result<(), String> {
+    session.sound_open();
+    Ok(())
+}
+
+#[tauri::command]
+async fn sound_close(session: Shared<'_>) -> Result<(), String> {
+    session.sound_close().await;
+    Ok(())
+}
+
 fn shared_relay() -> Option<SharedRelay> {
     let key = option_env!("NET_SHARED_RELAY_KEY")?;
     let address = option_env!("NET_SHARED_RELAY_ADDRESS")?;
@@ -289,7 +320,12 @@ fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send
         call_answer,
         call_hang_up,
         call_dismiss,
-        call_mute
+        call_mute,
+        sound_view,
+        sound_choose,
+        sound_test,
+        sound_open,
+        sound_close
     ]
 }
 

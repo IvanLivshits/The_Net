@@ -902,6 +902,14 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The file of the chosen sound devices holds something other than a choice, or a
+    /// choice does not fit into the file.
+    #[error("{} is not a file of the chosen sound devices", .path.display())]
+    SoundFile {
+        /// The file.
+        path: PathBuf,
+    },
+
     /// The person did not turn the public services on for this device, so the node has no
     /// way to reach another node.
     #[error("the public relays and the lookup service are off for this device")]

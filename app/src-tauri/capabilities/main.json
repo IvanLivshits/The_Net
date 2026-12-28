@@ -35,6 +35,11 @@
     "allow-call-answer",
     "allow-call-hang-up",
     "allow-call-dismiss",
-    "allow-call-mute"
+    "allow-call-mute",
+    "allow-sound-view",
+    "allow-sound-choose",
+    "allow-sound-test",
+    "allow-sound-open",
+    "allow-sound-close"
   ]
 }

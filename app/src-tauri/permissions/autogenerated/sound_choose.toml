@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sound-choose"
+description = "Enables the sound_choose command without any pre-configured scope."
+commands.allow = ["sound_choose"]
+
+[[permission]]
+identifier = "deny-sound-choose"
+description = "Denies the sound_choose command without any pre-configured scope."
+commands.deny = ["sound_choose"]

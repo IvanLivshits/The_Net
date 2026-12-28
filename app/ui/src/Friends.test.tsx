@@ -192,7 +192,9 @@ function button(name: string): HTMLButtonElement {
 }
 
 function buttons(): string[] {
-  return [...host.querySelectorAll("button")].map((found) => found.textContent ?? "");
+  return [...host.querySelectorAll("button:not([role=tab])")].map(
+    (found) => found.textContent ?? "",
+  );
 }
 
 async function click(name: string, within?: Element): Promise<void> {
@@ -267,7 +269,7 @@ describe("the screens of the friends, by clicks and typing", () => {
     expect(buttons()).toEqual(["I have an invite", "Add a friend", "Close"]);
 
     await click("Close");
-    expect(buttons()).toContain("Friends");
+    expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Devices");
     expect(title()).toBe("");
   });
 
@@ -616,7 +618,7 @@ describe("the call bar", () => {
     await open();
     await told({
       kind: "call",
-      call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone: null },
+      call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone: null, devices: null },
     });
     expect(line()).toBe("In a call with Bob. Direct connection, 12 ms there and back");
     expect(barButtons()).toEqual(["Mute", "Hang up"]);
@@ -628,7 +630,7 @@ describe("the call bar", () => {
 
     await told({
       kind: "call",
-      call: { kind: "talking", person: BOB, route: "relay", ms: null, microphone: null },
+      call: { kind: "talking", person: BOB, route: "relay", ms: null, microphone: null, devices: null },
     });
     expect(line()).toBe("In a call with Bob. Through a relay");
 
@@ -638,7 +640,7 @@ describe("the call bar", () => {
 
   it("starts the next call with the microphone on after a muted call", async () => {
     await open();
-    const talking = { kind: "talking", person: BOB, route: "direct", ms: 1, microphone: null } as const;
+    const talking = { kind: "talking", person: BOB, route: "direct", ms: 1, microphone: null, devices: null } as const;
     await told({ kind: "call", call: talking });
     await click("Mute", bar());
 
@@ -654,7 +656,7 @@ describe("the call bar", () => {
     const talking = (microphone: string | null) =>
       told({
         kind: "call",
-        call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone },
+        call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone, devices: null },
       });
 
     await talking(null);
@@ -682,6 +684,7 @@ describe("the call bar", () => {
         route: "direct",
         ms: 12,
         microphone: "The microphone gives no sound.",
+        devices: null,
       },
     });
     expect(note()).toBe("The microphone gives no sound.");

@@ -63,6 +63,7 @@ mod shamir;
 mod share;
 #[cfg(test)]
 mod short_input;
+mod sound;
 mod sync;
 
 pub use access::{Access, FriendLevel};
@@ -115,4 +116,5 @@ pub use root_store::{
 };
 pub use rotation::{KeyLog, RotationRecord};
 pub use services::{PublicServices, PublicServicesNotice};
+pub use sound::{ChosenDevice, SoundChoice, SoundFallback};
 pub use sync::lend::{ShareRequest, ShareRequests};

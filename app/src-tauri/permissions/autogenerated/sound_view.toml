@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sound-view"
+description = "Enables the sound_view command without any pre-configured scope."
+commands.allow = ["sound_view"]
+
+[[permission]]
+identifier = "deny-sound-view"
+description = "Denies the sound_view command without any pre-configured scope."
+commands.deny = ["sound_view"]

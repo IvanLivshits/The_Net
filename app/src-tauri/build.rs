@@ -76,6 +76,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "call_hang_up",
         "call_dismiss",
         "call_mute",
+        "sound_view",
+        "sound_choose",
+        "sound_test",
+        "sound_open",
+        "sound_close",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())
