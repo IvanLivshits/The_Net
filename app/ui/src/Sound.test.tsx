@@ -156,8 +156,6 @@ const selected = () =>
     .filter((found) => found.getAttribute("aria-selected") === "true")
     .map((found) => found.textContent);
 const title = () => host.querySelector(".step-title")?.textContent ?? null;
-const lists = () => [...host.querySelectorAll("select")] as [HTMLSelectElement, HTMLSelectElement];
-const options = (list: HTMLSelectElement) => [...list.options].map((found) => found.textContent);
 const meter = () => host.querySelector("meter");
 const playButton = () =>
   [...host.querySelectorAll("button")].find((found) => found.textContent === "Play a test sound");
@@ -224,50 +222,16 @@ describe("the Sound tab, by clicks and keys", () => {
     expect(selected()).toEqual(["Sound"]);
   });
 
-  it("shows the two lists with the default first, and stores a choice", async () => {
+  it("has no list of microphones and no list of speakers, and says that the settings stay here", async () => {
     await open();
 
-    const [microphones, speakers] = lists();
-    expect(options(microphones)).toEqual(["System default", "Headset", "Camera"]);
-    expect(options(speakers)).toEqual(["System default", "Screen"]);
-    expect(microphones.value).toBe("");
-    expect(host.textContent).toContain("A change takes effect at the next call.");
+    expect(host.querySelector("select")).toBeNull();
+    expect(host.textContent).not.toContain("Microphone");
+    expect(host.textContent).not.toContain("Speaker");
+    expect(callsOf("sound_choose")).toEqual([]);
     expect(host.textContent).toContain(
       "These settings stay on this device. Nothing here is sent to anyone.",
     );
-
-    await act(async () => {
-      microphones.value = "m-2";
-      microphones.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(callsOf("sound_choose")).toEqual(["sound_choose true m-2"]);
-    expect(lists()[0].value).toBe("m-2");
-
-    await act(async () => {
-      const list = lists()[0];
-      list.value = "";
-      list.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(callsOf("sound_choose")).toEqual(["sound_choose true m-2", "sound_choose true null"]);
-  });
-
-  it("lists a chosen device that is not there with its stored name and a mark", async () => {
-    fake.state.view = {
-      ...fake.state.view,
-      microphones: [
-        { id: "m-1", name: "Headset", there: true },
-        { id: "m-9", name: "Old headset", there: false },
-      ],
-      microphone: "m-9",
-    };
-    await open();
-
-    expect(options(lists()[0])).toEqual([
-      "System default",
-      "Headset",
-      "Old headset (not connected now)",
-    ]);
-    expect(lists()[0].value).toBe("m-9");
   });
 
   it("opens the microphone for the bar with the tab and closes it when the person leaves", async () => {
@@ -358,7 +322,7 @@ describe("the Sound tab, by clicks and keys", () => {
     const heads = [...(columns[1]?.querySelectorAll(".sound-head") ?? [])];
     expect(heads.map((head) => head.textContent)).toEqual(["Sounds of the app", "Connection"]);
     expect(columns[1]?.querySelector(".node-state")).not.toBeNull();
-    expect(columns[0]?.querySelectorAll(".sound-head")).toHaveLength(2);
+    expect(columns[0]?.querySelectorAll(".sound-head")).toHaveLength(1);
   });
 });
 

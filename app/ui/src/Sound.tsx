@@ -2,12 +2,10 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import {
   type AppSound,
-  type Listed,
   type SoundLevel,
   type SoundView,
   numbersSet,
   numbersText,
-  soundChoose,
   soundClose,
   soundOpen,
   soundTest,
@@ -19,39 +17,6 @@ import { type NodeLine, StateLine } from "./Identity";
 import { copyText } from "./Pair";
 import { StepScreen } from "./Screen";
 import { TEXT } from "./wording";
-
-const DEFAULT = "";
-
-function DeviceList({
-  label,
-  devices,
-  chosen,
-  mark,
-  onChoose,
-}: {
-  label: string;
-  devices: Listed[];
-  chosen: string | null;
-  mark: string;
-  onChoose: (id: string | null) => void;
-}) {
-  return (
-    <label className="sound-list">
-      <span className="sound-label">{label}</span>
-      <select
-        value={chosen ?? DEFAULT}
-        onChange={(event) => onChoose(event.target.value === DEFAULT ? null : event.target.value)}
-      >
-        <option value={DEFAULT}>{TEXT.soundDefault}</option>
-        {devices.map((device) => (
-          <option key={device.id} value={device.id}>
-            {device.there ? device.name : `${device.name} (${mark})`}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
 
 export function Sound({
   tabs,
@@ -85,16 +50,6 @@ export function Sound({
     };
   }, []);
 
-  const choose = (microphone: boolean) => (id: string | null) => {
-    void soundChoose(microphone, id).then((shown) => {
-      if (shown.ok) {
-        setView(shown.value);
-        setProblem(null);
-      } else {
-        setProblem(shown.text);
-      }
-    });
-  };
   const play = () => {
     setPlaying(true);
     void soundTest().then((done) => {
@@ -144,33 +99,6 @@ export function Sound({
       <h2 className="step-title">{TEXT.soundTitle}</h2>
       <div className="sound-columns">
         <div className="sound-column">
-          <section aria-label={TEXT.soundDevices}>
-            <h3 className="sound-head">{TEXT.soundDevices}</h3>
-            {view === null ? null : (
-              <>
-                <DeviceList
-                  label={TEXT.soundMicrophone}
-                  devices={view.microphones}
-                  chosen={view.microphone}
-                  mark={view.not_there}
-                  onChoose={choose(true)}
-                />
-                <DeviceList
-                  label={TEXT.soundSpeaker}
-                  devices={view.speakers}
-                  chosen={view.speaker}
-                  mark={view.not_there}
-                  onChoose={choose(false)}
-                />
-              </>
-            )}
-            {problem === null ? null : (
-              <p className="problem" role="alert">
-                {problem}
-              </p>
-            )}
-            <p className="quiet">{TEXT.soundNextCall}</p>
-          </section>
           <section aria-label={TEXT.soundCheck}>
             <h3 className="sound-head">{TEXT.soundCheck}</h3>
             <p className="step-why">{TEXT.soundSay}</p>
@@ -265,6 +193,11 @@ export function Sound({
           </section>
         </div>
       </div>
+      {problem === null ? null : (
+        <p className="problem" role="alert">
+          {problem}
+        </p>
+      )}
       <p className="quiet sound-stays">{TEXT.soundStays}</p>
     </StepScreen>
   );
