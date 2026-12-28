@@ -155,14 +155,24 @@ impl Work {
                 lost();
                 return;
             }
-            self.say(&mut send);
-            while let Ok((at, seq, frame)) = self.frames.try_recv() {
-                let at = at.saturating_duration_since(self.started);
-                self.ear.take(seq, frame, at);
-            }
-            self.play();
+            let started = self.started;
+            self.turn(&mut send, &|| started.elapsed());
             thread::sleep(POLL);
         }
+    }
+
+    pub(crate) fn turn(&mut self, send: &mut impl FnMut(&[u8]), clock: &impl Fn() -> Duration) {
+        self.say(send);
+        while let Ok((at, seq, frame)) = self.frames.try_recv() {
+            let at = at.saturating_duration_since(self.started);
+            self.ear.take(seq, frame, at);
+        }
+        self.play(clock);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hear(&mut self, seq: u32, frame: Vec<u8>, now: Duration) {
+        self.ear.take(seq, frame, now);
     }
 
     fn say(&mut self, send: &mut impl FnMut(&[u8])) {
@@ -194,9 +204,9 @@ impl Work {
         }
     }
 
-    fn play(&mut self) {
+    fn play(&mut self, clock: &impl Fn() -> Duration) {
         while self.held() < self.playout {
-            let samples = self.ear.give(self.started.elapsed());
+            let samples = self.ear.give(clock());
             for sample in self.to_speaker.run(&samples) {
                 let _ = self.playback.push(*sample);
             }

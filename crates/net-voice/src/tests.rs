@@ -1,16 +1,23 @@
 use std::{
-    sync::{Arc, Mutex, mpsc::channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Sender, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
 
+use rtrb::RingBuffer;
+
 use crate::{
-    FRAME, RATE, Voice,
+    Consumer, FRAME, Lost, Producer, RATE, RING, Voice,
     memory::{Memory, level, level_at},
     resample::Rate,
+    worker::Work,
 };
 
 mod buffer;
+mod codec;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SECOND: usize = RATE as usize;
@@ -163,30 +170,6 @@ fn a_voice_does_not_start_when_the_devices_do_not_open() {
     assert!(!memory.is_open());
 }
 
-#[test]
-fn a_tone_that_starts_after_silence_keeps_its_level() {
-    let line = line(0);
-    line.said.says(None);
-    thread::sleep(Duration::from_millis(600));
-    let silent = line.heard.heard().len();
-    line.said.says(Some(1000.0));
-
-    let start = Instant::now();
-    while line.heard.heard().len() < silent + 2 * SECOND {
-        assert!(
-            start.elapsed() < LIMIT,
-            "no 2 seconds of sound in 10 seconds"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-
-    let heard = line.heard.heard();
-    let peak = heard[silent..]
-        .iter()
-        .fold(0.0_f32, |peak, s| peak.max(s.abs()));
-    assert!(peak < 0.7, "{peak}");
-}
-
 const CD: u32 = 44_100;
 
 fn impulse_delay(rate: &mut Rate, pieces: usize) -> usize {
@@ -262,49 +245,96 @@ fn a_tone_keeps_its_frequency_when_one_side_runs_at_44100_and_the_other_at_48000
     }
 }
 
-fn mouth_to_ear(rates: (u32, u32)) -> Duration {
-    let line = line_at(0, rates, None);
-    let start = Instant::now();
-    while line.heard.heard().len() < SECOND / 2 {
-        assert!(
-            start.elapsed() < LIMIT,
-            "no half second of silence in 10 seconds"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-    line.said.says(Some(1000.0));
-    loop {
-        let heard = line.heard.heard();
-        if let Some(first) = heard.iter().position(|sample| sample.abs() > 0.05) {
-            let played = Duration::from_secs_f64(first as f64 / f64::from(rates.1));
-            let at = line.heard.opened_at().unwrap() + played;
-            return at.saturating_duration_since(line.said.spoke_at().unwrap());
+struct Side {
+    work: Work,
+    microphone: Producer<f32>,
+    speaker: Consumer<f32>,
+    rate: u64,
+    ticks: u64,
+    at: u64,
+    played: Vec<f32>,
+    _frames: Sender<(Instant, u32, Vec<u8>)>,
+}
+
+impl Side {
+    fn new(rate: u32) -> Self {
+        let (microphone, capture) = RingBuffer::new(RING);
+        let (playback, speaker) = RingBuffer::new(RING);
+        let (frames, arriving) = channel();
+        let signs = (Arc::default(), Arc::default(), Lost::default());
+        Self {
+            work: Work::new((capture, playback), (rate, rate), arriving, signs).unwrap(),
+            microphone,
+            speaker,
+            rate: u64::from(rate),
+            ticks: 0,
+            at: 0,
+            played: Vec::new(),
+            _frames: frames,
         }
-        assert!(start.elapsed() < LIMIT, "no tone in 10 seconds");
-        thread::sleep(Duration::from_millis(20));
+    }
+
+    fn tick(&mut self, tone_from: Option<u64>) {
+        self.ticks += 1;
+        while self.at < self.ticks * self.rate / 200 {
+            let said = match tone_from {
+                Some(from) if self.at >= from => {
+                    let time = (self.at - from) as f64 / self.rate as f64;
+                    0.5 * (std::f64::consts::TAU * 1000.0 * time).sin() as f32
+                }
+                _ => 0.0,
+            };
+            self.microphone.push(said).unwrap();
+            self.played.push(self.speaker.pop().unwrap_or(0.0));
+            self.at += 1;
+        }
     }
 }
 
-fn best_of_3(rates: (u32, u32)) -> Duration {
-    (0..3).map(|_| mouth_to_ear(rates)).min().unwrap()
+fn mouth_to_ear((says_at, hears_at): (u32, u32), speaker_after: u64) -> u64 {
+    let (mut says, mut hears) = (Side::new(says_at), Side::new(hears_at));
+    let tone_from = u64::from(says_at) / 2;
+    let mut seq = 0_u32;
+    for millis in 1..=1_000_u64 {
+        let now = Duration::from_millis(millis);
+        if millis % 5 == 0 {
+            says.tick(Some(tone_from));
+        }
+        if millis % 5 == speaker_after {
+            hears.tick(None);
+        }
+        let mut sent = Vec::new();
+        says.work
+            .turn(&mut |frame: &[u8]| sent.push(frame.to_vec()), &|| now);
+        for frame in sent {
+            hears.work.hear(seq, frame, now);
+            seq += 1;
+        }
+        hears.work.turn(&mut |_: &[u8]| {}, &|| now);
+    }
+    let first = hears
+        .played
+        .iter()
+        .position(|sample| sample.abs() > 0.05)
+        .unwrap() as u64;
+    first * 1_000_000 / u64::from(hears_at) - tone_from * 1_000_000 / u64::from(says_at)
 }
 
 #[test]
 fn a_side_at_44100_adds_no_more_delay_than_its_resampler_and_one_frame_of_the_buffer() {
-    let resampler = Duration::from_millis(1);
-    let one_frame = Duration::from_millis(10);
-    let clock = Duration::from_millis(4);
-    let most = resampler + one_frame + clock;
+    let most = 1_000 + 10_000;
 
-    let same = best_of_3((RATE, RATE));
-    let from_cd = best_of_3((CD, RATE));
-    let to_cd = best_of_3((RATE, CD));
+    for speaker_after in 0..5 {
+        let same = mouth_to_ear((RATE, RATE), speaker_after);
+        let from_cd = mouth_to_ear((CD, RATE), speaker_after);
+        let to_cd = mouth_to_ear((RATE, CD), speaker_after);
 
-    eprintln!(
-        "mouth to ear in memory: 48 to 48 {same:?}, 44.1 to 48 {from_cd:?}, 48 to 44.1 {to_cd:?}"
-    );
-    assert!(from_cd <= same + most, "{from_cd:?} {same:?}");
-    assert!(to_cd <= same + most, "{to_cd:?} {same:?}");
+        eprintln!(
+            "mouth to ear, speaker {speaker_after} ms after the microphone, in microseconds: 48 to 48 {same}, 44.1 to 48 {from_cd}, 48 to 44.1 {to_cd}"
+        );
+        assert!(from_cd <= same + most, "{from_cd} {same}");
+        assert!(to_cd <= same + most, "{to_cd} {same}");
+    }
 }
 
 #[test]

@@ -327,8 +327,9 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   made), `public_services.rs` (the choice for the public services) and
   `own_relay_spike.rs` (endpoints of iroh on a relay of localhost).
 - `crates/net-voice/src/tests/buffer.rs`: the jitter buffer with a given clock and made-up arrival times, and the recovery of a lost frame.
+- `crates/net-voice/src/tests/codec.rs`: a tone through the codec alone, with its start set by the test.
 - `crates/net-voice/src/tests.rs`: a tone through the codec with
-  the devices in memory.
+  the devices in memory, and the delay of a side at 44.1 kHz with a given clock.
 - `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests.
 - `app/ui/src/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app. `tests/calls.rs`
   sends a tone through a call of two nodes with the devices in memory.
