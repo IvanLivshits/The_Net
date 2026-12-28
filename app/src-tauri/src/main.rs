@@ -280,6 +280,16 @@ fn numbers_text(session: Shared<'_>) -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn sounds_set(session: Shared<'_>, sound: String, on: bool) -> Result<SoundView, String> {
+    session.sounds_set(sound, on).await
+}
+
+#[tauri::command]
+async fn sounds_listen(session: Shared<'_>, sound: String) -> Result<Option<&'static str>, String> {
+    session.sounds_listen(sound).await
+}
+
+#[tauri::command]
 async fn sound_test(session: Shared<'_>) -> Result<Option<&'static str>, String> {
     session.sound_test().await
 }
@@ -350,6 +360,8 @@ fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send
         sound_choose,
         numbers_set,
         numbers_text,
+        sounds_set,
+        sounds_listen,
         sound_test,
         sound_open,
         sound_close

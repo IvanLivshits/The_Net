@@ -3,12 +3,14 @@ use std::{
     time::Duration,
 };
 
-use net_core::{CallNumbers, ChosenDevice, Error, MicrophoneNotice, SoundChoice, SoundFallback};
+use net_core::{
+    AppSounds, CallNumbers, ChosenDevice, Error, MicrophoneNotice, SoundChoice, SoundFallback,
+};
 use net_voice::{Chosen, Meter, Microphone, SoundDevice, play_test_sound};
 use serde::Serialize;
 use tokio::task::{JoinHandle, spawn_blocking};
 
-use super::{AppEvent, Session, blocking, sentence};
+use super::{AppEvent, Session, blocking, sentence, tones::SOUNDS};
 
 const LEVEL_EACH: Duration = Duration::from_millis(100);
 
@@ -30,6 +32,13 @@ pub struct SoundView {
     pub numbers_label: &'static str,
     pub copy_label: &'static str,
     pub copied: &'static str,
+    pub sounds: Vec<SoundSwitch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SoundSwitch {
+    pub id: &'static str,
+    pub on: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +54,15 @@ pub(super) fn chosen(choice: &SoundChoice) -> Chosen {
         microphone: id(&choice.microphone),
         speaker: id(&choice.speaker),
     }
+}
+
+fn switches(sounds: AppSounds) -> Vec<SoundSwitch> {
+    let on = [sounds.ring, sounds.waiting, sounds.ended];
+    SOUNDS
+        .iter()
+        .zip(on)
+        .map(|((id, _), on)| SoundSwitch { id, on })
+        .collect()
 }
 
 fn listed(devices: Vec<SoundDevice>, choice: Option<&ChosenDevice>) -> Vec<Listed> {
@@ -98,6 +116,7 @@ impl Session {
             numbers_label: CallNumbers::SWITCH,
             copy_label: CallNumbers::COPY,
             copied: CallNumbers::COPIED,
+            sounds: switches(choice.sounds),
         })
     }
 

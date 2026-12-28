@@ -18,6 +18,7 @@ use crate::{
     worker::Work,
 };
 
+mod app_sound;
 mod buffer;
 mod codec;
 mod microphone;

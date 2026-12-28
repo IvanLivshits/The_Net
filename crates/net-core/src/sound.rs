@@ -12,6 +12,10 @@ const SPEAKER_ID: &str = "speaker-id: ";
 const SPEAKER_NAME: &str = "speaker-name: ";
 const CALL_NUMBERS: &str = "call-numbers: ";
 const ON: &str = "on";
+const OFF: &str = "off";
+const SOUND_RING: &str = "sound-ring: ";
+const SOUND_WAITING: &str = "sound-waiting: ";
+const SOUND_ENDED: &str = "sound-ended: ";
 const LIMIT: u64 = 8192;
 const LONGEST: usize = 1024;
 
@@ -31,9 +35,32 @@ impl ChosenDevice {
     pub const NOT_THERE: &'static str = "not connected now";
 }
 
+/// Which sounds the app makes around a call on this device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppSounds {
+    /// The ring when a friend calls. It is on until the person turns it off.
+    pub ring: bool,
+    /// The tone while the person calls and waits for the answer. It is on until the person
+    /// turns it off.
+    pub waiting: bool,
+    /// The two tones when a call ends. It is off until the person turns it on.
+    pub ended: bool,
+}
+
+impl Default for AppSounds {
+    fn default() -> Self {
+        Self {
+            ring: true,
+            waiting: true,
+            ended: false,
+        }
+    }
+}
+
 /// The microphone and the speaker that the person chose for calls on this device. `None`
 /// is the default of the system. The file also holds whether the screens of a call show
-/// its numbers.
+/// its numbers and which sounds the app makes. A line of a sound is there only for a value
+/// that is not the default, so a file of an older version reads as the defaults.
 ///
 /// The choice is stored in a small text file next to the node key. It is not a secret, it
 /// is no part of the identity, and no other device and no other person gets it.
@@ -46,6 +73,8 @@ pub struct SoundChoice {
     /// Whether the screens of a call show its numbers. They show only words when it is
     /// `false`.
     pub call_numbers: bool,
+    /// The sounds of the app.
+    pub sounds: AppSounds,
 }
 
 fn fits(text: &str) -> bool {
@@ -88,13 +117,16 @@ impl SoundChoice {
         if lines.next() != Some(HEADER) {
             return Err(damaged(path));
         }
-        let mut found: [Option<&str>; 5] = [None; 5];
+        let mut found: [Option<&str>; 8] = [None; 8];
         let keys = [
             MICROPHONE_ID,
             MICROPHONE_NAME,
             SPEAKER_ID,
             SPEAKER_NAME,
             CALL_NUMBERS,
+            SOUND_RING,
+            SOUND_WAITING,
+            SOUND_ENDED,
         ];
         for line in lines {
             let place = keys
@@ -112,11 +144,20 @@ impl SoundChoice {
             speaker_id,
             speaker_name,
             numbers,
+            ring,
+            waiting,
+            ended,
         ] = found;
-        if numbers.is_some_and(|numbers| numbers != ON) {
+        let only = |line: Option<&str>, value: &str| line.is_none_or(|line| line == value);
+        if !(only(numbers, ON) && only(ring, OFF) && only(waiting, OFF) && only(ended, ON)) {
             return Err(damaged(path));
         }
         Ok(Self {
+            sounds: AppSounds {
+                ring: ring.is_none(),
+                waiting: waiting.is_none(),
+                ended: ended.is_some(),
+            },
             call_numbers: numbers.is_some(),
             microphone: device(microphone_id, microphone_name).ok_or_else(|| damaged(path))?,
             speaker: device(speaker_id, speaker_name).ok_or_else(|| damaged(path))?,
@@ -143,6 +184,15 @@ impl SoundChoice {
         }
         if self.call_numbers {
             text.push_str(&format!("{CALL_NUMBERS}{ON}\n"));
+        }
+        for (differs, key, value) in [
+            (!self.sounds.ring, SOUND_RING, OFF),
+            (!self.sounds.waiting, SOUND_WAITING, OFF),
+            (self.sounds.ended, SOUND_ENDED, ON),
+        ] {
+            if differs {
+                text.push_str(&format!("{key}{value}\n"));
+            }
         }
         let failed = |source| Error::WriteFile {
             path: path.to_path_buf(),
@@ -203,7 +253,7 @@ impl SoundFallback {
 mod tests {
     use std::fs::{read, write};
 
-    use super::{ChosenDevice, SoundChoice, SoundFallback};
+    use super::{AppSounds, ChosenDevice, SoundChoice, SoundFallback};
     use crate::{error::Error, fs::testing::TempDir};
 
     fn chosen(id: &str, name: &str) -> Option<ChosenDevice> {
@@ -221,13 +271,18 @@ mod tests {
             microphone: chosen("wasapi:{0.0.1}", "Headset (USB)"),
             speaker: chosen("wasapi:{0.0.0}", "Screen"),
             call_numbers: true,
+            sounds: AppSounds {
+                ring: false,
+                waiting: false,
+                ended: true,
+            },
         };
 
         choice.store(&path).unwrap();
 
         assert_eq!(
             read(&path).unwrap(),
-            b"thenet-sound v1\nmicrophone-id: wasapi:{0.0.1}\nmicrophone-name: Headset (USB)\nspeaker-id: wasapi:{0.0.0}\nspeaker-name: Screen\ncall-numbers: on\n"
+            b"thenet-sound v1\nmicrophone-id: wasapi:{0.0.1}\nmicrophone-name: Headset (USB)\nspeaker-id: wasapi:{0.0.0}\nspeaker-name: Screen\ncall-numbers: on\nsound-ring: off\nsound-waiting: off\nsound-ended: on\n"
         );
         assert_eq!(SoundChoice::load(&path).unwrap(), choice);
     }
@@ -242,6 +297,7 @@ mod tests {
             microphone: None,
             speaker: chosen("alsa:hw:0,0", "Card"),
             call_numbers: false,
+            sounds: AppSounds::default(),
         };
         choice.store(&path).unwrap();
 
@@ -252,6 +308,18 @@ mod tests {
         assert_eq!(SoundChoice::load(&path).unwrap(), choice);
         SoundChoice::default().store(&path).unwrap();
         assert_eq!(SoundChoice::load(&path).unwrap(), SoundChoice::default());
+        assert_eq!(read(&path).unwrap(), b"thenet-sound v1\n");
+        let sounds = SoundChoice::default().sounds;
+        assert_eq!(
+            (sounds.ring, sounds.waiting, sounds.ended),
+            (true, true, false)
+        );
+        write(&path, "thenet-sound v1\nsound-ended: on\n").unwrap();
+        let read_back = SoundChoice::load(&path).unwrap().sounds;
+        assert_eq!(
+            (read_back.ring, read_back.waiting, read_back.ended),
+            (true, true, true)
+        );
     }
 
     #[test]
@@ -267,6 +335,10 @@ mod tests {
             "thenet-sound v1\nmicrophone-id: a\nmicrophone-name: b\nmicrophone-id: c\n",
             "thenet-sound v1\nvolume: 3\n",
             "thenet-sound v1\ncall-numbers: off\n",
+            "thenet-sound v1\nsound-ring: on\n",
+            "thenet-sound v1\nsound-waiting: on\n",
+            "thenet-sound v1\nsound-ended: off\n",
+            "thenet-sound v1\nsound-ended: on\nsound-ended: on\n",
             "thenet-sound v1\ncall-numbers: on\ncall-numbers: on\n",
             "thenet-sound v1\nmicrophone-id: \nmicrophone-name: b\n",
             "thenet-sound v1\nmicrophone-id: a\tb\nmicrophone-name: b\n",
@@ -301,6 +373,7 @@ mod tests {
             microphone: chosen("a", "b"),
             speaker: None,
             call_numbers: false,
+            sounds: AppSounds::default(),
         };
         good.store(&path).unwrap();
 
@@ -314,6 +387,7 @@ mod tests {
                 microphone: chosen(id, name),
                 speaker: None,
                 call_numbers: false,
+                sounds: AppSounds::default(),
             };
             assert!(matches!(bad.store(&path), Err(Error::SoundFile { .. })));
         }
@@ -321,6 +395,7 @@ mod tests {
             microphone: chosen(&"a".repeat(1025), "b"),
             speaker: None,
             call_numbers: false,
+            sounds: AppSounds::default(),
         };
         assert!(matches!(long.store(&path), Err(Error::SoundFile { .. })));
 

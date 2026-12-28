@@ -70,7 +70,11 @@ export type SoundView = {
   numbers_label: string;
   copy_label: string;
   copied: string;
+  sounds: SoundSwitch[];
 };
+
+export type AppSound = "ring" | "waiting" | "ended";
+export type SoundSwitch = { id: AppSound; on: boolean };
 
 export type NumbersView = {
   label: string;
@@ -266,6 +270,9 @@ export const soundChoose = (microphone: boolean, id: string | null) =>
   tell<SoundView>("sound_choose", { microphone, id });
 export const numbersSet = (on: boolean) => tell<SoundView>("numbers_set", { on });
 export const numbersText = () => tell<string>("numbers_text");
+export const soundsSet = (sound: AppSound, on: boolean) =>
+  tell<SoundView>("sounds_set", { sound, on });
+export const soundsListen = (sound: AppSound) => tell<string | null>("sounds_listen", { sound });
 export const soundTest = () => tell<string | null>("sound_test");
 export const soundOpen = () => tell<null>("sound_open");
 export const soundClose = () => tell<null>("sound_close");

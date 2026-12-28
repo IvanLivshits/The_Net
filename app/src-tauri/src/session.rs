@@ -28,6 +28,7 @@ mod numbers;
 mod shared;
 mod sound;
 mod state;
+mod tones;
 mod window;
 
 use calls::CallDesk;
@@ -44,6 +45,8 @@ pub use sound::SoundView;
 use state::state_runs;
 pub use state::{NodeState, sentence};
 pub(crate) use state::{message_for, message_of, relay_message, state_of};
+#[cfg(test)]
+pub use tones::{Step, after as tone_after};
 #[cfg(test)]
 pub use window::call_window;
 pub use window::{CallTold, CallWindow, WIDTH as CALL_WINDOW_WIDTH};
@@ -172,6 +175,7 @@ struct Inner {
     sound: SoundDesk,
     window: window::WindowDesk,
     numbers: numbers::NumbersDesk,
+    tones: tones::ToneDesk,
 }
 
 pub struct Session {
@@ -250,6 +254,7 @@ impl Session {
                 sound: SoundDesk::default(),
                 window: window::WindowDesk::default(),
                 numbers: numbers::NumbersDesk::default(),
+                tones: tones::ToneDesk::default(),
             }),
         })
     }

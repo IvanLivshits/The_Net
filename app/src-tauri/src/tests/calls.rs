@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use net_core::{CallEnd, Error, LocalDirectory, MicrophoneNotice};
+use net_core::{AppSounds, CallEnd, Error, LocalDirectory, MicrophoneNotice};
 use net_voice::{
     RATE, VoiceError,
     memory::{Memory, level_at},
@@ -20,10 +20,28 @@ pub(super) struct Pair {
 }
 
 pub(super) async fn friends(name: &str) -> Pair {
+    let pair = friends_with_the_sounds_of_the_app(name).await;
+    without_the_sounds_of_the_app(&pair);
+    pair
+}
+
+pub(super) async fn friends_with_the_sounds_of_the_app(name: &str) -> Pair {
     let directory = LocalDirectory::new();
     let alice = Machine::root(&format!("{name}-alice"), &directory).await;
     let bob = Machine::root(&format!("{name}-bob"), &directory).await;
     befriended(alice, bob).await
+}
+
+pub(super) fn without_the_sounds_of_the_app(pair: &Pair) {
+    for machine in [&pair.alice, &pair.bob] {
+        let mut choice = machine.locations().sound_choice().unwrap();
+        choice.sounds = AppSounds {
+            ring: false,
+            waiting: false,
+            ended: false,
+        };
+        machine.locations().set_sound_choice(&choice).unwrap();
+    }
 }
 
 pub(super) async fn befriended(mut alice: Machine, bob: Machine) -> Pair {
@@ -132,6 +150,7 @@ async fn tones_cross(name: &str, loss: Option<u8>, rate_of_the_caller: u32) {
 }
 
 pub(super) async fn tones_cross_between(mut pair: Pair, loss: Option<u8>, rate_of_the_caller: u32) {
+    without_the_sounds_of_the_app(&pair);
     pair.alice.sound.runs_at(rate_of_the_caller);
     for (machine, hertz) in [(&pair.alice, 1000.0), (&pair.bob, 1400.0)] {
         machine.sound.says(Some(hertz));

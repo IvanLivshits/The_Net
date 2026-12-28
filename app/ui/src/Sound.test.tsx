@@ -11,6 +11,7 @@ type Fake = {
   calls: string[];
   test: Told<string | null>;
   text: Told<string>;
+  listened: Told<string | null>;
   copied: string[];
 };
 
@@ -74,6 +75,20 @@ vi.mock("./bridge", () => {
       call("sound_close");
       return told(null);
     },
+    soundsSet: (sound: string, on: boolean) => {
+      call(`sounds_set ${sound} ${on}`);
+      fake.state.view = {
+        ...fake.state.view,
+        sounds: fake.state.view.sounds.map((found) =>
+          found.id === sound ? { ...found, on } : found,
+        ),
+      };
+      return told(fake.state.view);
+    },
+    soundsListen: (sound: string) => {
+      call(`sounds_listen ${sound}`);
+      return Promise.resolve(fake.state.listened);
+    },
     numbersSet: (on: boolean) => {
       call(`numbers_set ${on}`);
       fake.state.view = { ...fake.state.view, numbers: on };
@@ -111,7 +126,13 @@ beforeEach(() => {
       numbers_label: "Show the numbers of a call",
       copy_label: "Copy the numbers of the last call",
       copied: "The numbers are on the clipboard.",
+      sounds: [
+        { id: "ring", on: true },
+        { id: "waiting", on: true },
+        { id: "ended", on: false },
+      ],
     },
+    listened: { ok: true, value: null },
     text: { ok: true, value: "The Net 0.1.0, linux x86_64\nCall: 12 s" },
     copied: [],
     onEvent: () => undefined,
@@ -334,14 +355,90 @@ describe("the Sound tab, by clicks and keys", () => {
 
     const columns = host.querySelectorAll(".sound-column");
     expect(columns).toHaveLength(2);
-    expect(columns[1]?.querySelector(".sound-head")?.textContent).toBe("Connection");
+    const heads = [...(columns[1]?.querySelectorAll(".sound-head") ?? [])];
+    expect(heads.map((head) => head.textContent)).toEqual(["Sounds of the app", "Connection"]);
     expect(columns[1]?.querySelector(".node-state")).not.toBeNull();
     expect(columns[0]?.querySelectorAll(".sound-head")).toHaveLength(2);
   });
 });
 
+describe("the sounds of the app on the Sound tab", () => {
+  const rows = () => [...host.querySelectorAll(".sounds-row")];
+  const switchOf = (row: Element) => row.querySelector('input[role="switch"]') as HTMLInputElement;
+  const listenOf = (row: Element) => row.querySelector("button");
+  const talking: AppEvent = {
+    kind: "call",
+    call: {
+      kind: "talking",
+      person: BOB,
+      name: "Bob",
+      since: 0,
+      muted: false,
+      line: "Good connection, direct",
+      trouble: null,
+      delay: null,
+      microphone: null,
+      devices: null,
+    },
+  };
+
+  it("has three rows above the connection, each a switch and a button, with the ring and the tone of waiting on", async () => {
+    await open();
+    const part = host.querySelectorAll(".sound-column")[1]?.querySelector("section");
+
+    expect(part?.getAttribute("aria-label")).toBe("Sounds of the app");
+    expect(rows().map((row) => row.querySelector("label")?.textContent)).toEqual([
+      "A friend calls you",
+      "You call and wait for the answer",
+      "A call ends",
+    ]);
+    expect(rows().map((row) => switchOf(row).checked)).toEqual([true, true, false]);
+    expect(rows().map((row) => listenOf(row)?.textContent)).toEqual(["Listen", "Listen", "Listen"]);
+    expect(rows().map((row) => listenOf(row)?.getAttribute("aria-label"))).toEqual([
+      "Listen: A friend calls you",
+      "Listen: You call and wait for the answer",
+      "Listen: A call ends",
+    ]);
+  });
+
+  it("turns one sound off and another on, and shows what the bridge stored", async () => {
+    await open();
+
+    await act(async () => switchOf(rows()[0] as Element).click());
+    await act(async () => switchOf(rows()[2] as Element).click());
+
+    expect(callsOf("sounds_set")).toEqual(["sounds_set ring false", "sounds_set ended true"]);
+    expect(rows().map((row) => switchOf(row).checked)).toEqual([false, true, true]);
+  });
+
+  it("plays the sound of a row one time with Listen, and shows what the core says about it", async () => {
+    fake.state.listened = { ok: true, value: "The chosen speaker is not connected." };
+    await open();
+
+    await act(async () => listenOf(rows()[1] as Element)?.click());
+
+    expect(callsOf("sounds_listen")).toEqual(["sounds_listen waiting"]);
+    expect(host.querySelector(".sounds-listened")?.textContent).toBe(
+      "The chosen speaker is not connected.",
+    );
+    expect(rows().map((row) => switchOf(row).checked)).toEqual([true, true, false]);
+  });
+
+  it("has no Listen while a call goes on, and keeps the switches", async () => {
+    await open();
+
+    await told(talking);
+
+    expect(rows()).toHaveLength(3);
+    expect(rows().map((row) => listenOf(row))).toEqual([null, null, null]);
+    expect(rows().map((row) => switchOf(row).disabled)).toEqual([false, false, false]);
+    expect(callsOf("sounds_listen")).toEqual([]);
+  });
+});
+
 describe("the numbers of a call on the Sound tab", () => {
-  const numbersSwitch = () => host.querySelector('input[role="switch"]') as HTMLInputElement;
+  const numbersSwitch = () =>
+    host.querySelector('.sound-switch input[role="switch"]') as HTMLInputElement;
   const copyButton = () =>
     [...host.querySelectorAll("button")].find(
       (found) => found.textContent === "Copy the numbers of the last call",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sounds-listen"
+description = "Enables the sounds_listen command without any pre-configured scope."
+commands.allow = ["sounds_listen"]
+
+[[permission]]
+identifier = "deny-sounds-listen"
+description = "Denies the sounds_listen command without any pre-configured scope."
+commands.deny = ["sounds_listen"]

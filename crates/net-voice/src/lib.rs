@@ -6,6 +6,7 @@
 //! The callback of a sound device only copies samples to and from a ring buffer. A worker
 //! thread encodes, decodes and keeps the jitter buffer.
 
+mod app_sound;
 mod jitter;
 #[cfg(any(test, debug_assertions))]
 #[doc(hidden)]
@@ -28,6 +29,7 @@ use std::{
     time::Instant,
 };
 
+pub use app_sound::{AppSound, SoundVariant, play_app_sound, play_variant};
 pub use meter::{Meter, play_test_sound};
 pub use numbers::VoiceNumbers;
 use rtrb::RingBuffer;

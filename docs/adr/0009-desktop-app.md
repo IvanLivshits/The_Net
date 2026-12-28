@@ -171,6 +171,8 @@ What the systems give. This table comes from the documentation of Tauri and of t
 
 The app does not force X11 on a Wayland session.
 
+The Sound tab has the part "Sounds of the app" in the right column, above "Connection" (task 6.4.4): a switch and a button "Listen" for each of the three sounds. "Listen" plays the sound one time, also when its switch is off, and it is not there during a call. The ring does not depend on the focus of the main window. The two commands `sounds_set` and `sounds_listen` are for the main window only.
+
 The three main screens have a row of tabs at the top: Devices, Friends and Sound (task 6.4.1). The open tab is marked with `aria-selected`, not by the line under it alone. The arrow keys, Home and End move between the tabs, and only the open tab is in the order of the Tab key. A step of a flow, as an invite or a removal, shows no tabs. The level bar of the Sound tab is the element `meter`: the policy of the page allows no style in an attribute.
 
 ## Consequences

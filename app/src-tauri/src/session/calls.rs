@@ -50,7 +50,7 @@ pub enum CallView {
 }
 
 impl CallView {
-    fn holds_the_line(&self) -> bool {
+    pub(super) fn holds_the_line(&self) -> bool {
         matches!(
             self,
             Self::Calling { .. } | Self::Incoming { .. } | Self::Talking { .. }
@@ -107,13 +107,14 @@ fn fallback(voice: &Voice) -> Option<&'static str> {
 
 impl Session {
     fn show(&self, view: CallView) {
-        {
+        let before = {
             let mut inner = self.inner();
             if inner.calls.view == view {
                 return;
             }
-            inner.calls.view = view.clone();
-        }
+            std::mem::replace(&mut inner.calls.view, view.clone())
+        };
+        self.tone_after(&before, &view);
         self.tell_call_window(&view);
         self.emit(AppEvent::Call { call: view });
     }
@@ -187,6 +188,7 @@ impl Session {
             inner.calls.opening = true;
             inner.calls.muted = false;
         }
+        self.tone_close().await;
         self.close_meter().await;
         let choice = self.locations().clone();
         #[cfg(test)]
@@ -250,6 +252,7 @@ impl Session {
     pub fn call_answer(&self, accept: bool) {
         let answer = self.inner().calls.answer.take();
         if let Some(answer) = answer {
+            self.tone_quiet();
             let _ = answer.send(accept);
         }
     }
