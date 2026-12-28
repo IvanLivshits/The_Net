@@ -23,6 +23,7 @@ use std::{
         mpsc::{Sender, channel},
     },
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
 use rtrb::RingBuffer;
@@ -33,7 +34,8 @@ pub use system::System;
 pub const RATE: u32 = 48_000;
 /// Samples in one frame of 10 ms.
 pub const FRAME: usize = 480;
-/// Frames that the jitter buffer holds before it plays.
+/// Frames that the jitter buffer holds before it plays on a steady network. It holds more
+/// while the frames arrive unevenly, up to 200 ms.
 pub const JITTER_FRAMES: usize = 2;
 
 const RING: usize = FRAME * 40;
@@ -97,7 +99,7 @@ pub struct Voice {
     stream: Option<Box<dyn Stream>>,
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
-    heard: Sender<(u32, Vec<u8>)>,
+    heard: Sender<(Instant, u32, Vec<u8>)>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -137,7 +139,7 @@ impl Voice {
 
     /// Takes a frame of the other side with its sequence number.
     pub fn heard(&self, seq: u32, frame: Vec<u8>) {
-        let _ = self.heard.send((seq, frame));
+        let _ = self.heard.send((Instant::now(), seq, frame));
     }
 
     /// Sends silence in place of the microphone, or stops doing so.

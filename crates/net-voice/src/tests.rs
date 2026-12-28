@@ -6,81 +6,14 @@ use std::{
 
 use crate::{
     FRAME, RATE, Voice,
-    jitter::{Jitter, Pulled},
     memory::{Memory, level, level_at},
     resample::Rate,
 };
 
+mod buffer;
+
 const LIMIT: Duration = Duration::from_secs(10);
 const SECOND: usize = RATE as usize;
-
-fn frame(seq: u8) -> Vec<u8> {
-    vec![seq; 3]
-}
-
-#[test]
-fn the_buffer_waits_for_its_size_and_then_gives_the_frames_in_order() {
-    let mut jitter = Jitter::new(2);
-
-    jitter.push(8, frame(8));
-    assert_eq!(jitter.pull(), Pulled::Wait);
-    jitter.push(7, frame(7));
-
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(7)));
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(8)));
-}
-
-#[test]
-fn a_frame_that_did_not_come_is_missing_and_the_next_one_plays() {
-    let mut jitter = Jitter::new(2);
-    jitter.push(1, frame(1));
-    jitter.push(3, frame(3));
-
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(1)));
-    assert_eq!(jitter.pull(), Pulled::Missing);
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(3)));
-}
-
-#[test]
-fn a_frame_that_comes_after_its_turn_is_dropped() {
-    let mut jitter = Jitter::new(2);
-    jitter.push(1, frame(1));
-    jitter.push(3, frame(3));
-    jitter.pull();
-    jitter.pull();
-
-    jitter.push(2, frame(2));
-
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(3)));
-}
-
-#[test]
-fn an_empty_buffer_conceals_one_frame_and_then_fills_again_to_its_size() {
-    let mut jitter = Jitter::new(2);
-    jitter.push(1, frame(1));
-    jitter.push(2, frame(2));
-    jitter.pull();
-    jitter.pull();
-
-    assert_eq!(jitter.pull(), Pulled::Missing);
-    assert_eq!(jitter.pull(), Pulled::Wait);
-    jitter.push(5, frame(5));
-    assert_eq!(jitter.pull(), Pulled::Wait);
-    jitter.push(6, frame(6));
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(5)));
-}
-
-#[test]
-fn a_buffer_that_grew_too_long_drops_the_oldest_frames_down_to_its_size() {
-    let mut jitter = Jitter::new(2);
-
-    for seq in 0..7 {
-        jitter.push(seq, frame(seq as u8));
-    }
-
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(5)));
-    assert_eq!(jitter.pull(), Pulled::Frame(frame(6)));
-}
 
 struct Line {
     said: Memory,
