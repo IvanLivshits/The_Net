@@ -111,8 +111,8 @@ async fn the_ring_and_the_tone_of_waiting_play_until_the_answer_and_never_over_t
 
     assert_eq!(step(&mut at_alice).await, (AppSound::Waiting, Step::Plays));
     assert_eq!(step(&mut at_bob).await, (AppSound::Ring, Step::Plays));
-    assert!(sound_at(&pair.bob, 660.0, 0).await > 0.25);
-    assert!(sound_at(&pair.alice, 425.0, 0).await > 0.25);
+    assert!(sound_at(&pair.bob, 392.0, 0).await > 0.25);
+    assert!(sound_at(&pair.alice, 350.0, 0).await > 0.25);
 
     pair.bob.session.call_answer(true);
 
@@ -161,7 +161,7 @@ async fn the_tones_of_the_end_play_one_time_after_the_sound_of_the_call_closed_w
     ended(&mut pair.bob).await;
 
     assert_eq!(step(&mut at_bob).await, (AppSound::Ended, Step::Plays));
-    assert!(sound_at(&pair.bob, 520.0, before).await > 0.25);
+    assert!(sound_at(&pair.bob, 440.0, before).await > 0.25);
     assert_eq!(step(&mut at_bob).await, (AppSound::Ended, Step::Stopped));
     assert_eq!(step(&mut at_alice).await, (AppSound::Ended, Step::Off));
     assert_eq!(pair.bob.sound.opened(), 3);
@@ -323,7 +323,7 @@ async fn listen_plays_a_sound_one_time_on_the_chosen_speaker_also_when_its_switc
         .unwrap();
     session.sounds_set("ring".into(), false).await.unwrap();
 
-    for (name, hertz) in [("ring", 660.0), ("waiting", 425.0), ("ended", 520.0)] {
+    for (name, hertz) in [("ring", 392.0), ("waiting", 350.0), ("ended", 440.0)] {
         let before = machine.sound.heard().len();
         assert_eq!(session.sounds_listen(name.into()).await, Ok(None));
         assert!(sound_at(&machine, hertz, before).await > 0.25, "{name}");

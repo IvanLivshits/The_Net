@@ -1109,3 +1109,37 @@ body {
   padding: 4px 12px;
   font-size: 13px;
 }
+
+.below:has(> .tabs) {
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.below:has(> .tabs) > .tabs,
+.below:has(> .tabs) > .step-title,
+.below:has(> .tabs) > .sound-columns,
+.below:has(> .tabs) > .sound-stays {
+  width: 740px;
+}
+
+.below.steps:has(> .tabs) {
+  margin-top: 24px;
+}
+
+.sounds-switch {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sounds-listen {
+  flex: none;
+}
+
+.below:has(> .tabs) > .step {
+  width: 740px;
+}
+
+.sound-columns {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}

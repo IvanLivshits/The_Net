@@ -56,6 +56,10 @@ const fn variant(words: &'static str, parts: &'static [Part]) -> SoundVariant {
 
 const RINGS: [SoundVariant; 3] = [
     variant(
+        "two slow deep tones that go up",
+        &[tone(392.0, 350), pause(150), tone(523.0, 450), pause(1250)],
+    ),
+    variant(
         "two soft tones that go up",
         &[tone(660.0, 180), pause(80), tone(880.0, 260), pause(1480)],
     ),
@@ -70,12 +74,12 @@ const RINGS: [SoundVariant; 3] = [
             pause(1540),
         ],
     ),
-    variant(
-        "two slow deep tones that go up",
-        &[tone(392.0, 350), pause(150), tone(523.0, 450), pause(1250)],
-    ),
 ];
 const WAITING: [SoundVariant; 3] = [
+    variant(
+        "one very long deep tone and a very long pause",
+        &[tone(350.0, 1500), pause(3500)],
+    ),
     variant(
         "one long low tone and a long pause",
         &[tone(425.0, 1000), pause(3000)],
@@ -84,12 +88,12 @@ const WAITING: [SoundVariant; 3] = [
         "two low tones close together and a pause",
         &[tone(400.0, 400), pause(200), tone(400.0, 400), pause(2000)],
     ),
-    variant(
-        "one very long deep tone and a very long pause",
-        &[tone(350.0, 1500), pause(3500)],
-    ),
 ];
 const ENDED: [SoundVariant; 3] = [
+    variant(
+        "two slow deep tones that go down",
+        &[tone(440.0, 250), pause(100), tone(294.0, 350)],
+    ),
     variant(
         "two short tones that go down",
         &[tone(520.0, 140), pause(60), tone(390.0, 180)],
@@ -103,10 +107,6 @@ const ENDED: [SoundVariant; 3] = [
             pause(40),
             tone(392.0, 140),
         ],
-    ),
-    variant(
-        "two slow deep tones that go down",
-        &[tone(440.0, 250), pause(100), tone(294.0, 350)],
     ),
 ];
 pub(crate) const LOUD: f32 = 0.33;

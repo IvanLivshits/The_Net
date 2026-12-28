@@ -37,23 +37,23 @@ fn the_three_patterns_are_these_numbers() {
     assert_eq!(
         numbers(AppSound::Ring),
         [
-            (Some(660.0), 180),
-            (None, 80),
-            (Some(880.0), 260),
-            (None, 1480)
+            (Some(392.0), 350),
+            (None, 150),
+            (Some(523.0), 450),
+            (None, 1250)
         ]
     );
     assert_eq!(
         numbers(AppSound::Waiting),
-        [(Some(425.0), 1000), (None, 3000)]
+        [(Some(350.0), 1500), (None, 3500)]
     );
     assert_eq!(
         numbers(AppSound::Ended),
-        [(Some(520.0), 140), (None, 60), (Some(390.0), 180)]
+        [(Some(440.0), 250), (None, 100), (Some(294.0), 350)]
     );
-    assert_eq!(AppSound::Ring.millis(), 2000);
-    assert_eq!(AppSound::Waiting.millis(), 4000);
-    assert_eq!(AppSound::Ended.millis(), 380);
+    assert_eq!(AppSound::Ring.millis(), 2200);
+    assert_eq!(AppSound::Waiting.millis(), 5000);
+    assert_eq!(AppSound::Ended.millis(), 700);
 }
 
 #[test]
@@ -138,10 +138,10 @@ fn a_sound_that_plays_one_time_is_whole_on_the_chosen_speaker_and_the_speaker_cl
         .rposition(|sample| sample.abs() > 0.01)
         .unwrap();
     let length = (last - from) as u32 / MILLI;
-    assert!((370..=380).contains(&length), "{length} ms");
-    assert!(level_at(&heard[from + 1440..from + 5280], 520.0, RATE) > 0.3);
-    let second = from + 200 * MILLI as usize;
-    assert!(level_at(&heard[second + 1440..second + 7200], 390.0, RATE) > 0.3);
+    assert!((690..=700).contains(&length), "{length} ms");
+    assert!(level_at(&heard[from + 1440..from + 9600], 440.0, RATE) > 0.3);
+    let second = from + 350 * MILLI as usize;
+    assert!(level_at(&heard[second + 1440..second + 14_400], 294.0, RATE) > 0.3);
     assert!(heard.iter().all(|sample| sample.abs() <= LOUD));
 }
 
@@ -162,7 +162,7 @@ fn a_sound_that_repeats_plays_again_after_its_pause_until_it_is_told_to_stop() {
 
     until("the second round of the ring", || {
         let heard = memory.heard();
-        first_sound(&heard).is_some_and(|from| heard.len() > from + round + 9600)
+        first_sound(&heard).is_some_and(|from| heard.len() > from + round + 14_400)
     });
     stop.store(true, Ordering::Relaxed);
     thread.join().unwrap();
@@ -170,9 +170,9 @@ fn a_sound_that_repeats_plays_again_after_its_pause_until_it_is_told_to_stop() {
     let heard = memory.heard();
     let from = first_sound(&heard).unwrap();
     for start in [from, from + round] {
-        assert!(level_at(&heard[start + 1440..start + 7200], 660.0, RATE) > 0.3);
+        assert!(level_at(&heard[start + 1440..start + 14_400], 392.0, RATE) > 0.3);
     }
-    let pause = &heard[from + 600 * MILLI as usize..from + 1900 * MILLI as usize];
+    let pause = &heard[from + 1000 * MILLI as usize..from + 2100 * MILLI as usize];
     assert!(pause.iter().all(|sample| *sample == 0.0));
     assert!(!memory.is_open());
 }
@@ -242,10 +242,10 @@ fn each_sound_has_three_variants_that_differ_and_the_app_uses_the_first() {
         assert!(first.words() != second.words() && second.words() != third.words());
     }
     let [ring, ..] = AppSound::Ring.variants();
-    assert_eq!(ring.words(), "two soft tones that go up");
+    assert_eq!(ring.words(), "two slow deep tones that go up");
     assert_eq!(
         ring.numbers(),
-        "660 Hz for 180 ms, pause 80 ms, 880 Hz for 260 ms, pause 1480 ms"
+        "392 Hz for 350 ms, pause 150 ms, 523 Hz for 450 ms, pause 1250 ms"
     );
 }
 
@@ -281,14 +281,14 @@ fn each_variant_has_the_ramps_and_the_peak_of_a_third_and_a_ring_of_about_2_seco
 fn a_variant_plays_on_the_speaker_with_its_own_tones() {
     let memory = Memory::default();
     let stop = AtomicBool::new(false);
-    let [_, _, third] = AppSound::Ended.variants();
+    let [_, second, _] = AppSound::Ended.variants();
 
-    play_variant(&memory, &Default::default(), third, false, &stop).unwrap();
+    play_variant(&memory, &Default::default(), second, false, &stop).unwrap();
 
     let heard = memory.heard();
     let from = first_sound(&heard).unwrap();
-    let own = level_at(&heard[from + 1440..from + 9600], 440.0, RATE);
-    let of_the_first = level_at(&heard[from + 1440..from + 9600], 520.0, RATE);
+    let own = level_at(&heard[from + 1440..from + 5280], 520.0, RATE);
+    let of_the_first = level_at(&heard[from + 1440..from + 5280], 440.0, RATE);
     assert!(
         own > 0.3 && of_the_first < own / 3.0,
         "{own} and {of_the_first}"
