@@ -327,6 +327,7 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   made), `public_services.rs` (the choice for the public services) and
   `own_relay_spike.rs` (endpoints of iroh on a relay of localhost).
 - `crates/net-voice/src/tests/buffer.rs`: the jitter buffer with a given clock and made-up arrival times, and the recovery of a lost frame.
+- `crates/net-voice/src/tests/microphone.rs`: the own microphone that does not open, fails later or gives zeros, with a given clock.
 - `crates/net-voice/src/tests/codec.rs`: a tone through the codec alone, with its start set by the test.
 - `crates/net-voice/src/tests.rs`: a tone through the codec with
   the devices in memory, and the delay of a side at 44.1 kHz with a given clock.

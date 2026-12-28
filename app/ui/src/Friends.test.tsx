@@ -616,7 +616,7 @@ describe("the call bar", () => {
     await open();
     await told({
       kind: "call",
-      call: { kind: "talking", person: BOB, route: "direct", ms: 12 },
+      call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone: null },
     });
     expect(line()).toBe("In a call with Bob. Direct connection, 12 ms there and back");
     expect(barButtons()).toEqual(["Mute", "Hang up"]);
@@ -626,7 +626,10 @@ describe("the call bar", () => {
     await click("Unmute", bar());
     expect(callsOf("call_mute")).toEqual(["call_mute true", "call_mute false"]);
 
-    await told({ kind: "call", call: { kind: "talking", person: BOB, route: "relay", ms: null } });
+    await told({
+      kind: "call",
+      call: { kind: "talking", person: BOB, route: "relay", ms: null, microphone: null },
+    });
     expect(line()).toBe("In a call with Bob. Through a relay");
 
     await click("Hang up", bar());
@@ -635,7 +638,7 @@ describe("the call bar", () => {
 
   it("starts the next call with the microphone on after a muted call", async () => {
     await open();
-    const talking = { kind: "talking", person: BOB, route: "direct", ms: 1 } as const;
+    const talking = { kind: "talking", person: BOB, route: "direct", ms: 1, microphone: null } as const;
     await told({ kind: "call", call: talking });
     await click("Mute", bar());
 
@@ -643,6 +646,51 @@ describe("the call bar", () => {
     await told({ kind: "call", call: talking });
 
     expect(barButtons()).toEqual(["Mute", "Hang up"]);
+  });
+
+  it("shows each sentence of the own microphone, and the one of no sound goes away", async () => {
+    await open();
+    const note = () => bar().querySelector(".call-note")?.textContent ?? null;
+    const talking = (microphone: string | null) =>
+      told({
+        kind: "call",
+        call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone },
+      });
+
+    await talking(null);
+    expect(note()).toBeNull();
+
+    await talking("The microphone does not work.");
+    expect(note()).toBe("The microphone does not work.");
+    expect(line()).toBe("In a call with Bob. Direct connection, 12 ms there and back");
+    expect(barButtons()).toEqual(["Mute", "Hang up"]);
+
+    await talking("The microphone gives no sound.");
+    expect(note()).toBe("The microphone gives no sound.");
+    await talking(null);
+    expect(note()).toBeNull();
+  });
+
+  it("shows no sentence of the microphone while the person is muted", async () => {
+    await open();
+    const note = () => bar().querySelector(".call-note")?.textContent ?? null;
+    await told({
+      kind: "call",
+      call: {
+        kind: "talking",
+        person: BOB,
+        route: "direct",
+        ms: 12,
+        microphone: "The microphone gives no sound.",
+      },
+    });
+    expect(note()).toBe("The microphone gives no sound.");
+
+    await click("Mute", bar());
+    expect(note()).toBeNull();
+    await click("Unmute", bar());
+
+    expect(note()).toBe("The microphone gives no sound.");
   });
 
   it("shows the sentence of the end of a call until the person closes it", async () => {

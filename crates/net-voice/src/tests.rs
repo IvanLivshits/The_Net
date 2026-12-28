@@ -1,6 +1,7 @@
 use std::{
     sync::{
         Arc, Mutex,
+        atomic::AtomicBool,
         mpsc::{Sender, channel},
     },
     thread,
@@ -18,6 +19,7 @@ use crate::{
 
 mod buffer;
 mod codec;
+mod microphone;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SECOND: usize = RATE as usize;
@@ -253,6 +255,8 @@ struct Side {
     ticks: u64,
     at: u64,
     played: Vec<f32>,
+    muted: Arc<AtomicBool>,
+    silent: Arc<AtomicBool>,
     _frames: Sender<(Instant, u32, Vec<u8>)>,
 }
 
@@ -261,9 +265,19 @@ impl Side {
         let (microphone, capture) = RingBuffer::new(RING);
         let (playback, speaker) = RingBuffer::new(RING);
         let (frames, arriving) = channel();
-        let signs = (Arc::default(), Arc::default(), Lost::default());
+        let (muted, silent) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
+        let signs = (Arc::default(), Arc::clone(&muted), Lost::default());
         Self {
-            work: Work::new((capture, playback), (rate, rate), arriving, signs).unwrap(),
+            work: Work::new(
+                (capture, playback),
+                (rate, rate),
+                arriving,
+                signs,
+                Arc::clone(&silent),
+            )
+            .unwrap(),
+            muted,
+            silent,
             microphone,
             speaker,
             rate: u64::from(rate),

@@ -3,8 +3,8 @@ use std::{
     time::Duration,
 };
 
-use net_core::{Call, CallEnd, CallSender, Calls, Error, Node, PersonId, Route};
-use net_voice::{Devices, Voice, VoiceError};
+use net_core::{Call, CallEnd, CallSender, Calls, Error, MicrophoneNotice, Node, PersonId, Route};
+use net_voice::{Devices, Microphone, Voice, VoiceError};
 use serde::Serialize;
 use tokio::{
     runtime::Handle,
@@ -31,6 +31,7 @@ pub enum CallView {
         person: String,
         route: Option<&'static str>,
         ms: Option<u64>,
+        microphone: Option<&'static str>,
     },
     Ended {
         person: String,
@@ -82,6 +83,14 @@ fn path(call: &Call) -> (Option<&'static str>, Option<u64>) {
         .rtt()
         .map(|rtt| rtt.as_millis().try_into().unwrap_or(u64::MAX));
     (route, ms)
+}
+
+fn microphone(voice: &Voice) -> Option<&'static str> {
+    match voice.microphone() {
+        Microphone::Works => None,
+        Microphone::Failed => Some(MicrophoneNotice::Failed.explain()),
+        Microphone::Silent => Some(MicrophoneNotice::Silent.explain()),
+    }
 }
 
 impl Session {
@@ -336,8 +345,12 @@ async fn talk(
     let showing = |call: &Call| {
         let (route, ms) = path(call);
         if let Some(session) = session.upgrade() {
-            let person = person.clone();
-            session.show(CallView::Talking { person, route, ms });
+            session.show(CallView::Talking {
+                person: person.clone(),
+                route,
+                ms,
+                microphone: microphone(&voice),
+            });
         }
     };
     showing(&call);

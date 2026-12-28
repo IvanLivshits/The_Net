@@ -99,20 +99,44 @@ fn config(supported: &SupportedStreamConfig) -> StreamConfig {
     }
 }
 
+fn is_the_end(error: &cpal::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::HostUnavailable
+    )
+}
+
 fn gone(lost: Lost) -> impl FnMut(cpal::Error) + Send + 'static {
     move |error| {
-        if matches!(
-            error.kind(),
-            ErrorKind::DeviceNotAvailable
-                | ErrorKind::StreamInvalidated
-                | ErrorKind::HostUnavailable
-        ) {
+        if is_the_end(&error) {
             lost.report();
         }
     }
 }
 
-type Streams = (cpal::Stream, cpal::Stream);
+fn failed(lost: Lost) -> impl FnMut(cpal::Error) + Send + 'static {
+    move |error| {
+        if is_the_end(&error) {
+            lost.report_microphone();
+        }
+    }
+}
+
+type Streams = (Option<cpal::Stream>, cpal::Stream);
+
+fn listen(
+    host: &cpal::Host,
+    captured: Producer<f32>,
+    lost: Lost,
+) -> Result<(cpal::Stream, u32), VoiceError> {
+    let microphone = host.default_input_device().ok_or(VoiceError::Device)?;
+    let heard = microphone
+        .default_input_config()
+        .map_err(|_| VoiceError::Device)?;
+    let stream = capture(&microphone, &heard, captured, lost)?;
+    stream.play().map_err(|_| VoiceError::Device)?;
+    Ok((stream, heard.sample_rate()))
+}
 
 fn open(
     captured: Producer<f32>,
@@ -120,22 +144,20 @@ fn open(
     lost: Lost,
 ) -> Result<(Streams, (u32, u32)), VoiceError> {
     let host = cpal::default_host();
-    let microphone = host
-        .default_input_device()
-        .ok_or(VoiceError::NoMicrophone)?;
     let speaker = host.default_output_device().ok_or(VoiceError::NoSpeaker)?;
-    let heard = microphone
-        .default_input_config()
-        .map_err(|_| VoiceError::Device)?;
     let said = speaker
         .default_output_config()
         .map_err(|_| VoiceError::Device)?;
-    let rates = (heard.sample_rate(), said.sample_rate());
-    let capture = capture(&microphone, &heard, captured, lost.clone())?;
+    let (capture, heard) = match listen(&host, captured, lost.clone()) {
+        Ok((stream, rate)) => (Some(stream), rate),
+        Err(_) => {
+            lost.report_microphone();
+            (None, said.sample_rate())
+        }
+    };
     let playback = playback(&speaker, &said, played, lost)?;
-    capture.play().map_err(|_| VoiceError::Device)?;
     playback.play().map_err(|_| VoiceError::Device)?;
-    Ok(((capture, playback), rates))
+    Ok(((capture, playback), (heard, said.sample_rate())))
 }
 
 fn capture(
@@ -181,7 +203,7 @@ where
                     let _ = captured.push(f32::from_sample(*sample));
                 }
             },
-            gone(lost),
+            failed(lost),
             None,
         )
         .map_err(|_| VoiceError::Device)

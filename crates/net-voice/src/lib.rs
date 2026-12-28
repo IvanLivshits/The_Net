@@ -43,20 +43,17 @@ const RING: usize = FRAME * 40;
 /// Why the sound of a call did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum VoiceError {
-    /// The system gives no microphone.
-    #[error("this device has no microphone")]
-    NoMicrophone,
     /// The system gives no speaker.
     #[error("this device has no speaker")]
     NoSpeaker,
-    /// The microphone or the speaker did not open.
-    #[error("the microphone or the speaker did not open")]
+    /// The speaker did not open.
+    #[error("the speaker did not open")]
     Device,
     /// The codec or the worker did not start.
     #[error("the sound of the call did not start")]
     Start,
-    /// The microphone or the speaker went away during the call.
-    #[error("the microphone or the speaker went away")]
+    /// The speaker went away during the call.
+    #[error("the speaker went away")]
     Lost,
 }
 
@@ -66,26 +63,50 @@ pub trait Stream: Send + Sync {
     fn rates(&self) -> (u32, u32);
 }
 
-/// The sign that a device went away. The devices give it, and the call ends.
+/// The signs that a device went away or did not open. The devices give them.
 #[derive(Debug, Clone, Default)]
-pub struct Lost(Arc<AtomicBool>);
+pub struct Lost {
+    gone: Arc<AtomicBool>,
+    microphone: Arc<AtomicBool>,
+}
 
 impl Lost {
-    /// Says that the microphone or the speaker went away.
+    /// Says that the speaker went away. The call ends.
     pub fn report(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.gone.store(true, Ordering::Relaxed);
+    }
+
+    /// Says that the microphone did not open or that its stream failed. The call goes on.
+    pub fn report_microphone(&self) {
+        self.microphone.store(true, Ordering::Relaxed);
     }
 
     fn is_reported(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.gone.load(Ordering::Relaxed)
     }
+
+    fn microphone_is_reported(&self) -> bool {
+        self.microphone.load(Ordering::Relaxed)
+    }
+}
+
+/// What the own microphone does in a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Microphone {
+    /// It gives sound, or it is muted, or the call is younger than 3 seconds.
+    Works,
+    /// It did not open, or its stream failed.
+    Failed,
+    /// It gave only exact zeros, or nothing, for the first 3 seconds that it was not muted.
+    Silent,
 }
 
 /// The microphone and the speaker of a machine.
 pub trait Devices: Send + Sync {
     /// Opens both. The microphone writes its samples to `captured`, and the speaker reads
     /// its samples from `played`. One channel each, at the rates that the stream names.
-    /// A device that goes away later reports it to `lost`.
+    /// A microphone that does not open is no error: it is reported to `lost`, and the
+    /// speaker opens alone. A device that goes away later reports it to `lost` too.
     fn open(
         &self,
         captured: Producer<f32>,
@@ -99,6 +120,8 @@ pub struct Voice {
     stream: Option<Box<dyn Stream>>,
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    silent: Arc<AtomicBool>,
+    gone: Lost,
     heard: Sender<(Instant, u32, Vec<u8>)>,
     worker: Option<JoinHandle<()>>,
 }
@@ -115,6 +138,7 @@ impl Voice {
         let (playback, played) = RingBuffer::new(RING);
         let stop = Arc::new(AtomicBool::new(false));
         let muted = Arc::new(AtomicBool::new(false));
+        let silent = Arc::new(AtomicBool::new(false));
         let gone = Lost::default();
         let (heard, frames) = channel();
         let stream = devices.open(captured, played, gone.clone())?;
@@ -122,7 +146,8 @@ impl Voice {
             (capture, playback),
             stream.rates(),
             frames,
-            (Arc::clone(&stop), Arc::clone(&muted), gone),
+            (Arc::clone(&stop), Arc::clone(&muted), gone.clone()),
+            Arc::clone(&silent),
         )?;
         let worker = thread::Builder::new()
             .name("net-voice".into())
@@ -132,6 +157,8 @@ impl Voice {
             stream: Some(stream),
             stop,
             muted,
+            silent,
+            gone,
             heard,
             worker: Some(worker),
         })
@@ -140,6 +167,19 @@ impl Voice {
     /// Takes a frame of the other side with its sequence number.
     pub fn heard(&self, seq: u32, frame: Vec<u8>) {
         let _ = self.heard.send((Instant::now(), seq, frame));
+    }
+
+    /// What the own microphone does now. A muted microphone gives no finding.
+    pub fn microphone(&self) -> Microphone {
+        if self.muted.load(Ordering::Relaxed) {
+            Microphone::Works
+        } else if self.gone.microphone_is_reported() {
+            Microphone::Failed
+        } else if self.silent.load(Ordering::Relaxed) {
+            Microphone::Silent
+        } else {
+            Microphone::Works
+        }
     }
 
     /// Sends silence in place of the microphone, or stops doing so.

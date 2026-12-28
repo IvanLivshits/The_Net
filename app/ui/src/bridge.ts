@@ -54,7 +54,13 @@ export type CallView =
   | { kind: "none" }
   | { kind: "calling"; person: string }
   | { kind: "incoming"; person: string }
-  | { kind: "talking"; person: string; route: "direct" | "relay" | "other" | null; ms: number | null }
+  | {
+      kind: "talking";
+      person: string;
+      route: "direct" | "relay" | "other" | null;
+      ms: number | null;
+      microphone: string | null;
+    }
   | { kind: "ended"; person: string; text: string };
 
 

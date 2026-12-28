@@ -22,6 +22,7 @@ const EXPECTED_LOSS: i32 = 7;
 const PACKET: usize = 400;
 const POLL: Duration = Duration::from_millis(1);
 const BACKLOG_FRAMES: usize = 4;
+pub(crate) const SILENT_AFTER: Duration = Duration::from_secs(3);
 
 pub(crate) fn part(left: usize, of: usize) -> f32 {
     let scale = |count: usize| f32::from(u8::try_from(count).unwrap_or(u8::MAX));
@@ -114,6 +115,10 @@ pub(crate) struct Work {
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
     lost: Lost,
+    silent: Arc<AtomicBool>,
+    sound: bool,
+    listened: Duration,
+    looked: Duration,
     backlog: usize,
     playout: usize,
     to_codec: Rate,
@@ -129,6 +134,7 @@ impl Work {
         (microphone, speaker): (u32, u32),
         frames: Receiver<(Instant, u32, Vec<u8>)>,
         (stop, muted, lost): (Arc<AtomicBool>, Arc<AtomicBool>, Lost),
+        silent: Arc<AtomicBool>,
     ) -> Result<Self, VoiceError> {
         let (encoder, decoder) = codec()?;
         Ok(Self {
@@ -139,6 +145,10 @@ impl Work {
             stop,
             muted,
             lost,
+            silent,
+            sound: false,
+            listened: Duration::ZERO,
+            looked: Duration::ZERO,
             backlog: frames_of(microphone, BACKLOG_FRAMES),
             playout: frames_of(speaker, 1),
             to_codec: Rate::to_frames(microphone, RATE, FRAME)?,
@@ -163,11 +173,22 @@ impl Work {
 
     pub(crate) fn turn(&mut self, send: &mut impl FnMut(&[u8]), clock: &impl Fn() -> Duration) {
         self.say(send);
+        self.watch(clock());
         while let Ok((at, seq, frame)) = self.frames.try_recv() {
             let at = at.saturating_duration_since(self.started);
             self.ear.take(seq, frame, at);
         }
         self.play(clock);
+    }
+
+    fn watch(&mut self, now: Duration) {
+        let passed = now.saturating_sub(self.looked);
+        self.looked = now;
+        if !self.muted.load(Ordering::Relaxed) {
+            self.listened = self.listened.saturating_add(passed);
+        }
+        let silent = !self.sound && self.listened >= SILENT_AFTER;
+        self.silent.store(silent, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -189,6 +210,7 @@ impl Work {
             for _ in 0..needed {
                 self.raw.push(self.capture.pop().unwrap_or(0.0));
             }
+            self.sound = self.sound || self.raw.iter().any(|sample| *sample != 0.0);
             let silence = [0.0_f32; FRAME];
             let samples = if self.muted.load(Ordering::Relaxed) {
                 &silence
