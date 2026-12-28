@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{LIMIT, Side};
+use super::{LIMIT, Side, with_much_work};
 use crate::{Microphone, RATE, Voice, memory::Memory};
 
 const QUIET: f32 = 0.0005;
@@ -84,6 +84,7 @@ fn a_muted_voice_reports_no_microphone_that_failed() {
 
 #[test]
 fn exact_zeros_for_3_seconds_are_silent_and_not_one_millisecond_sooner() {
+    let _alone = with_much_work();
     let mut side = Side::new(RATE);
 
     assert!(!silent_at(&mut side, 0..2_999, |_| 0.0));
@@ -92,6 +93,7 @@ fn exact_zeros_for_3_seconds_are_silent_and_not_one_millisecond_sooner() {
 
 #[test]
 fn a_microphone_that_gives_no_sample_at_all_for_3_seconds_is_silent() {
+    let _alone = with_much_work();
     let mut side = Side::new(RATE);
 
     for now in 1..=3_000 {
@@ -104,6 +106,7 @@ fn a_microphone_that_gives_no_sample_at_all_for_3_seconds_is_silent() {
 
 #[test]
 fn the_quiet_noise_of_a_room_is_not_silent() {
+    let _alone = with_much_work();
     let mut side = Side::new(RATE);
     let room = |now: u64| if now % 2 == 0 { QUIET } else { -QUIET };
 
@@ -112,6 +115,7 @@ fn the_quiet_noise_of_a_room_is_not_silent() {
 
 #[test]
 fn a_silent_microphone_is_no_longer_silent_when_one_sample_of_sound_comes() {
+    let _alone = with_much_work();
     let mut side = Side::new(RATE);
     assert!(silent_at(&mut side, 0..4_000, |_| 0.0));
 
@@ -121,6 +125,7 @@ fn a_silent_microphone_is_no_longer_silent_when_one_sample_of_sound_comes() {
 
 #[test]
 fn the_time_that_a_microphone_is_muted_does_not_count_to_the_3_seconds() {
+    let _alone = with_much_work();
     let mut side = Side::new(RATE);
     assert!(!silent_at(&mut side, 0..2_000, |_| 0.0));
 
