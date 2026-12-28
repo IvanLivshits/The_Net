@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use super::with_much_work;
 use crate::{FRAME, worker::codec};
 
 const LOUD: f32 = 0.5;
@@ -60,6 +61,7 @@ fn peak(samples: &[f32]) -> f32 {
 fn after_silence() -> &'static [Heard] {
     static HEARD: OnceLock<Vec<Heard>> = OnceLock::new();
     HEARD.get_or_init(|| {
+        let _alone = with_much_work();
         (0..STARTS)
             .map(|place| {
                 let start = place * STEP;
@@ -113,6 +115,7 @@ fn the_codec_doubles_a_pure_tone_on_the_known_starts_after_silence_and_on_nearly
         report()
     );
 
+    let _alone = with_much_work();
     let after_10_ms_of_tone: Vec<usize> = (0..STARTS)
         .map(|place| place * STEP)
         .filter(|start| peak(&tone_after_silence(FRAME, *start, 2 * SECOND)) >= LIMIT)
