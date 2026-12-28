@@ -73,7 +73,8 @@ own `Cargo.lock`.
   device, a friend or unknown), `service.rs` (the service-byte dispatch after hello, and
   who may use each service), `ping.rs`, `probe.rs` (which own devices are online),
   `call.rs` (a call with a friend: the signals, the one call of a device, the frames of
-  sound in datagrams) with `node/calls.rs`.
+  sound in datagrams, the transport setting of each
+  node with its short queue of datagrams) with `node/calls.rs`.
 - **Friends.** `friend.rs` (the signed entry, the name, the result of a ping),
   `friend/record.rs` (what a device stores for a friend, and the digest of the sync),
   `friend/book.rs` (the list in memory and its files), `friend/signers.rs` (the

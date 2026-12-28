@@ -10,7 +10,10 @@ use super::{
     },
 };
 use crate::{
-    call::{ACCEPT, Call, CallEnd, CallRequest, Calls, HANGUP, OFFER, QUIET, RINGING, datagram},
+    call::{
+        ACCEPT, Call, CallEnd, CallRequest, Calls, FRAMES_OF_200_MS, HANGUP, OFFER, QUEUE_COST,
+        QUEUED, QUIET, RINGING, SOUND_FRAME, datagram,
+    },
     device_proof::testing::list_with,
     error::Error,
     ping::ping,
@@ -89,6 +92,39 @@ async fn a_frame_that_is_empty_or_too_long_is_refused_and_the_call_goes_on() {
         within(at_bob.recv()).await,
         Some((0, vec![7u8; Call::MAX_FRAME]))
     );
+}
+
+#[tokio::test]
+async fn each_node_holds_at_most_the_frames_of_200_ms_of_sound_before_they_are_sent() {
+    let (_world, alice, bob) = friends("call-queue-size").await;
+
+    let from_alice = raw(&alice, &bob).await;
+    let from_bob = raw(&bob, &alice).await;
+
+    assert_eq!(QUEUED, 1540);
+    assert_eq!(from_alice.datagram_send_buffer_space(), QUEUED - QUEUE_COST);
+    assert_eq!(from_bob.datagram_send_buffer_space(), QUEUED - QUEUE_COST);
+}
+
+#[tokio::test]
+async fn of_100_frames_given_at_once_the_20_newest_arrive_and_the_older_ones_are_dropped() {
+    let (_world, alice, bob) = friends("call-queue-drops").await;
+    let mut calls = bob.calls();
+    let (at_alice, mut at_bob) = talk(&alice, BOB, &mut calls).await;
+    let sender = at_alice.sender();
+
+    for _ in 0..100 {
+        sender.send(&[7u8; SOUND_FRAME]).unwrap();
+    }
+
+    let mut arrived = Vec::new();
+    while arrived.last() != Some(&99) {
+        let (seq, frame) = within(at_bob.recv()).await.unwrap();
+        assert_eq!(frame, [7u8; SOUND_FRAME]);
+        arrived.push(seq);
+    }
+    let newest: Vec<u32> = (100 - FRAMES_OF_200_MS as u32..100).collect();
+    assert_eq!(arrived, newest);
 }
 
 #[tokio::test]

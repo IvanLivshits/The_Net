@@ -17,7 +17,7 @@ use tokio::{sync::broadcast, task::JoinHandle};
 use crate::{
     access::Access,
     bundle::RotationBundle,
-    call::Switchboard,
+    call::{self, Switchboard},
     config::{Discovery, LocalDirectory, NodeConfig, RelayAddr},
     connection::Connection,
     device_cert::{DeviceName, DeviceRole},
@@ -832,7 +832,7 @@ async fn bind_public(
     relay: Option<RelayAddr>,
     port: Option<u16>,
 ) -> Result<Endpoint> {
-    let mut builder = Endpoint::builder(presets::N0)
+    let mut builder = call::endpoint(presets::N0)
         .secret_key(secret)
         .alpns(vec![ALPN.to_vec()]);
 
@@ -850,7 +850,7 @@ async fn bind_public(
 }
 
 pub(crate) fn off_builder(secret: SecretKey, port: Option<u16>) -> Result<iroh::endpoint::Builder> {
-    let builder = Endpoint::builder(presets::Minimal)
+    let builder = call::endpoint(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .clear_address_lookup()
         .portmapper_config(PortmapperConfig::Disabled)
@@ -871,7 +871,7 @@ pub(crate) fn own_builder(
     port: Option<u16>,
     relays: &Arc<Relays>,
 ) -> Result<iroh::endpoint::Builder> {
-    let builder = Endpoint::builder(presets::Minimal)
+    let builder = call::endpoint(presets::Minimal)
         .relay_mode(RelayMode::Custom(RelayMap::empty()))
         .clear_address_lookup()
         .portmapper_config(PortmapperConfig::Disabled)
@@ -893,7 +893,7 @@ pub(crate) async fn bind_local(
     directory: &LocalDirectory,
     port: Option<u16>,
 ) -> Result<Endpoint> {
-    let endpoint = Endpoint::builder(presets::Minimal)
+    let endpoint = call::endpoint(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .address_lookup(directory.lookup())
         .secret_key(secret)

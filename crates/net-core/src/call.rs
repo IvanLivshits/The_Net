@@ -7,7 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::{
+    Endpoint,
+    endpoint::{Builder, Connection, QuicTransportConfig, RecvStream, SendStream, presets::Preset},
+};
 use tokio::{
     sync::{Notify, mpsc, oneshot, watch},
     task::JoinSet,
@@ -59,6 +62,11 @@ pub(crate) const CONNECT: Duration = Duration::from_secs(10);
 pub(crate) const CONNECT: Duration = Duration::from_secs(3);
 const FAREWELL: Duration = Duration::from_secs(1);
 const QUEUE: usize = 50;
+pub(crate) const FRAMES_OF_200_MS: usize = 20;
+pub(crate) const SOUND_FRAME: usize = 40;
+const HEAD: usize = 5;
+pub(crate) const QUEUE_COST: usize = 32;
+pub(crate) const QUEUED: usize = FRAMES_OF_200_MS * (HEAD + SOUND_FRAME + QUEUE_COST);
 const WAITING: usize = 4;
 const EARLY: usize = 4096;
 
@@ -119,8 +127,15 @@ impl CallEnd {
     }
 }
 
+pub(crate) fn endpoint(preset: impl Preset) -> Builder {
+    let transport = QuicTransportConfig::builder()
+        .datagram_send_buffer_size(QUEUED)
+        .build();
+    Endpoint::builder(preset).transport_config(transport)
+}
+
 pub(crate) fn datagram(seq: u32, frame: &[u8]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(5 + frame.len());
+    let mut bytes = Vec::with_capacity(HEAD + frame.len());
     bytes.push(CALL);
     bytes.extend_from_slice(&seq.to_be_bytes());
     bytes.extend_from_slice(frame);
