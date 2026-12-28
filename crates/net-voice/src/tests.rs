@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         mpsc::{Sender, channel},
     },
     thread,
@@ -22,7 +22,18 @@ mod codec;
 const LIMIT: Duration = Duration::from_secs(10);
 const SECOND: usize = RATE as usize;
 
+static PROCESSOR: RwLock<()> = RwLock::new(());
+
+fn in_real_time() -> RwLockReadGuard<'static, ()> {
+    PROCESSOR.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn with_much_work() -> RwLockWriteGuard<'static, ()> {
+    PROCESSOR.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 struct Line {
+    _in_real_time: RwLockReadGuard<'static, ()>,
     said: Memory,
     heard: Memory,
     sizes: Arc<Mutex<Vec<usize>>>,
@@ -35,6 +46,7 @@ fn line(lost_of_100: u32) -> Line {
 }
 
 fn line_at(lost_of_100: u32, (says_at, hears_at): (u32, u32), tone: Option<f32>) -> Line {
+    let in_real_time = in_real_time();
     let (said, heard) = (Memory::default(), Memory::default());
     said.runs_at(says_at);
     heard.runs_at(hears_at);
@@ -61,6 +73,7 @@ fn line_at(lost_of_100: u32, (says_at, hears_at): (u32, u32), tone: Option<f32>)
         }
     });
     Line {
+        _in_real_time: in_real_time,
         said,
         heard,
         sizes,
@@ -322,6 +335,7 @@ fn mouth_to_ear((says_at, hears_at): (u32, u32), speaker_after: u64) -> u64 {
 
 #[test]
 fn a_side_at_44100_adds_no_more_delay_than_its_resampler_and_one_frame_of_the_buffer() {
+    let _alone = with_much_work();
     let most = 1_000 + 10_000;
 
     for speaker_after in 0..5 {
