@@ -10,7 +10,7 @@ use crate::{
     play_test_sound,
 };
 
-fn two_of_each() -> Memory {
+pub(super) fn two_of_each() -> Memory {
     let memory = Memory::default();
     memory.has(
         &[("m-1", "Headset"), ("m-2", "Camera")],
@@ -19,14 +19,14 @@ fn two_of_each() -> Memory {
     memory
 }
 
-fn chosen(microphone: &str, speaker: &str) -> Chosen {
+pub(super) fn chosen(microphone: &str, speaker: &str) -> Chosen {
     Chosen {
         microphone: Some(microphone.into()),
         speaker: Some(speaker.into()),
     }
 }
 
-fn until(what: &str, done: impl Fn() -> bool) {
+pub(super) fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < LIMIT, "{what}: not in 10 seconds");

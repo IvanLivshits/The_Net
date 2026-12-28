@@ -118,5 +118,5 @@ pub use root_store::{
 };
 pub use rotation::{KeyLog, RotationRecord};
 pub use services::{PublicServices, PublicServicesNotice};
-pub use sound::{ChosenDevice, SoundChoice, SoundFallback};
+pub use sound::{AppSounds, ChosenDevice, SoundChoice, SoundFallback};
 pub use sync::lend::{ShareRequest, ShareRequests};

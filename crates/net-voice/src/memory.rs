@@ -24,6 +24,7 @@ struct State {
     says: Mutex<Option<f32>>,
     heard: Mutex<Vec<f32>>,
     open: AtomicUsize,
+    most_open: AtomicUsize,
     opened: AtomicUsize,
     broken: AtomicBool,
     fails: AtomicBool,
@@ -150,6 +151,11 @@ impl Memory {
         self.0.quiet_room.store(quiet, Ordering::SeqCst);
     }
 
+    /// The highest count of streams that were open at the same time.
+    pub fn most_open(&self) -> usize {
+        self.0.most_open.load(Ordering::SeqCst)
+    }
+
     /// The devices refuse to open from now on.
     pub fn breaks(&self) {
         self.0.broken.store(true, Ordering::SeqCst);
@@ -235,7 +241,8 @@ impl Devices for Memory {
             .name("net-voice-memory".into())
             .spawn(move || run(&state, captured, played, &stopped, &lost))
             .map_err(|_| VoiceError::Start)?;
-        self.0.open.fetch_add(1, Ordering::SeqCst);
+        let open = self.0.open.fetch_add(1, Ordering::SeqCst) + 1;
+        self.0.most_open.fetch_max(open, Ordering::SeqCst);
         self.0.opened.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(Running {
             stop,

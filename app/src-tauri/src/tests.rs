@@ -697,7 +697,7 @@ fn the_window_may_call_each_command_of_the_bridge_and_nothing_else() {
     let permission = |name: &String| format!("allow-{}", name.replace('_', "-"));
     let of_the_small_window = ["call_watch", "main_show"];
 
-    assert_eq!(commands.len(), 42);
+    assert_eq!(commands.len(), 44);
     assert_eq!(handled, commands);
     assert_eq!(built, commands);
     assert_eq!(
@@ -770,4 +770,5 @@ mod pairing;
 mod services;
 mod shared;
 mod sound;
+mod tones;
 mod window;

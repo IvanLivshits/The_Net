@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 
 import {
+  type AppSound,
   type Listed,
   type SoundLevel,
   type SoundView,
@@ -11,6 +12,8 @@ import {
   soundOpen,
   soundTest,
   soundView,
+  soundsListen,
+  soundsSet,
 } from "./bridge";
 import { type NodeLine, StateLine } from "./Identity";
 import { copyText } from "./Pair";
@@ -66,6 +69,7 @@ export function Sound({
   const [played, setPlayed] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [listened, setListened] = useState<string | null>(null);
 
   useEffect(() => {
     void soundView().then((shown) => {
@@ -118,6 +122,19 @@ export function Sound({
         setCopied(TEXT.notCopied);
       }
     });
+  };
+  const turn = (sound: AppSound, on: boolean) => {
+    void soundsSet(sound, on).then((shown) => {
+      if (shown.ok) {
+        setView(shown.value);
+        setProblem(null);
+      } else {
+        setProblem(shown.text);
+      }
+    });
+  };
+  const listen = (sound: AppSound) => {
+    void soundsListen(sound).then((done) => setListened(done.ok ? done.value : done.text));
   };
   const busy = inCall || level?.in_call === true;
 
@@ -186,6 +203,41 @@ export function Sound({
           </section>
         </div>
         <div className="sound-column">
+          {view === null ? null : (
+            <section aria-label={TEXT.soundsTitle}>
+              <h3 className="sound-head">{TEXT.soundsTitle}</h3>
+              <ul className="sounds">
+                {view.sounds.map((sound) => (
+                  <li className="sounds-row" key={sound.id}>
+                    <label className="sounds-switch">
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={sound.on}
+                        onChange={(event) => turn(sound.id, event.target.checked)}
+                      />
+                      <span>{TEXT.soundsOf[sound.id]}</span>
+                    </label>
+                    {busy ? null : (
+                      <button
+                        type="button"
+                        className="button outlined sounds-listen"
+                        aria-label={TEXT.soundsListenTo(TEXT.soundsOf[sound.id])}
+                        onClick={() => listen(sound.id)}
+                      >
+                        {TEXT.soundsListen}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {busy || listened === null ? null : (
+                <p className="quiet sounds-listened" role="status">
+                  {listened}
+                </p>
+              )}
+            </section>
+          )}
           <section aria-label={TEXT.soundConnection}>
             <h3 className="sound-head">{TEXT.soundConnection}</h3>
             <StateLine node={node} />
