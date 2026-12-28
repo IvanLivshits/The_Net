@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   AppEvent,
+  CallView,
   FriendAnswered,
   FriendRow,
   IdentityState,
@@ -125,6 +126,21 @@ function identity(role: string): IdentityState {
     devices: [{ node: NODE, name: "desk", role, own: true }],
     protection: null,
     after_removal: null,
+  };
+}
+
+function talk(changed: Partial<Extract<CallView, { kind: "talking" }>>): CallView {
+  return {
+    kind: "talking",
+    person: BOB,
+    name: "Bob",
+    since: NOW,
+    muted: false,
+    route: "direct",
+    ms: 12,
+    microphone: null,
+    devices: null,
+    ...changed,
   };
 }
 
@@ -604,7 +620,7 @@ describe("the call bar", () => {
 
   it("shows who calls, and accepts or declines with one click", async () => {
     await open();
-    await told({ kind: "call", call: { kind: "incoming", person: BOB } });
+    await told({ kind: "call", call: { kind: "incoming", person: BOB, name: "Bob" } });
     expect(line()).toBe("Bob calls you");
     expect(barButtons()).toEqual(["Accept", "Decline"]);
 
@@ -618,19 +634,21 @@ describe("the call bar", () => {
     await open();
     await told({
       kind: "call",
-      call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone: null, devices: null },
+      call: talk({}),
     });
     expect(line()).toBe("In a call with Bob. Direct connection, 12 ms there and back");
     expect(barButtons()).toEqual(["Mute", "Hang up"]);
 
     await click("Mute", bar());
+    await told({ kind: "call", call: talk({ muted: true }) });
     expect(barButtons()).toEqual(["Unmute", "Hang up"]);
+    expect(button("Unmute")?.getAttribute("aria-pressed")).toBe("true");
     await click("Unmute", bar());
     expect(callsOf("call_mute")).toEqual(["call_mute true", "call_mute false"]);
 
     await told({
       kind: "call",
-      call: { kind: "talking", person: BOB, route: "relay", ms: null, microphone: null, devices: null },
+      call: talk({ route: "relay", ms: null }),
     });
     expect(line()).toBe("In a call with Bob. Through a relay");
 
@@ -638,15 +656,13 @@ describe("the call bar", () => {
     expect(callsOf("call_hang_up")).toEqual(["call_hang_up"]);
   });
 
-  it("starts the next call with the microphone on after a muted call", async () => {
+  it("shows the mute that the bridge says, not the click", async () => {
     await open();
-    const talking = { kind: "talking", person: BOB, route: "direct", ms: 1, microphone: null, devices: null } as const;
-    await told({ kind: "call", call: talking });
+    await told({ kind: "call", call: talk({}) });
+
     await click("Mute", bar());
 
-    await told({ kind: "call", call: { kind: "ended", person: BOB, text: "You ended the call." } });
-    await told({ kind: "call", call: talking });
-
+    expect(callsOf("call_mute")).toEqual(["call_mute true"]);
     expect(barButtons()).toEqual(["Mute", "Hang up"]);
   });
 
@@ -656,7 +672,7 @@ describe("the call bar", () => {
     const talking = (microphone: string | null) =>
       told({
         kind: "call",
-        call: { kind: "talking", person: BOB, route: "direct", ms: 12, microphone, devices: null },
+        call: talk({ microphone }),
       });
 
     await talking(null);
@@ -671,29 +687,6 @@ describe("the call bar", () => {
     expect(note()).toBe("The microphone gives no sound.");
     await talking(null);
     expect(note()).toBeNull();
-  });
-
-  it("shows no sentence of the microphone while the person is muted", async () => {
-    await open();
-    const note = () => bar().querySelector(".call-note")?.textContent ?? null;
-    await told({
-      kind: "call",
-      call: {
-        kind: "talking",
-        person: BOB,
-        route: "direct",
-        ms: 12,
-        microphone: "The microphone gives no sound.",
-        devices: null,
-      },
-    });
-    expect(note()).toBe("The microphone gives no sound.");
-
-    await click("Mute", bar());
-    expect(note()).toBeNull();
-    await click("Unmute", bar());
-
-    expect(note()).toBe("The microphone gives no sound.");
   });
 
   it("shows the sentence of the end of a call until the person closes it", async () => {

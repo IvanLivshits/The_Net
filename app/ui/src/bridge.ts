@@ -71,10 +71,13 @@ export type SoundView = {
 export type CallView =
   | { kind: "none" }
   | { kind: "calling"; person: string }
-  | { kind: "incoming"; person: string }
+  | { kind: "incoming"; person: string; name: string | null }
   | {
       kind: "talking";
       person: string;
+      name: string | null;
+      since: number;
+      muted: boolean;
       route: "direct" | "relay" | "other" | null;
       ms: number | null;
       microphone: string | null;
@@ -223,6 +226,14 @@ export const callAnswer = (accept: boolean) => tell<null>("call_answer", { accep
 export const callHangUp = () => tell<null>("call_hang_up");
 export const callDismiss = () => tell<null>("call_dismiss");
 export const callMute = (muted: boolean) => tell<null>("call_mute", { muted });
+export const mainShow = () => tell<null>("main_show");
+
+export function callWatch(onCall: (call: CallView) => void): void {
+  const channel = new Channel<CallView>();
+  channel.onmessage = onCall;
+  void invoke("call_watch", { channel });
+}
+
 export const soundView = () => tell<SoundView>("sound_view");
 export const soundChoose = (microphone: boolean, id: string | null) =>
   tell<SoundView>("sound_choose", { microphone, id });

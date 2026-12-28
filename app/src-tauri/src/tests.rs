@@ -687,28 +687,49 @@ fn the_window_may_call_each_command_of_the_bridge_and_nothing_else() {
         .skip(1)
         .map(|rest| {
             let rest = &rest[rest.find("fn ").unwrap() + 3..];
-            rest[..rest.find('(').unwrap()].to_string()
+            rest[..rest.find(['(', '<']).unwrap()].to_string()
         })
         .collect();
     commands.retain(|name| name != "]");
     let handled = listed(main, "generate_handler![", ']');
     let built = listed(include_str!("../build.rs"), ".commands(&[", ']');
-    let allowed = listed(
-        include_str!("../capabilities/main.json"),
-        "\"permissions\": [",
-        ']',
-    );
+    let allowed = |file: &str| listed(file, "\"permissions\": [", ']');
+    let permission = |name: &String| format!("allow-{}", name.replace('_', "-"));
+    let of_the_small_window = ["call_watch", "main_show"];
 
-    assert_eq!(commands.len(), 38);
+    assert_eq!(commands.len(), 40);
     assert_eq!(handled, commands);
     assert_eq!(built, commands);
     assert_eq!(
-        allowed,
+        allowed(include_str!("../capabilities/main.json")),
         commands
             .iter()
-            .map(|name| format!("allow-{}", name.replace('_', "-")))
+            .filter(|name| !of_the_small_window.contains(&name.as_str()))
+            .map(permission)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn the_small_window_may_call_its_five_commands_and_drag_itself_and_nothing_else() {
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/call.json")).unwrap();
+
+    assert_eq!(file["windows"], serde_json::json!(["call"]));
+    assert_eq!(
+        file["permissions"],
+        serde_json::json!([
+            "allow-call-answer",
+            "allow-call-hang-up",
+            "allow-call-mute",
+            "allow-call-watch",
+            "allow-main-show",
+            "core:window:allow-start-dragging"
+        ])
+    );
+    let main: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+    assert_eq!(main["windows"], serde_json::json!(["main"]));
 }
 
 #[test]
@@ -740,6 +761,7 @@ fn an_identity_made_with_the_real_cost_opens_with_a_store_of_a_release() {
     ));
 }
 
+mod call_window;
 mod calls;
 mod devices;
 mod friends;

@@ -10,9 +10,13 @@ import {
 } from "./bridge";
 import { TEXT } from "./wording";
 
-function pathText(view: Extract<CallView, { kind: "talking" }>): string {
+export function pathText(view: Extract<CallView, { kind: "talking" }>): string {
   const route =
-    view.route === "direct" ? TEXT.callDirect : view.route === "relay" ? TEXT.callRelay : null;
+    view.route === "direct"
+      ? TEXT.callDirect
+      : view.route === "relay"
+        ? TEXT.callRelay
+        : null;
   const delay = view.ms === null ? null : TEXT.callDelay(view.ms);
   return [route, delay].filter((part) => part !== null).join(", ");
 }
@@ -20,7 +24,6 @@ function pathText(view: Extract<CallView, { kind: "talking" }>): string {
 function CallBarView({
   call,
   name,
-  muted,
   onAccept,
   onDecline,
   onHangUp,
@@ -29,11 +32,10 @@ function CallBarView({
 }: {
   call: CallView;
   name: string;
-  muted: boolean;
   onAccept: () => void;
   onDecline: () => void;
   onHangUp: () => void;
-  onMute: () => void;
+  onMute: (muted: boolean) => void;
   onClose: () => void;
 }) {
   if (call.kind === "none") {
@@ -66,12 +68,19 @@ function CallBarView({
             {TEXT.callTalking(name)}
             <span className="quiet"> {pathText(call)}</span>
           </span>
-          {call.microphone !== null && !muted ? (
+          {call.microphone === null ? null : (
             <span className="call-note">{call.microphone}</span>
-          ) : null}
-          {call.devices === null ? null : <span className="call-note">{call.devices}</span>}
-          <button type="button" className="button outlined" aria-pressed={muted} onClick={onMute}>
-            {muted ? TEXT.callUnmute : TEXT.callMute}
+          )}
+          {call.devices === null ? null : (
+            <span className="call-note">{call.devices}</span>
+          )}
+          <button
+            type="button"
+            className="button outlined"
+            aria-pressed={call.muted}
+            onClick={() => onMute(!call.muted)}
+          >
+            {call.muted ? TEXT.callUnmute : TEXT.callMute}
           </button>
           <button type="button" className="button filled" onClick={onHangUp}>
             {TEXT.callHangUp}
@@ -92,20 +101,17 @@ function CallBarView({
 
 export function CallBar({ call }: { call: CallView }) {
   const [names, setNames] = useState<Record<string, string>>({});
-  const [muted, setMuted] = useState(false);
   const person = call.kind === "none" ? null : call.person;
-
-  useEffect(() => {
-    if (call.kind !== "talking") {
-      setMuted(false);
-    }
-  }, [call.kind]);
 
   useEffect(() => {
     if (person !== null && names[person] === undefined) {
       void friendsList().then((listed) => {
         if (listed.ok) {
-          setNames(Object.fromEntries(listed.value.map((friend) => [friend.person, friend.name])));
+          setNames(
+            Object.fromEntries(
+              listed.value.map((friend) => [friend.person, friend.name]),
+            ),
+          );
         }
       });
     }
@@ -115,14 +121,10 @@ export function CallBar({ call }: { call: CallView }) {
     <CallBarView
       call={call}
       name={person === null ? "" : (names[person] ?? TEXT.callFriend)}
-      muted={muted}
       onAccept={() => void callAnswer(true)}
       onDecline={() => void callAnswer(false)}
       onHangUp={() => void callHangUp()}
-      onMute={() => {
-        void callMute(!muted);
-        setMuted(!muted);
-      }}
+      onMute={(muted) => void callMute(muted)}
       onClose={() => void callDismiss()}
     />
   );

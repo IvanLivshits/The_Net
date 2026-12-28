@@ -14,7 +14,7 @@ use tokio::{
     task::{JoinHandle, spawn_blocking},
 };
 
-use super::{AppEvent, NO_NODE, Session, friends::person_of, sentence, sound::chosen};
+use super::{AppEvent, NO_NODE, Session, friends::person_of, now, sentence, sound::chosen};
 
 const LOOK: Duration = Duration::from_secs(1);
 
@@ -28,9 +28,13 @@ pub enum CallView {
     },
     Incoming {
         person: String,
+        name: Option<String>,
     },
     Talking {
         person: String,
+        name: Option<String>,
+        since: u64,
+        muted: bool,
         route: Option<&'static str>,
         ms: Option<u64>,
         microphone: Option<&'static str>,
@@ -64,11 +68,12 @@ fn default_sound() -> Arc<dyn Devices> {
 
 #[derive(Default)]
 pub(super) struct CallDesk {
-    view: CallView,
+    pub(super) view: CallView,
     stop: Option<oneshot::Sender<()>>,
     answer: Option<oneshot::Sender<bool>>,
     pub(super) voice: Option<Arc<Voice>>,
     pub(super) opening: bool,
+    muted: bool,
     sound: Option<Arc<dyn Devices>>,
     #[cfg(test)]
     loss: Option<u8>,
@@ -97,6 +102,13 @@ fn microphone(voice: &Voice) -> Option<&'static str> {
     }
 }
 
+fn heard(voice: &Voice, muted: bool) -> Option<&'static str> {
+    match muted {
+        true => None,
+        false => microphone(voice),
+    }
+}
+
 fn fallback(voice: &Voice) -> Option<&'static str> {
     let missing = voice.missing();
     SoundFallback::of(missing.microphone, missing.speaker).map(|fallback| fallback.explain())
@@ -111,6 +123,7 @@ impl Session {
             }
             inner.calls.view = view.clone();
         }
+        self.tell_call_window(&view);
         self.emit(AppEvent::Call { call: view });
     }
 
@@ -129,9 +142,35 @@ impl Session {
     }
 
     pub fn call_mute(&self, muted: bool) {
-        if let Some(voice) = &self.inner().calls.voice {
+        let view = {
+            let mut inner = self.inner();
+            let Some(voice) = inner.calls.voice.clone() else {
+                return;
+            };
             voice.mute(muted);
-        }
+            inner.calls.muted = muted;
+            let mut view = inner.calls.view.clone();
+            let CallView::Talking {
+                muted: shown,
+                microphone: said,
+                ..
+            } = &mut view
+            else {
+                return;
+            };
+            *shown = muted;
+            *said = heard(&voice, muted);
+            view
+        };
+        self.show(view);
+    }
+
+    fn friend_name(&self, person: &str) -> Option<String> {
+        let friends = self.node()?.friends();
+        let friend = friends
+            .iter()
+            .find(|friend| friend.person().to_string() == person)?;
+        Some(friend.name().to_string())
     }
 
     #[cfg(test)]
@@ -151,7 +190,11 @@ impl Session {
         sender: CallSender,
     ) -> Result<(Arc<Voice>, oneshot::Receiver<()>), String> {
         let devices = self.sound();
-        self.inner().calls.opening = true;
+        {
+            let mut inner = self.inner();
+            inner.calls.opening = true;
+            inner.calls.muted = false;
+        }
         self.close_meter().await;
         let choice = self.locations().clone();
         #[cfg(test)]
@@ -257,7 +300,7 @@ impl Session {
         }
         self.close_sound(None).await;
         if let CallView::Calling { person }
-        | CallView::Incoming { person }
+        | CallView::Incoming { person, .. }
         | CallView::Talking { person, .. } = view
         {
             self.end_call(person, CallEnd::Lost.explain());
@@ -303,6 +346,7 @@ async fn take(mut calls: Calls, session: Weak<Session>) {
             inner.calls.stop = Some(stop);
             drop(inner);
             session.show(CallView::Incoming {
+                name: session.friend_name(&person),
                 person: person.clone(),
             });
             true
@@ -356,15 +400,21 @@ async fn talk(
             return;
         }
     };
+    let name = opening.friend_name(&person);
     drop(opening);
+    let since = now();
     let showing = |call: &Call| {
         let (route, ms) = path(call);
         if let Some(session) = session.upgrade() {
+            let muted = session.inner().calls.muted;
             session.show(CallView::Talking {
                 person: person.clone(),
+                name: name.clone(),
+                since,
+                muted,
                 route,
                 ms,
-                microphone: microphone(&voice),
+                microphone: heard(&voice, muted),
                 devices: fallback(&voice),
             });
         }
