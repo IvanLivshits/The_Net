@@ -148,13 +148,16 @@ async fn the_tones_of_the_end_play_one_time_after_the_sound_of_the_call_closed_w
     let shown = pair.bob.session.sounds_set("ended".into(), true).await;
     assert!(shown.unwrap().sounds[2].on);
     rings(&mut pair).await;
+    assert_eq!(step(&mut at_alice).await, (AppSound::Waiting, Step::Plays));
+    assert_eq!(step(&mut at_bob).await, (AppSound::Ring, Step::Plays));
     pair.bob.session.call_answer(true);
     talking(&mut pair.alice).await;
     talking(&mut pair.bob).await;
-    for steps in [&mut at_alice, &mut at_bob] {
-        step(steps).await;
-        step(steps).await;
-    }
+    assert_eq!(
+        step(&mut at_alice).await,
+        (AppSound::Waiting, Step::Stopped)
+    );
+    assert_eq!(step(&mut at_bob).await, (AppSound::Ring, Step::Stopped));
     let before = pair.bob.sound.heard().len();
 
     pair.alice.session.call_hang_up();
@@ -350,6 +353,7 @@ async fn listen_is_refused_while_a_friend_calls_and_the_ring_goes_on() {
     let mut pair = friends_with_the_sounds_of_the_app("tones-listen-ring").await;
     let (_, mut at_bob) = waits(&mut pair).await;
     assert_eq!(step(&mut at_bob).await, (AppSound::Ring, Step::Plays));
+    assert!(sound_at(&pair.bob, 392.0, 0).await > 0.25);
 
     let refused = pair.bob.session.sounds_listen("ended".into()).await;
 

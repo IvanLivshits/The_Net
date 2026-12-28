@@ -7,7 +7,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::sound::{chosen, two_of_each, until};
+use super::{
+    in_real_time,
+    sound::{chosen, two_of_each, until},
+    with_much_work,
+};
 use crate::{
     AppSound, Missing, RATE, VoiceError,
     app_sound::{LOUD, Part, RAMP_MILLIS, sample, sample_of},
@@ -58,6 +62,7 @@ fn the_three_patterns_are_these_numbers() {
 
 #[test]
 fn each_tone_of_a_pattern_has_its_frequency_and_its_length_and_each_pause_is_silent() {
+    let _alone = with_much_work();
     for sound in ALL {
         let samples = round(sound);
         let mut from = 0;
@@ -81,6 +86,7 @@ fn each_tone_of_a_pattern_has_its_frequency_and_its_length_and_each_pause_is_sil
 
 #[test]
 fn each_tone_starts_and_ends_with_a_ramp_so_nothing_clicks_and_the_peak_is_a_third() {
+    let _alone = with_much_work();
     let ramp = (RAMP_MILLIS * MILLI) as usize;
     for sound in ALL {
         let samples = round(sound);
@@ -116,6 +122,7 @@ fn first_sound(heard: &[f32]) -> Option<usize> {
 
 #[test]
 fn a_sound_that_plays_one_time_is_whole_on_the_chosen_speaker_and_the_speaker_closes() {
+    let _alone = in_real_time();
     let memory = two_of_each();
     let stop = AtomicBool::new(false);
 
@@ -156,6 +163,7 @@ fn playing(memory: &Memory, sound: AppSound) -> (Arc<AtomicBool>, thread::JoinHa
 
 #[test]
 fn a_sound_that_repeats_plays_again_after_its_pause_until_it_is_told_to_stop() {
+    let _alone = in_real_time();
     let memory = Memory::default();
     let (stop, thread) = playing(&memory, AppSound::Ring);
     let round = (AppSound::Ring.millis() * MILLI) as usize;
@@ -179,6 +187,7 @@ fn a_sound_that_repeats_plays_again_after_its_pause_until_it_is_told_to_stop() {
 
 #[test]
 fn a_sound_stops_within_one_buffer_of_the_speaker_when_it_is_told_to() {
+    let _alone = in_real_time();
     let memory = Memory::default();
     let (stop, thread) = playing(&memory, AppSound::Waiting);
     until("the tone", || first_sound(&memory.heard()).is_some());
@@ -203,6 +212,7 @@ fn a_sound_stops_within_one_buffer_of_the_speaker_when_it_is_told_to() {
 
 #[test]
 fn a_speaker_that_does_not_open_is_an_error_and_a_missing_one_falls_back() {
+    let _alone = in_real_time();
     let memory = two_of_each();
     let stop = AtomicBool::new(false);
 
@@ -223,6 +233,7 @@ fn a_speaker_that_does_not_open_is_an_error_and_a_missing_one_falls_back() {
 
 #[test]
 fn a_sound_that_is_stopped_before_it_starts_plays_nothing() {
+    let _alone = in_real_time();
     let memory = Memory::default();
     let stop = AtomicBool::new(true);
 
@@ -251,6 +262,7 @@ fn each_sound_has_three_variants_that_differ_and_the_app_uses_the_first() {
 
 #[test]
 fn each_variant_has_the_ramps_and_the_peak_of_a_third_and_a_ring_of_about_2_seconds() {
+    let _alone = with_much_work();
     for sound in ALL {
         for variant in sound.variants() {
             let samples: Vec<f32> = (0..variant.millis() * MILLI)
@@ -279,6 +291,7 @@ fn each_variant_has_the_ramps_and_the_peak_of_a_third_and_a_ring_of_about_2_seco
 
 #[test]
 fn a_variant_plays_on_the_speaker_with_its_own_tones() {
+    let _alone = in_real_time();
     let memory = Memory::default();
     let stop = AtomicBool::new(false);
     let [_, second, _] = AppSound::Ended.variants();
