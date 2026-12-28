@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use net_core::{CallEnd, Error, LocalDirectory};
+use net_core::{CallEnd, Error, LocalDirectory, MicrophoneNotice};
 use net_voice::{
     RATE, VoiceError,
     memory::{Memory, level_at},
@@ -261,8 +261,8 @@ async fn a_muted_side_is_not_heard_and_is_heard_again_after_it() {
 }
 
 #[tokio::test]
-async fn a_call_ends_with_the_sentence_of_the_sound_when_the_microphone_does_not_open() {
-    let mut pair = friends("call-no-microphone").await;
+async fn a_call_ends_with_the_sentence_of_the_sound_when_the_devices_do_not_open() {
+    let mut pair = friends("call-no-devices").await;
     pair.bob.sound.breaks();
     rings(&mut pair).await;
 
@@ -270,10 +270,110 @@ async fn a_call_ends_with_the_sentence_of_the_sound_when_the_microphone_does_not
 
     assert_eq!(
         ended(&mut pair.bob).await,
-        sentence(&VoiceError::NoMicrophone.to_string())
+        sentence(&VoiceError::Device.to_string())
     );
     assert_eq!(ended(&mut pair.alice).await, CallEnd::PeerHungUp.explain());
     microphones_are_closed(&pair);
+}
+
+async fn says_of_the_microphone(machine: &mut Machine, wanted: Option<MicrophoneNotice>) {
+    let wanted = wanted.map(|notice| notice.explain());
+    let says = |call: &CallView| matches!(call, CallView::Talking { microphone, .. } if *microphone == wanted);
+    if says(&machine.session.call_view()) {
+        while machine.events.try_recv().is_ok() {}
+        return;
+    }
+    view(machine, says).await;
+}
+
+#[tokio::test]
+async fn a_call_goes_on_and_says_so_when_the_own_microphone_does_not_open() {
+    let mut pair = friends("call-no-microphone").await;
+    pair.bob.sound.has_no_microphone();
+    pair.alice.sound.says(Some(1000.0));
+    rings(&mut pair).await;
+
+    pair.bob.session.call_answer(true);
+
+    says_of_the_microphone(&mut pair.bob, Some(MicrophoneNotice::Failed)).await;
+    let heard = second_of_sound(&pair.bob.sound).await;
+    assert!(level(&pair.bob.sound, &heard, 1000.0) > 0.25);
+    assert!(matches!(
+        pair.alice.session.call_view(),
+        CallView::Talking {
+            microphone: None,
+            ..
+        }
+    ));
+    assert!(pair.bob.sound.is_open());
+}
+
+#[tokio::test]
+async fn a_call_goes_on_and_says_so_when_the_stream_of_the_own_microphone_fails_later() {
+    let mut pair = friends("call-microphone-fails").await;
+    pair.alice.sound.says(Some(1000.0));
+    pair.bob.sound.says(Some(1400.0));
+    talks(&mut pair).await;
+    second_of_sound(&pair.alice.sound).await;
+
+    pair.bob.sound.microphone_fails();
+
+    says_of_the_microphone(&mut pair.bob, Some(MicrophoneNotice::Failed)).await;
+    let before = pair.bob.sound.heard().len();
+    let more = async {
+        while pair.bob.sound.heard().len() < before + 4800 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), more)
+        .await
+        .expect("the speaker goes on");
+    assert!(matches!(
+        pair.alice.session.call_view(),
+        CallView::Talking { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_microphone_that_gives_zeros_gets_the_soft_sentence_and_loses_it_when_sound_comes() {
+    let mut pair = friends("call-zeros").await;
+    talks(&mut pair).await;
+
+    says_of_the_microphone(&mut pair.bob, Some(MicrophoneNotice::Silent)).await;
+    pair.bob.sound.says(Some(1000.0));
+
+    says_of_the_microphone(&mut pair.bob, None).await;
+}
+
+#[tokio::test]
+async fn the_quiet_noise_of_a_room_gets_no_sentence_while_zeros_on_the_other_side_get_one_and_a_wait_shows_nothing_more()
+ {
+    let mut pair = friends("call-quiet-room").await;
+    pair.alice.sound.is_in_a_quiet_room(true);
+    talks(&mut pair).await;
+
+    says_of_the_microphone(&mut pair.bob, Some(MicrophoneNotice::Silent)).await;
+
+    let any = view(
+        &mut pair.alice,
+        |call| matches!(call, CallView::Talking { microphone, .. } if microphone.is_some()),
+    );
+    let nothing = tokio::time::timeout(Duration::from_millis(1500), any).await;
+    assert!(nothing.is_err());
+}
+
+#[tokio::test]
+async fn a_muted_side_gets_no_sentence_of_the_microphone_and_gets_it_back_after_the_mute() {
+    let mut pair = friends("call-muted-microphone").await;
+    pair.bob.sound.has_no_microphone();
+    talks(&mut pair).await;
+    says_of_the_microphone(&mut pair.bob, Some(MicrophoneNotice::Failed)).await;
+
+    pair.bob.session.call_mute(true);
+    says_of_the_microphone(&mut pair.bob, None).await;
+    pair.bob.session.call_mute(false);
+
+    says_of_the_microphone(&mut pair.bob, Some(MicrophoneNotice::Failed)).await;
 }
 
 #[tokio::test]

@@ -791,5 +791,6 @@ where
     }
 }
 
+pub(crate) mod microphone;
 #[cfg(test)]
 mod tests;

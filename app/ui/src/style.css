@@ -819,3 +819,8 @@ body {
 .call-line {
   flex: 1 1 240px;
 }
+
+.call-note {
+  flex: 1 1 100%;
+  order: 1;
+}

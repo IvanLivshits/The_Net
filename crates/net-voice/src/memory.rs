@@ -17,6 +17,7 @@ use crate::{Devices, Lost, RATE, Stream, VoiceError};
 const TICKS_IN_A_SECOND: u64 = 200;
 const TICK: Duration = Duration::from_millis(5);
 const LOUD: f32 = 0.5;
+const QUIET: f32 = 0.0005;
 
 #[derive(Default)]
 struct State {
@@ -26,6 +27,9 @@ struct State {
     opened: AtomicUsize,
     broken: AtomicBool,
     fails: AtomicBool,
+    no_microphone: AtomicBool,
+    microphone_fails: AtomicBool,
+    quiet_room: AtomicBool,
     rate: AtomicU32,
     opened_at: Mutex<Option<Instant>>,
     spoke_at: Mutex<Option<Instant>>,
@@ -98,12 +102,27 @@ impl Memory {
         self.0.opened.load(Ordering::SeqCst)
     }
 
+    /// The microphone does not open from now on. The speaker does.
+    pub fn has_no_microphone(&self) {
+        self.0.no_microphone.store(true, Ordering::SeqCst);
+    }
+
+    /// The stream of the open microphone fails now. The speaker goes on.
+    pub fn microphone_fails(&self) {
+        self.0.microphone_fails.store(true, Ordering::SeqCst);
+    }
+
+    /// The microphone adds the quiet noise of a room to what it says, or stops doing so.
+    pub fn is_in_a_quiet_room(&self, quiet: bool) {
+        self.0.quiet_room.store(quiet, Ordering::SeqCst);
+    }
+
     /// The devices refuse to open from now on.
     pub fn breaks(&self) {
         self.0.broken.store(true, Ordering::SeqCst);
     }
 
-    /// The open devices go away now, as a microphone that is pulled out.
+    /// The open speaker goes away now, and the call ends.
     pub fn fails(&self) {
         self.0.fails.store(true, Ordering::SeqCst);
     }
@@ -145,9 +164,10 @@ impl Devices for Memory {
         lost: Lost,
     ) -> Result<Box<dyn Stream>, VoiceError> {
         if self.0.broken.load(Ordering::SeqCst) {
-            return Err(VoiceError::NoMicrophone);
+            return Err(VoiceError::Device);
         }
         self.0.fails.store(false, Ordering::SeqCst);
+        self.0.microphone_fails.store(false, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::clone(&self.0);
         let stopped = Arc::clone(&stop);
@@ -183,12 +203,22 @@ fn run(
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = None;
     let (mut at, mut ticks) = (0_u64, 0_u64);
+    let mut microphone = !state.no_microphone.load(Ordering::SeqCst);
+    if !microphone {
+        lost.report_microphone();
+    }
+    let mut noise = 0x2545_f491_u32;
     let mut next = start;
     while !stop.load(Ordering::Relaxed) {
         if state.fails.load(Ordering::SeqCst) {
             lost.report();
             return;
         }
+        if microphone && state.microphone_fails.load(Ordering::SeqCst) {
+            microphone = false;
+            lost.report_microphone();
+        }
+        let quiet_room = state.quiet_room.load(Ordering::SeqCst);
         ticks += 1;
         let until = ticks * u64::from(rate) / TICKS_IN_A_SECOND;
         let says = *state.says.lock().unwrap_or_else(PoisonError::into_inner);
@@ -203,7 +233,15 @@ fn run(
         while at < until {
             let time = at as f32 / rate as f32;
             let said = says.map_or(0.0, |hertz| LOUD * (TAU * hertz * time).sin());
-            let _ = captured.push(said);
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let room = if quiet_room {
+                QUIET * ((noise >> 16) as f32 / 32_768.0 - 1.0)
+            } else {
+                0.0
+            };
+            if microphone {
+                let _ = captured.push(said + room);
+            }
             played_now.push(played.pop().unwrap_or(0.0));
             at += 1;
         }
