@@ -28,6 +28,9 @@ jobs:
   build:
     name: ${{ matrix.system }}
     runs-on: ${{ matrix.os }}
+    # A macOS job may fail: GitHub does not always give a macOS runner, and a
+    # failure there does not make the workflow red.
+    continue-on-error: ${{ startsWith(matrix.os, 'macos') }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
