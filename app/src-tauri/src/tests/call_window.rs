@@ -258,7 +258,7 @@ fn windows(machine: &Machine) -> (WebviewWindow<MockRuntime>, WebviewWindow<Mock
         .manage(Planting::default())
         .manage(machine.session.clone())
         .invoke_handler(handler())
-        .build(tauri::generate_context!())
+        .build(tauri::generate_context!(test = true))
         .unwrap();
     let window = |label: &str| {
         WebviewWindowBuilder::new(&app, label, Default::default())
@@ -273,7 +273,7 @@ async fn the_app_makes_the_small_window_beside_the_main_one_and_keeps_it_hidden(
     let machine = Machine::new("small-window-made", &net_core::LocalDirectory::new());
     let app = mock_builder()
         .manage(machine.session.clone())
-        .build(tauri::generate_context!())
+        .build(tauri::generate_context!(test = true))
         .unwrap();
     WebviewWindowBuilder::new(&app, MAIN, Default::default())
         .build()

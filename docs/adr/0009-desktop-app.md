@@ -159,15 +159,15 @@ The app has a second window, small, for a call (task 6.4.2). A person whose main
 - With the numbers of a call on (task 6.4.3), the small window grows by a fixed height and shows there and back now, the last minute, a graph and three values. The numbers come on the stream `call_watch` as a second kind of message, so the list of the window stays at five commands. The graph is an SVG line with one sentence for a screen reader. The switch and the button that copies the text of the last call are on the Sound tab; the page puts the text on the clipboard as it does for an invite.
 - It has a capability file of its own, `capabilities/call.json`: `call_answer` (accept and decline), `call_mute`, `call_hang_up`, `call_watch` and `main_show`, and the permission of Tauri to drag itself, `core:window:allow-start-dragging`. A test gives the small window each other command of the bridge, and the bridge refuses each. The main window does not get `call_watch` and `main_show`.
 
-What the systems give. This table comes from the documentation of Tauri and of the systems. Nobody saw it on a build yet.
+What the systems give. This table comes from the documentation of Tauri and of the systems. Nobody saw it on a build yet. The column of macOS comes from the documentation of Apple and from the code of `tao`, the window library of Tauri (task 6.5.1): no build for macOS was run by a person yet.
 
-| | Windows | Linux, X11 | Linux, Wayland with GNOME |
-| --- | --- | --- | --- |
-| On top of other windows | yes | yes | no: the compositor ignores the request, the window is an ordinary one |
-| Place near the lower right corner | yes | yes | no: a program does not set its place, the compositor does |
-| No entry in the task bar | yes | yes | no: the overview shows it as a second window of the app |
-| Does not take the focus when it appears | yes | yes | not guaranteed |
-| No frame, drag, click on the name | yes | yes | yes |
+| | Windows | macOS | Linux, X11 | Linux, Wayland with GNOME |
+| --- | --- | --- | --- | --- |
+| On top of other windows | yes | yes, at the floating level; not over an app that fills the screen in a space of its own | yes | no: the compositor ignores the request, the window is an ordinary one |
+| Place near the lower right corner | yes | yes: the work area leaves out the menu bar and the Dock | yes | no: a program does not set its place, the compositor does |
+| No entry in the task bar | yes | yes: the Dock and the app switcher have one entry for the app and none for a window; the setting of Tauri does nothing there. Mission Control shows the window | yes | no: the overview shows it as a second window of the app |
+| Does not take the focus when it appears | yes | partly: the app in front stays in front, because to show a window does not activate the app. Inside The Net the small window becomes the key window: Tauri shows a window with `makeKeyAndOrderFront` | yes | not guaranteed |
+| No frame, drag, click on the name | yes | yes | yes | yes |
 
 The app does not force X11 on a Wayland session.
 

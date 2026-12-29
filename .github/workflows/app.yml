@@ -119,3 +119,10 @@ jobs:
         if: runner.os != 'Linux'
         working-directory: app/ui
         run: npm run check:release
+
+      - name: Build the app of macOS and check that it may ask for the microphone
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: |
+          npx --prefix ui tauri build --bundles app
+          bash scripts/macos_package.sh "target/release/bundle/macos/The Net.app"

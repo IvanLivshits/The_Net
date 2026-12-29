@@ -95,6 +95,10 @@ jobs:
           if [ "${{ runner.os }}" = Windows ]; then binary=the-net.exe; fi
           npm run check:release -- "../target/${{ matrix.target }}/release/$binary"
 
+      - name: Check that the package may ask for the microphone
+        if: runner.os == 'macOS'
+        run: bash app/scripts/macos_package.sh "app/target/${{ matrix.target }}/release/bundle/dmg/"*.dmg
+
       - name: Collect the packages and their SHA-256
         env:
           VERSION: ${{ steps.version.outputs.version }}
