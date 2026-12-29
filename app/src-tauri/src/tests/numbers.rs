@@ -35,6 +35,18 @@ async fn numbers(watched: &mut UnboundedReceiver<CallTold>) -> Option<NumbersVie
     }
 }
 
+async fn a_second_that_played_sound(machine: &Machine) {
+    let mut seconds = watched(machine);
+    while machine
+        .session
+        .numbers_text()
+        .unwrap()
+        .contains("Frames: 0 played")
+    {
+        assert!(numbers(&mut seconds).await.is_some());
+    }
+}
+
 async fn a_second_with_a_delay(machine: &mut Machine) -> String {
     let call = view(machine, |call| delay_of(call).is_some()).await;
     delay_of(&call).unwrap()
@@ -222,11 +234,12 @@ async fn the_text_of_the_numbers_is_of_the_call_that_goes_on_or_of_the_last_one_
         pair.bob.session.numbers_text(),
         Err(CallNumbers::NO_CALL.to_string())
     );
-    pair.bob.session.numbers_set(true).await.unwrap();
+    for machine in [&pair.bob, &pair.alice] {
+        machine.session.numbers_set(true).await.unwrap();
+    }
     talks(&mut pair).await;
-    let mut seconds = watched(&pair.bob);
-    for _ in 0..2 {
-        assert!(numbers(&mut seconds).await.is_some());
+    for machine in [&pair.bob, &pair.alice] {
+        a_second_that_played_sound(machine).await;
     }
 
     let going_on = pair.bob.session.numbers_text().unwrap();
