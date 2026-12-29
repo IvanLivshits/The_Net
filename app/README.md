@@ -45,9 +45,24 @@ npm run app:bundle
 
 To try the app on another identity, set `NET_KEY_FILE` and `NET_ROOT_DIR`, as for the `net` command.
 
+### On a Mac, from the source
+
+Install three things: the Xcode command line tools (`xcode-select --install`), Rust from [rustup](https://rustup.rs), and Node.js 22.12 or later. Install `cmake` too: the codec of a call builds with it.
+
+Set the three values of the shared relay in the shell of the build. They are public, and a maintainer of the repository gives them to you ("The shared relay of a build" below). Then run the one command in `app/ui`:
+
+```
+export NET_SHARED_RELAY_KEY=<the key of the relay>
+export NET_SHARED_RELAY_ADDRESS=<IP:PORT>
+export NET_SHARED_RELAY_RECORD=<the record in hexadecimal>
+npm ci && npm run app:mac
+```
+
+The command builds `app/target/release/bundle/macos/The Net.app` for the processor of your Mac and opens it. Start the app as this bundle, not as the bare program `the-net`: only the bundle holds the sentence that macOS shows when it asks for the microphone, and macOS ends a program that opens the microphone without that sentence. macOS does not mark an app that your own machine built, so it starts with no warning.
+
 ## Install a package
 
-The release page of the repository has the package for Windows. The packages for Linux and macOS are not built for a release now: build them on your machine with `npm run app:bundle`. The lines for them below tell how to install such a file. No package is signed, so macOS and Windows warn at the first start. The app has no update check: a new version is a new download.
+The release page of the repository has the packages for macOS and Windows. The packages for Linux are not built for a release now: build them on your machine with `npm run app:bundle`. The lines for them below tell how to install such a file. No package is signed, so macOS refuses the app after a download and Windows warns at the first start. The app has no update check: a new version is a new download.
 
 | System | File |
 |---|---|
@@ -73,18 +88,18 @@ The check must say `OK`, or the two sums must be equal. If not, do not open the 
 
 ### macOS
 
+Apple did not sign this package. macOS marks each file that a browser downloads, and it refuses to start a marked app that Apple did not check.
+
 1. Open the `.dmg` and move "The Net" to Applications.
-2. Start the app. macOS says that it could not verify the app. Choose "Done".
-3. Open System Settings, then Privacy & Security. Near the end of the page, find "The Net" and choose "Open Anyway". Give your password.
-4. Start the app again and choose "Open Anyway".
-
-On macOS 14 or earlier, steps 2 to 4 are shorter: hold Control, click the app, choose "Open", and choose "Open" again.
-
-If macOS says that the app is damaged, run this command in Terminal and start the app again:
+2. Run this command in Terminal, then start the app:
 
 ```
 xattr -dr com.apple.quarantine "/Applications/The Net.app"
 ```
+
+The command removes the mark of the download from the app, and it changes nothing else. It is necessary because the app has no signature of Apple, so macOS has nothing to check it with.
+
+At the first call, and at the first visit of the Sound tab, macOS asks if The Net may use the microphone. Choose "Allow".
 
 ### Windows
 
@@ -127,7 +142,7 @@ The list is for a package of the project, which names the shared relay. A build 
 
 ## A first call between two machines
 
-Two persons, each on a computer with a microphone and the internet. On Windows each person installs the package ("Install a package" above). On Linux the app is a local release build from the repository, with the three variables of the shared relay set ("The shared relay of a build" below).
+Two persons, each on a computer with a microphone and the internet. On macOS and Windows each person installs the package ("Install a package" above). On Linux the app is a local release build from the repository, with the three variables of the shared relay set ("The shared relay of a build" below).
 
 1. Each person starts the app.
 2. Each person chooses "Plant a new identity", reads the sentence about the relay of the project and chooses "Continue", gives a passphrase and a name, and writes down the 7 words.
@@ -215,7 +230,7 @@ After a release build, one more command reads the release binary and the built f
 npm run check:release
 ```
 
-The CI runs the first command on Linux and Windows, and the second one on Windows, where it makes the release build.
+The CI runs the first command on Linux, macOS and Windows, and the second one on macOS and Windows, where it makes the release build.
 
 The tests of the Rust side derive keys with small Argon2id parameters, so they are fast. They build the store with `RootStore::with_small_recovery`, which only a debug build has. One test uses the real cost: about 2 seconds and 512 MiB.
 

@@ -135,7 +135,7 @@ The sound is in Rust, in the crate `net-voice`. The first version had it in the 
 - The devices sit behind the trait `Devices`. The implementation in memory, `memory::Memory`, exists only in a debug build. The tests of the crate and of the bridge use it, and no test opens a sound device.
 - The test: a tone crosses a call between two nodes in both directions with the same frequency, with silence before the accept and after the end, and it still crosses at 5 % loss. It crosses with the same frequency when one side runs at 44.1 kHz. A device in memory that fails in a call ends the call on both sides and closes both microphones.
 - Measured on one machine, with virtual devices on a private sound server: 48 ms from mouth to ear, median of 25 clicks, worst 49 ms. With one side at 44.1 kHz: 95.2 ms there and back, which is 48 ms in one direction, against 96.8 ms with both sides at 48 kHz. The bare pass of `cpal` alone, microphone to speaker, took 12.7 ms.
-- Not built: echo cancellation, a bitrate that follows the network, marks of priority on the packets, the selection of a device, macOS.
+- Not built: echo cancellation, a bitrate that follows the network, marks of priority on the packets, the selection of a device. On macOS the app builds and its package may ask for the microphone (task 6.5.1), and no call was made there yet.
 
 ### Ringing again and again
 

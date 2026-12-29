@@ -23,7 +23,7 @@ fn window(machine: &Machine) -> WebviewWindow<MockRuntime> {
         .manage(Planting::default())
         .manage(machine.session.clone())
         .invoke_handler(handler())
-        .build(tauri::generate_context!())
+        .build(tauri::generate_context!(test = true))
         .unwrap();
     WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()

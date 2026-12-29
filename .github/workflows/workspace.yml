@@ -44,9 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is off: GitHub gives this repository no macOS runner, and the
-        # job is cancelled after 15 minutes. Put macos-15 back when the runners come.
-        os: [windows-2025]
+        os: [macos-15, macos-15-intel, windows-2025]
     steps:
       - name: Keep the line endings of the repository
         run: git config --global core.autocrlf false
@@ -77,7 +75,16 @@ jobs:
         run: cargo test -p net-core --locked
 
       - name: Test the sound
+        if: runner.os != 'macOS'
         run: cargo test -p net-voice --locked
+
+      # A sleep of 1 ms takes 7 to 10 ms on the macOS runners of GitHub, so the
+      # tests that play sound in real time cannot hold there: they fail alone,
+      # on one thread. The tests of the codec need no clock. They pin the starts
+      # that double a tone, and the list is different on each processor.
+      - name: Test the codec of the sound
+        if: runner.os == 'macOS'
+        run: cargo test -p net-voice --locked codec
 
       - name: Test the command line
         timeout-minutes: 20

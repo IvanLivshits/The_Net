@@ -10,14 +10,14 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 
 ### CI of the app
 
-- The workflow `app.yml` runs on a pull request that changes `app/`. On `main` it runs for a change under `app/` or `crates/`. So a change of the crates alone builds the app only after the merge. It runs on Ubuntu and Windows. Its job on macOS is off while GitHub gives the repository no macOS runner. It runs the one command of the app (`npm run check`) on both systems. The debug build, the release build and the check of the release run only on Windows.
+- The workflow `app.yml` runs on a pull request that changes `app/`. On `main` it runs for a change under `app/` or `crates/`. So a change of the crates alone builds the app only after the merge. It runs on Ubuntu, macOS and Windows (task 6.5.1 put macOS back). It runs the one command of the app (`npm run check`) on each system. The debug build, the release build and the check of the release run on macOS and Windows. On macOS it also builds the app bundle and runs `app/scripts/macos_package.sh` on it.
 - The workflow `workspace.yml` runs the tests of the main workspace on Windows, on a pull request and on `main`, for a change under `app/` or `crates/`. The workflow `ci.yml` runs them on Ubuntu.
 - The workflows of the app use only actions of GitHub (`actions/checkout`, `setup-node`, `cache`, `upload-artifact`, `download-artifact`). Each one is pinned to a commit hash. A tag can be moved to other code, and a hash cannot. A comment gives the version of each hash.
 - The workflows need no secret. `app.yml` and `workspace.yml` can only read the repository.
 
 ### Packages
 
-- CI builds only the package for Windows. The packages for Linux and macOS are off in `packages.yml` since the first call between two machines, which needs only Windows: each run is shorter, and GitHub gives the repository no reliable macOS runner. The rules below for the AppImage, the `.deb` and the `.dmg` stay as the record of how those packages were built. To put one back, add its system to the matrix of `packages.yml` again, with its bundles and, for Linux, the step that installs the web view and the step that runs `app/scripts/tools.py`. A build on the machine of a developer still makes the packages of that system.
+- CI builds the packages for macOS and Windows. The packages for Linux are off in `packages.yml` since the first call between two machines, which did not need them: each run is shorter. The package for macOS was off for the same reason until task 6.5.1. The rules below for the AppImage and the `.deb` stay as the record of how those packages were built. To put them back, add Linux to the matrix of `packages.yml` again, with its bundles, the step that installs the web view and the step that runs `app/scripts/tools.py`. A build on the machine of a developer still makes the packages of that system.
 - The workflow `packages.yml` starts from a tag `app-v<version>` or by hand. It builds with the bundler of Tauri and puts the files into a draft release. A person publishes the release by hand.
 - The tag must name the version of the app: `app-v0.1.0`, or `app-v0.1.0-` and a text for a trial. Another tag fails the build.
 - Only the last job can write to the repository. It makes the release with the `gh` command of the runner and the token of the run.
@@ -37,8 +37,9 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 ### No code signing
 
 - The packages are not signed and not notarised. The app says nothing about this, so `app/README.md` gives the steps.
-- macOS marks a downloaded file. At the first start it refuses the app: it says that Apple could not verify it. On macOS 15 the person opens System Settings, Privacy & Security, and chooses "Open Anyway". On older versions the person opens the app from the context menu.
+- macOS marks a downloaded file. At the first start it refuses the app: it says that Apple could not verify it. `app/README.md` gives one command for this, `xattr -dr com.apple.quarantine`, which removes the mark from the app. The other way is "Open Anyway" in System Settings, Privacy & Security.
 - The bundle has an ad-hoc signature (`signingIdentity: "-"`). It names no person and needs no certificate. Apple silicon does not run code without a signature, and without it macOS can say that the app is damaged.
+- The bundle says why it needs the microphone (task 6.5.1). `src-tauri/Info.plist` holds the sentence that macOS shows in its question: "The Net uses the microphone only during a call and in the check on the Sound tab." `src-tauri/entitlements.plist` holds the entitlement `com.apple.security.device.audio-input`, which the hardened runtime needs for sound input. Without the sentence macOS ends the app when it opens the microphone. `app/scripts/macos_package.sh` reads both back from the built app, in `app.yml` from the app bundle and in `packages.yml` from the `.dmg`, and it fails without them. A bare program from `tauri build --no-bundle` holds neither, so `npm run app:mac` builds and opens the bundle.
 - Windows shows "Windows protected your PC" from SmartScreen at the first start of the installer. The person chooses "More info" and "Run anyway". A browser can also warn about the download.
 - Linux shows nothing.
 - Signing needs these things later, and none of them is done:
@@ -96,7 +97,7 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 
 ## Consequences
 
-- The maintainer tests the app by hand on macOS and Windows. The CI builds and tests on Windows, but it opens no window. On macOS nothing but the maintainer tests the app while the job is off.
+- The maintainer tests the app by hand on macOS and Windows. The CI builds and tests on both, but it opens no window and no microphone. On macOS only the maintainer sees a window, the question for the microphone and a call.
 - A person who installs the app trusts the download, and can only compare the SHA-256 with the release page. A signature would tell more.
 - The packages for Linux are for x86-64 only. The universal `.dmg` is about two times as large as a `.dmg` for one processor.
 - A new version of the Tauri CLI can download other tools. A person who updates it reads the table above again and updates `app/scripts/tools.sha256`.
