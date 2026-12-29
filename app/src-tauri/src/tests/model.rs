@@ -55,7 +55,7 @@ fn with_models(machine: &Machine, models: Vec<Model>, free: fn(&Path) -> Option<
         program: program(),
         machine: net_core::Machine {
             memory: 16 * GB,
-            cores: 8,
+            cores: 2,
         },
         free,
     });
@@ -469,7 +469,7 @@ async fn a_build_without_the_program_of_the_engine_says_so() {
         program: machine.dir.0.join("no-engine-here"),
         machine: net_core::Machine {
             memory: 16 * GB,
-            cores: 8,
+            cores: 2,
         },
         free: much,
     });

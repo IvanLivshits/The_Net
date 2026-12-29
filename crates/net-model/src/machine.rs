@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -25,12 +25,20 @@ pub fn free_space(dir: &Path) -> Option<u64> {
     let place = dir
         .ancestors()
         .find_map(|ancestor| ancestor.canonicalize().ok())?;
+    let place = without_the_long_form(place);
     let disks = Disks::new_with_refreshed_list().ok()?;
     disks
         .iter()
         .filter(|disk| place.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().components().count())
         .map(sysinfo::Disk::available_space)
+}
+
+fn without_the_long_form(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(short) if !short.starts_with("UNC") => PathBuf::from(short),
+        _ => path,
+    }
 }
 
 /// The memory in bytes that a process holds. `None` when the process is not there.
@@ -47,7 +55,9 @@ pub fn memory_of(pid: u32) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cores, free_space, memory, memory_of};
+    use std::path::PathBuf;
+
+    use super::{cores, free_space, memory, memory_of, without_the_long_form};
 
     #[test]
     fn this_machine_has_memory_and_a_core() {
@@ -63,6 +73,18 @@ mod tests {
 
         assert!(free_space(&std::env::temp_dir()).is_some());
         assert_eq!(free_space(&missing), free_space(&std::env::temp_dir()));
+    }
+
+    #[test]
+    fn the_long_form_of_a_path_of_windows_becomes_the_short_one() {
+        let short = |path: &str| without_the_long_form(PathBuf::from(path));
+
+        assert_eq!(short(r"\\?\C:\Users\a"), PathBuf::from(r"C:\Users\a"));
+        assert_eq!(
+            short(r"\\?\UNC\server\share"),
+            PathBuf::from(r"\\?\UNC\server\share")
+        );
+        assert_eq!(short("/home/a"), PathBuf::from("/home/a"));
     }
 
     #[test]
