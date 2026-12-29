@@ -17,6 +17,7 @@ Task 6.1.5 adds the packages and the CI of the app. It adds no code signing.
 
 ### Packages
 
+- A macOS job may fail in each of the three workflows (`continue-on-error`): GitHub does not always give a macOS runner, and a failure there does not make the workflow red. The job itself still shows its failure. When the macOS job of `packages.yml` fails, the draft release holds only the package for Windows.
 - CI builds the packages for macOS and Windows. The packages for Linux are off in `packages.yml` since the first call between two machines, which did not need them: each run is shorter. The package for macOS was off for the same reason until task 6.5.1. The rules below for the AppImage and the `.deb` stay as the record of how those packages were built. To put them back, add Linux to the matrix of `packages.yml` again, with its bundles, the step that installs the web view and the step that runs `app/scripts/tools.py`. A build on the machine of a developer still makes the packages of that system.
 - The workflow `packages.yml` starts from a tag `app-v<version>` or by hand. It builds with the bundler of Tauri and puts the files into a draft release. A person publishes the release by hand.
 - The tag must name the version of the app: `app-v0.1.0`, or `app-v0.1.0-` and a text for a trial. Another tag fails the build.
