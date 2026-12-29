@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-model-view"
+description = "Enables the model_view command without any pre-configured scope."
+commands.allow = ["model_view"]
+
+[[permission]]
+identifier = "deny-model-view"
+description = "Denies the model_view command without any pre-configured scope."
+commands.deny = ["model_view"]

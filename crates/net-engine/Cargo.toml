@@ -1,0 +1,20 @@
+[package]
+name = "net-engine"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "the-net-engine"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+llama-cpp-2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+net-model.workspace = true
+tokio.workspace = true

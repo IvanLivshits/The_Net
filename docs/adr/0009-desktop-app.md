@@ -130,6 +130,7 @@ The app is a separate Cargo workspace in `app/` with its own `Cargo.lock`. `net-
 | `serde` | 1.0.230 | MIT or Apache-2.0 | The types that cross the bridge. |
 | `qrcode` | 0.15.0 | MIT or Apache-2.0 | The QR code of an invite. The command line uses the same version. |
 | `tokio` | 1.54.1 | MIT | The tasks and timers of the node in the bridge. The core already uses this version. |
+| `net-model` | of this repository | as the project | The download of a model, the look at the machine and the client of the program with the engine ([ADR 0014](0014-local-model.md)). It brings `sysinfo` 0.40.5 (MIT) for the memory, the cores and the free space, and it uses `reqwest`, `rustls` and `rustls-platform-verifier`, which iroh brings already. |
 | `rqrr` | 0.11.0 | MIT or Apache-2.0, with ISC | Tests only: it reads the drawn QR code back. |
 | `zeroize` | 1.9.2 | Apache-2.0 or MIT | The bridge clears each secret string that it receives. The core uses the same version. |
 | `serde_json` | 1.0.157 | MIT or Apache-2.0 | Tests only: the form of the types that cross the bridge. |
@@ -175,7 +176,7 @@ The main window opens maximized: it fills the screen and keeps its title bar. A 
 
 The Sound tab has the part "Sounds of the app" in the right column, above "Connection" (task 6.4.4): a switch and a button "Listen" for each of the three sounds. "Listen" plays the sound one time, also when its switch is off, and it is not there during a call. The ring does not depend on the focus of the main window. The two commands `sounds_set` and `sounds_listen` are for the main window only.
 
-The three main screens have a row of tabs at the top: Devices, Friends and Sound (task 6.4.1). The open tab is marked with `aria-selected`, not by the line under it alone. The arrow keys, Home and End move between the tabs, and only the open tab is in the order of the Tab key. A step of a flow, as an invite or a removal, shows no tabs. The level bar of the Sound tab is the element `meter`: the policy of the page allows no style in an attribute.
+The main screens have a row of tabs at the top: Devices, Friends, Sound and Assistant (task 6.4.1; task 7.1.1 added the fourth tab, see [ADR 0014](0014-local-model.md)). The open tab is marked with `aria-selected`, not by the line under it alone. The arrow keys, Home and End move between the tabs, and only the open tab is in the order of the Tab key. A step of a flow, as an invite or a removal, shows no tabs. The level bar of the Sound tab is the element `meter`: the policy of the page allows no style in an attribute.
 
 ## Consequences
 

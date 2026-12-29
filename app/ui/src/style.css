@@ -1128,3 +1128,123 @@ body {
 .sound-columns {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
+
+.below:has(> .tabs) > .assistant {
+  width: 740px;
+}
+
+.assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.assistant > section {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.assistant p,
+.assistant ul {
+  margin: 0;
+}
+
+.assistant-sub {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.assistant-note {
+  font-weight: 600;
+}
+
+.models {
+  list-style: none;
+  padding: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.model {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: var(--line) solid var(--muted);
+  border-radius: var(--radius);
+}
+
+.model-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.model-fit {
+  font-size: 0.85rem;
+}
+
+.model-fit.recommended {
+  font-weight: 600;
+}
+
+.model-work {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.model-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.model-bar {
+  width: 100%;
+  height: 12px;
+}
+
+.model-path {
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.trial-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.trial-field textarea,
+.trial-field select {
+  font: inherit;
+  padding: 8px;
+}
+
+.trial-answer {
+  white-space: pre-wrap;
+  width: 100%;
+}
+
+.trial-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  margin: 0;
+}
+
+.trial-numbers dt {
+  font-size: 0.85rem;
+}
+
+.trial-numbers dd {
+  margin: 0;
+  font-weight: 600;
+}

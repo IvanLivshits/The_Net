@@ -77,6 +77,8 @@ The bundler of Tauri (CLI 2.13.0, `tauri-bundler` 2.11.0) downloads tools while 
 - The settings for development are in `tauri.dev.conf.json`: the address of the development server and its content security policy. Only `npm run app` reads that file. So the release binary does not hold the address.
 - `npm run check:release` reads the release binary and the built front end. It fails if the binary holds `NET_TEST_SMALL_RECOVERY` or the address of the development server. It fails if the front end holds a source map, a test, a source file or a font licence less. The CI runs it on Windows, where it makes the release build.
 - The licences of the fonts and of libopus are in the front end and also as files next to the app, in `licenses`. libopus has the BSD licence with 3 clauses, which asks for its text with each binary.
+- A package holds the program with the engine of a model, `the-net-engine` (task 7.1.1, [ADR 0014](0014-local-model.md)). It is a sidecar of Tauri, `bundle.externalBin`. `app/scripts/engine.mjs` builds it in the main workspace before each build of the app and puts it in `app/src-tauri/binaries`, which is not in the repository. For the universal package of macOS the script builds it for both processors and joins the two with `lipo`. `packages.yml` checks that the dmg and the installer hold it. The MIT licence of llama.cpp is in `licenses`, and `npm run check:release` fails without it.
+- The build of the engine needs `cmake` and `libclang` on the build machine. The runners of GitHub for macOS and Windows have both. The jobs on Ubuntu install `libclang-dev`.
 - The app has no developer tools: the `devtools` feature of Tauri is off.
 
 ### The icon

@@ -14,6 +14,7 @@ The app is a Cargo workspace of its own, with its own `Cargo.lock`. The checks o
 - The web view of your system:
   - Linux (Debian, Ubuntu): `sudo apt install libwebkit2gtk-4.1-dev librsvg2-dev build-essential`
 - For the sound of a call: `cmake` on each system, and on Linux the headers of ALSA, `sudo apt install libasound2-dev cmake`.
+- For the engine of a model: `cmake` and `libclang` on each system. Linux: `sudo apt install cmake libclang-dev`. macOS: `brew install cmake`, and the Xcode command line tools have `libclang`. Windows: `winget install Kitware.CMake LLVM.LLVM`.
   - macOS: the Xcode command line tools, `xcode-select --install`. The web view is part of the system.
   - Windows: the Microsoft C++ Build Tools. WebView2 is part of Windows 10 and 11.
 
@@ -44,6 +45,8 @@ npm run app:bundle
 ```
 
 To try the app on another identity, set `NET_KEY_FILE` and `NET_ROOT_DIR`, as for the `net` command.
+
+Each of these commands first builds the program with the engine of a model, `the-net-engine`, and puts it in `src-tauri/binaries`. `npm run engine` does only that. The first build takes a few minutes, because it builds llama.cpp.
 
 ### On a Mac, from the source
 
@@ -171,6 +174,7 @@ The app uses the default microphone and the default speaker of the system. The a
 - A device that was removed says so and offers "Reset this device". A healthy device without the root keys has the same action. A reset deletes the key and the certificate of the device, and the app shows the first run again. The machine with the root keys has no reset in the app.
 - When the node starts, the app brings the files of the machine up to date. This is necessary after a rotation or a revocation that the `net` command made.
 - "Grow from seed" has no action yet. It stays for recovery.
+- The tab "Assistant" runs a language model on this machine, with the processor only. It shows the memory and the cores of the machine and three models, with a mark on the one that fits. Before the first download it says where the file comes from and what the two hosts see, and it asks one time. A download shows its bytes, its percent and its speed, with "Pause" and "Cancel", and it goes on from its part after the app was closed. The app checks the file against the SHA-256 of its list and deletes a file that differs. A model that is there shows the path of its file, "Delete the model" and a trial: a request, an answer that comes piece by piece, and three numbers. The models lie in `~/.thenet-models`, or in the directory that `NET_MODELS_DIR` names. The engine is a program of its own that the app stops when you leave the tab. [ADR 0014](../docs/adr/0014-local-model.md) gives the rules. The assistant does nothing for the person yet.
 
 ### The shared relay of a build
 
@@ -216,7 +220,7 @@ The recovery phrase shows one time, and the app cannot copy it. Write it down.
 
 ## Checks
 
-One command runs every check of the app. It runs the type check, the build and the tests of the front end. Then it runs `cargo fmt`, clippy and the tests of the Rust side.
+One command runs every check of the app. It runs the type check, the build and the tests of the front end. Then it builds the program with the engine of a model and runs `cargo fmt`, clippy and the tests of the Rust side.
 
 ```
 npm run check

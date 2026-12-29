@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import {
   type CallView,
   type Device,
   type IdentityState,
+  type ModelEvent,
   type Services,
   type SoundLevel,
   devicesProbe,
@@ -37,6 +38,7 @@ import { Pair } from "./Pair";
 import { Plant } from "./Plant";
 import { Remove, Reset } from "./Remove";
 import { Screen, StepScreen } from "./Screen";
+import { Assistant } from "./Assistant";
 import { Sound } from "./Sound";
 import { type Tab, Tabs } from "./Tabs";
 
@@ -57,6 +59,8 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
   const [befriending, sendFriends] = useReducer(befriendingNext, NO_FRIENDS);
   const [friendChanges, setFriendChanges] = useState(0);
   const [sounding, setSounding] = useState(false);
+  const [assisting, setAssisting] = useState(false);
+  const modelListeners = useRef(new Set<(event: ModelEvent) => void>());
   const [tabFocused, setTabFocused] = useState(false);
   const [level, setLevel] = useState<SoundLevel | null>(null);
 
@@ -98,6 +102,12 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
         onCall(event.call);
       } else if (event.kind === "sound_level") {
         setLevel(event);
+      } else if (
+        event.kind === "model" ||
+        event.kind === "model_progress" ||
+        event.kind === "model_piece"
+      ) {
+        modelListeners.current.forEach((told) => told(event));
       } else {
         sendPairing({ type: "stream", event });
         sendJoining({ type: "stream", event });
@@ -125,6 +135,7 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
     pairing.step === "closed" &&
     befriending.step === "closed" &&
     !sounding &&
+    !assisting &&
     finishing === null &&
     removing === null &&
     !resetting &&
@@ -153,10 +164,18 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
     void nameHint().then((hint) => open(hint.ok ? hint.value : ""));
   };
 
+  const onModelEvents = useCallback((told: (event: ModelEvent) => void) => {
+    modelListeners.current.add(told);
+    return () => {
+      modelListeners.current.delete(told);
+    };
+  }, []);
+
   const openTab = (tab: Tab, byKey: boolean) => {
     setTabFocused(byKey);
     setLevel(null);
     setSounding(tab === "sound");
+    setAssisting(tab === "assistant");
     sendFriends({ type: tab === "friends" ? "open" : "close" });
   };
   const tabs = (tab: Tab) => <Tabs open={tab} focused={tabFocused} onOpen={openTab} />;
@@ -204,6 +223,9 @@ function Screens({ call, onCall }: { call: CallView; onCall: (call: CallView) =>
     return (
       <Sound tabs={tabs("sound")} node={node} level={level} inCall={call.kind === "talking"} />
     );
+  }
+  if (assisting && identity?.state === "present" && identity.proved) {
+    return <Assistant tabs={tabs("assistant")} onEvents={onModelEvents} />;
   }
   if (finishing !== null) {
     return <Finish hint={finishing} onDone={shown} onCancel={() => setFinishing(null)} />;

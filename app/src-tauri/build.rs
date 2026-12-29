@@ -87,6 +87,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "sound_test",
         "sound_open",
         "sound_close",
+        "model_view",
+        "model_allow",
+        "model_download",
+        "model_pause",
+        "model_cancel",
+        "model_delete",
+        "model_ask",
+        "model_close",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

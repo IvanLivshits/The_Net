@@ -2,5 +2,6 @@
 /ui/node_modules
 /ui/dist
 /src-tauri/gen
+/src-tauri/binaries
 /ui/assets-src/roots/*.jpg
 /ui/assets-src/roots/*.png

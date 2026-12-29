@@ -23,7 +23,9 @@ use crate::{
 };
 
 mod calls;
+mod event;
 mod friends;
+mod model;
 mod numbers;
 mod shared;
 mod sound;
@@ -33,8 +35,12 @@ mod window;
 
 use calls::CallDesk;
 pub use calls::CallView;
+pub use event::{AppEvent, Sink};
 use friends::Friends;
 pub use friends::{Answered, FriendCode, FriendInvite, FriendRow, Pinged};
+pub use model::{AssistantView, TrialView};
+#[cfg(test)]
+pub use model::{ModelSetup, RowState};
 #[cfg(test)]
 pub use numbers::NumbersView;
 pub use shared::JoinPlace;
@@ -66,48 +72,6 @@ const NOT_LISTED: &str = "This device is not in the list of your devices.";
 const OWN_DEVICE: &str = "This is the device that you use now. It cannot remove itself.";
 const WRONG_NAME: &str = "The name does not match the name of the device.";
 const HOLDS_ROOT_KEYS: &str = "This machine holds the root keys, so it is not reset here.";
-
-pub type Sink = Arc<dyn Fn(AppEvent) + Send + Sync>;
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AppEvent {
-    Node {
-        state: NodeState,
-        message: Option<String>,
-    },
-    PairRequest {
-        device: String,
-        name: String,
-        code: String,
-    },
-    Paired {
-        name: String,
-    },
-    PairEnded {
-        text: String,
-    },
-    JoinCode {
-        code: String,
-    },
-    Devices,
-    FriendRequest {
-        code: String,
-    },
-    FriendEnded {
-        text: String,
-    },
-    Friends,
-    Call {
-        call: CallView,
-    },
-    SoundLevel {
-        level: f32,
-        failed: Option<&'static str>,
-        fallback: Option<&'static str>,
-        in_call: bool,
-    },
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Reach {
@@ -176,6 +140,7 @@ struct Inner {
     window: window::WindowDesk,
     numbers: numbers::NumbersDesk,
     tones: tones::ToneDesk,
+    models: model::ModelDesk,
 }
 
 pub struct Session {
@@ -255,6 +220,7 @@ impl Session {
                 window: window::WindowDesk::default(),
                 numbers: numbers::NumbersDesk::default(),
                 tones: tones::ToneDesk::default(),
+                models: model::ModelDesk::default(),
             }),
         })
     }

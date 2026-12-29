@@ -910,6 +910,55 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The app knows no model with this name. It loads only a model of its own list.
+    #[error("{id} is not a model of the list of the app")]
+    ModelNotListed {
+        /// The name that was asked for.
+        id: String,
+    },
+
+    /// A file of a model does not have the SHA-256 of the list. The file was deleted.
+    #[error(
+        "The file is not the file of the list: its SHA-256 is different. It was deleted from {}.",
+        .path.display()
+    )]
+    ModelHashMismatch {
+        /// The file that was deleted.
+        path: PathBuf,
+    },
+
+    /// The person did not agree to the download of a model on this device.
+    #[error("Nobody agreed to the download of a model on this device.")]
+    ModelDownloadsNotAllowed,
+
+    /// The file of the answer for the download of a model holds something other than an
+    /// answer.
+    #[error("{} is not a file of the answer for the download of a model", .path.display())]
+    ModelDownloadsFile {
+        /// The file.
+        path: PathBuf,
+    },
+
+    /// Something that is not a file lies in the place of a model.
+    #[error("{} is not a file of a model", .path.display())]
+    ModelFile {
+        /// The path.
+        path: PathBuf,
+    },
+
+    /// The place of the models has too little free space for the file.
+    #[error(
+        "Not enough free space for the model: the file needs {}, and {} is free.",
+        crate::model::amount(*.needed),
+        crate::model::amount(*.free)
+    )]
+    ModelNoRoom {
+        /// The bytes that the download still needs.
+        needed: u64,
+        /// The free bytes in the place of the models.
+        free: u64,
+    },
+
     /// The person did not turn the public services on for this device, so the node has no
     /// way to reach another node.
     #[error("the public relays and the lookup service are off for this device")]

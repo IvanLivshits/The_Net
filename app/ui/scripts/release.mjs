@@ -46,6 +46,7 @@ export function checkDist(dist) {
     "IBM-Plex-Sans-OFL.txt",
     "IBM-Plex-Mono-OFL.txt",
     "libopus-BSD-3-Clause.txt",
+    "llama.cpp-MIT.txt",
   ]) {
     if (!names.includes(`licenses/${licence}`)) {
       problems.push(`licenses/${licence}: missing`);
