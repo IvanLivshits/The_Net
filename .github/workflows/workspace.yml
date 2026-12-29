@@ -77,6 +77,24 @@ jobs:
       - name: Test the sound
         run: cargo test -p net-voice --locked
 
+      - name: Look at the tests in real time, alone
+        if: always() && runner.os == 'macOS'
+        run: |
+          sysctl -n hw.ncpu
+          python3 -c "
+          import time
+          late=[]
+          for i in range(2000):
+              t=time.perf_counter(); time.sleep(0.001); late.append((time.perf_counter()-t)*1000)
+          late.sort(); print('sleep of 1 ms took, ms: median %.2f, 99%% %.2f, max %.2f' % (late[1000], late[1980], late[-1]))
+          "
+          for i in 1 2 3 4 5; do
+            cargo test -p net-voice --locked a_tone_ -- --test-threads=1 2>&1 | grep -E "FAILED|left:|test result" || true
+          done
+          for i in 1 2 3; do
+            cargo test -p net-voice --locked 2>&1 | grep -E "FAILED|left:|test result" || true
+          done
+
       - name: Test the command line
         timeout-minutes: 20
         run: cargo test -p net-cli --locked
