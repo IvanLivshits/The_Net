@@ -3,8 +3,8 @@ name: app
 # Each action is pinned to a commit hash. A tag can be moved to other code, and
 # a hash cannot. The comment after a hash names the version that it had.
 
-# A pull request builds the app only if it changes the app. A change of the
-# crates builds the app when it lands on main.
+# A pull request runs the checks of the app only if it changes the app, and it
+# builds nothing. The builds and the macOS job come with a push to main.
 
 on:
   pull_request:
@@ -44,17 +44,13 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      # A pull request gets the checks on Linux and Windows. macOS and each
+      # build come only with a push to main.
       matrix:
-        include:
-          - os: ubuntu-24.04
-            python: python3
-            icons: --check
-          - os: macos-15
-            python: python3
-            icons: --twice
-          - os: windows-2025
-            python: python
-            icons: --twice
+        include: >-
+          ${{ fromJSON(github.event_name == 'push'
+          && '[{"os":"ubuntu-24.04","python":"python3","icons":"--check"},{"os":"macos-15","python":"python3","icons":"--twice"},{"os":"windows-2025","python":"python","icons":"--twice"}]'
+          || '[{"os":"ubuntu-24.04","python":"python3","icons":"--check"},{"os":"windows-2025","python":"python","icons":"--twice"}]') }}
     steps:
       - name: Keep the line endings of the repository
         run: git config --global core.autocrlf false
@@ -109,22 +105,22 @@ jobs:
         run: ${{ matrix.python }} app/ui/assets-src/icon/icon.py ${{ matrix.icons }}
 
       - name: Debug build
-        if: runner.os != 'Linux'
+        if: github.event_name == 'push' && runner.os != 'Linux'
         working-directory: app
         run: npx --prefix ui tauri build --debug --no-bundle
 
       - name: Release build
-        if: runner.os != 'Linux'
+        if: github.event_name == 'push' && runner.os != 'Linux'
         working-directory: app/ui
         run: npm run app:build
 
       - name: Check the release binary and the front end
-        if: runner.os != 'Linux'
+        if: github.event_name == 'push' && runner.os != 'Linux'
         working-directory: app/ui
         run: npm run check:release
 
       - name: Build the app of macOS and check that it may ask for the microphone
-        if: runner.os == 'macOS'
+        if: github.event_name == 'push' && runner.os == 'macOS'
         working-directory: app
         run: |
           npx --prefix ui tauri build --bundles app

@@ -230,7 +230,7 @@ After a release build, one more command reads the release binary and the built f
 npm run check:release
 ```
 
-The CI runs the first command on Linux, macOS and Windows, and the second one on macOS and Windows, where it makes the release build.
+On a pull request the CI runs the first command on Linux and Windows and builds nothing. On `main` it runs the first command on macOS too, and it makes the release build and runs the second command on macOS and Windows.
 
 The tests of the Rust side derive keys with small Argon2id parameters, so they are fast. They build the store with `RootStore::with_small_recovery`, which only a debug build has. One test uses the real cost: about 2 seconds and 512 MiB.
 

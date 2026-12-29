@@ -47,7 +47,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, windows-2025]
+        # A pull request gets Windows. The two macOS jobs come with a push to main.
+        os: ${{ fromJSON(github.event_name == 'push' && '["macos-15","macos-15-intel","windows-2025"]' || '["windows-2025"]') }}
     steps:
       - name: Keep the line endings of the repository
         run: git config --global core.autocrlf false
