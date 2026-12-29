@@ -92,12 +92,12 @@ pub async fn fetch(
     };
     let mut file = OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
         .truncate(false)
         .open(part)
         .await
         .map_err(failed)?;
-    let mut have = file.metadata().await.map_err(failed)?.len();
+    let mut have = file.seek(SeekFrom::End(0)).await.map_err(failed)?;
     if have > total {
         have = restart(&mut file).await.map_err(failed)?;
     }
@@ -111,6 +111,7 @@ pub async fn fetch(
     let mut response = request.send().await.map_err(|_| DownloadError::Cut)?;
     match response.status() {
         StatusCode::PARTIAL_CONTENT if continues_at(&response, have) => {}
+        StatusCode::OK if have == 0 => {}
         StatusCode::OK => have = restart(&mut file).await.map_err(failed)?,
         StatusCode::PARTIAL_CONTENT => return Err(not_the_file(file, part).await),
         status => {

@@ -119,9 +119,18 @@ async fn the_models_changed(machine: &mut Machine) {
 
 async fn progress(machine: &mut Machine) -> (String, u8) {
     loop {
-        if let Some(AppEvent::ModelProgress { id, line, percent }) = machine.events.recv().await {
-            assert_eq!(id, "tiny");
-            return (line, percent);
+        match machine.events.recv().await {
+            Some(AppEvent::ModelProgress { id, line, percent }) => {
+                assert_eq!(id, "tiny");
+                return (line, percent);
+            }
+            Some(AppEvent::Model) => {
+                panic!(
+                    "the download ended before a report: {:?}",
+                    view(machine).await.note
+                )
+            }
+            _ => {}
         }
     }
 }

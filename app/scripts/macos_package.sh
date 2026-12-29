@@ -44,4 +44,6 @@ echo "program with the engine: $(du -k "$engine" | cut -f1) kB"
 
 codesign --verify --deep --strict "$app"
 echo "signature: valid"
-lipo -archs "$app/Contents/MacOS/"* | sed 's/^/processors: /'
+for program in "$app/Contents/MacOS/"*; do
+  echo "processors of $(basename "$program"): $(lipo -archs "$program")"
+done
