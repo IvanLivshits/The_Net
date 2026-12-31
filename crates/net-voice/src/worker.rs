@@ -19,7 +19,6 @@ use crate::{
 };
 
 const BITRATE: i32 = 32_000;
-const EXPECTED_LOSS: i32 = 7;
 const PACKET: usize = 400;
 const POLL: Duration = Duration::from_millis(1);
 const BACKLOG_FRAMES: usize = 4;
@@ -50,8 +49,8 @@ pub(crate) fn codec() -> Result<(Encoder, Decoder), VoiceError> {
     encoder
         .set_bitrate(Bitrate::Bits(BITRATE))
         .and_then(|()| encoder.set_vbr(false))
-        .and_then(|()| encoder.set_inband_fec(true))
-        .and_then(|()| encoder.set_packet_loss_perc(EXPECTED_LOSS))
+        .and_then(|()| encoder.set_inband_fec(false))
+        .and_then(|()| encoder.set_packet_loss_perc(0))
         .map_err(|_| VoiceError::Start)?;
     let decoder = Decoder::new(RATE, Channels::Mono).map_err(|_| VoiceError::Start)?;
     Ok((encoder, decoder))
@@ -92,10 +91,6 @@ impl Ear {
                 return samples;
             }
             Pulled::Frame(frame) => (self.decoder.decode_float(&frame, &mut samples, false), 1.0),
-            Pulled::Recovered(following) => (
-                self.decoder.decode_float(&following, &mut samples, true),
-                1.0,
-            ),
             Pulled::Missing => (self.decoder.decode_float(&[], &mut samples, false), 1.0),
             Pulled::Fading(left) => (
                 self.decoder.decode_float(&[], &mut samples, false),
@@ -122,7 +117,6 @@ impl Ear {
                     numbers.played += 1;
                     numbers.waited = numbers.waited.saturating_add(waited);
                 }
-                Pulled::Recovered(_) => numbers.recovered += 1,
                 Pulled::Missing | Pulled::Fading(_) => numbers.concealed += 1,
                 Pulled::Wait if heard => {
                     numbers.silence = numbers.silence.saturating_add(FRAME_TIME);

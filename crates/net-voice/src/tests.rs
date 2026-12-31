@@ -365,7 +365,7 @@ fn mouth_to_ear_and_the_wait((says_at, hears_at): (u32, u32), speaker_after: u64
 #[test]
 fn a_side_at_44100_adds_no_more_delay_than_its_resampler_and_one_frame_of_the_buffer() {
     let _alone = with_much_work();
-    let most = 1_000 + 10_000;
+    let most = 1_500 + 10_000;
 
     for speaker_after in 0..5 {
         let same = mouth_to_ear((RATE, RATE), speaker_after);

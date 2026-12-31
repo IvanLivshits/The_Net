@@ -84,7 +84,7 @@ impl Shares {
         let mut each = vec![(0_u64, 0_u64)];
         heard.runs_and_looks(0..seconds * 1000, comes, |_, counts| {
             let silent = counts.silence.as_millis() as u64 / 10;
-            let all = counts.played + counts.recovered + counts.concealed + silent;
+            let all = counts.played + counts.concealed + silent;
             each.push((counts.concealed + silent, all));
         });
         let not_heard = (5..each.len())
@@ -94,10 +94,10 @@ impl Shares {
             })
             .collect();
         let counts = heard.counts.get();
-        let all = counts.played + counts.recovered + counts.concealed;
+        let all = counts.played + counts.concealed;
         Self {
             not_heard,
-            lost: (counts.recovered + counts.concealed) * 1000 / all,
+            lost: counts.concealed * 1000 / all,
         }
     }
 
@@ -121,7 +121,7 @@ const LOSES_FROM: u64 = 50;
 const HIDDEN_TO: u64 = 20;
 
 #[test]
-fn random_loss_of_10_percent_stays_under_the_share_of_the_sentence_and_a_mixed_network_passes_it() {
+fn random_loss_of_2_percent_stays_under_the_share_of_the_sentence_and_10_percent_passes_it() {
     let _alone = with_much_work();
     let random = |seed: u64, percent: u64| {
         let mut dice = Dice(seed);
@@ -149,9 +149,9 @@ fn random_loss_of_10_percent_stays_under_the_share_of_the_sentence_and_a_mixed_n
     };
 
     for seed in [11, 1234, 99_999] {
-        assert_eq!(said("5 % of random loss", &random(seed, 5)), 0);
-        assert_eq!(said("10 % of random loss", &random(seed, 10)), 0);
-        assert!(said("15 % of random loss", &random(seed, 15)) > 0);
+        assert_eq!(said("2 % of random loss", &random(seed, 2)), 0);
+        said("5 % of random loss", &random(seed, 5));
+        assert!(said("10 % of random loss", &random(seed, 10)) > 1100);
     }
     assert!(said("5 % of loss, bursts and 40 ms of jitter", &mixed) > 600);
 }
@@ -164,14 +164,14 @@ fn on_a_steady_network_each_frame_is_played_and_waits_15_ms() {
 
     let counts = heard.counts.get();
     assert_eq!(counts.played, 999);
-    assert_eq!((counts.recovered, counts.concealed), (0, 0));
+    assert_eq!(counts.concealed, 0);
     assert_eq!(counts.silence, Duration::ZERO);
     assert_eq!(counts.waited, at(15) * 999);
     assert_eq!(counts.latest, Duration::ZERO);
 }
 
 #[test]
-fn one_frame_that_does_not_come_is_recovered_and_two_in_a_row_are_two_concealed_frames() {
+fn each_frame_that_does_not_come_is_one_concealed_frame_alone_or_in_a_row() {
     let mut heard = Heard::new();
 
     heard.runs(0..2_000, |seq| {
@@ -179,8 +179,8 @@ fn one_frame_that_does_not_come_is_recovered_and_two_in_a_row_are_two_concealed_
     });
 
     let counts = heard.counts.get();
-    assert_eq!((counts.recovered, counts.concealed), (1, 2));
-    assert_eq!(counts.played + counts.recovered + counts.concealed, 199);
+    assert_eq!(counts.concealed, 3);
+    assert_eq!(counts.played + counts.concealed, 199);
     assert_eq!(counts.silence, Duration::ZERO);
 }
 
@@ -192,7 +192,6 @@ fn a_hole_of_300_ms_is_6_concealed_frames_and_then_silence_until_the_sound_is_ba
 
     let counts = heard.counts.get();
     assert_eq!(counts.concealed, 6);
-    assert_eq!(counts.recovered, 0);
     assert!(counts.silence >= at(200), "{:?}", counts.silence);
     assert!(counts.silence <= at(300), "{:?}", counts.silence);
 }

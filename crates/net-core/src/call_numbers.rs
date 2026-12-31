@@ -36,7 +36,7 @@ impl CallPath {
 pub enum CallTrouble {
     /// The sound waits in the buffer much longer than on a steady network.
     Slow,
-    /// More sound is lost than the recovery hides, so the person hears it.
+    /// So much sound is lost that the person hears it.
     Loses,
 }
 
@@ -60,8 +60,6 @@ pub struct CallSecond {
     pub path: Option<CallPath>,
     /// Frames that came in time and were played.
     pub played: u64,
-    /// Frames that did not come in time and were made from the frame after them.
-    pub recovered: u64,
     /// Frames that did not come in time and were filled by the codec.
     pub concealed: u64,
     /// Silence that was played because no frame was there.
@@ -227,7 +225,6 @@ impl CallNumbers {
         let before = std::mem::replace(&mut self.last, now);
         let grew = |now: u64, before: u64| now.saturating_sub(before);
         let played = grew(now.played, before.played);
-        let recovered = grew(now.recovered, before.recovered);
         let concealed = grew(now.concealed, before.concealed);
         let silent = grew(millis(now.silence), millis(before.silence)) / FRAME_MS;
         let waited = grew(millis(now.waited), millis(before.waited));
@@ -238,8 +235,8 @@ impl CallNumbers {
             .map(|(trip, waits)| trip / 2 + waits + millis(now.own_path));
         let second = Second {
             there_and_back,
-            expected: played + recovered + concealed + silent,
-            lost: recovered + concealed,
+            expected: played + concealed + silent,
+            lost: concealed,
             not_heard: concealed + silent,
             waits,
             mouth_to_ear,
@@ -381,10 +378,9 @@ impl CallNumbers {
             (false, true) => "through a relay",
             (false, false) => Self::NO_VALUE,
         };
-        let frames =
-            last.played + last.recovered + last.concealed + millis(last.silence) / FRAME_MS;
-        let lost = per_mille(last.recovered + last.concealed, frames)
-            .map_or_else(|| Self::NO_VALUE.to_string(), percent);
+        let frames = last.played + last.concealed + millis(last.silence) / FRAME_MS;
+        let lost =
+            per_mille(last.concealed, frames).map_or_else(|| Self::NO_VALUE.to_string(), percent);
         let sent = last.sent_bytes.checked_div(self.seconds).unwrap_or(0);
         [
             format!("{app}, {system}"),
@@ -398,8 +394,8 @@ impl CallNumbers {
             format!("Sound waits: {}", span(&self.waits)),
             format!("Mouth to ear, an estimate: {}", span(&self.mouth_to_ear)),
             format!(
-                "Frames: {} played, {} recovered, {} concealed",
-                last.played, last.recovered, last.concealed
+                "Frames: {} played, {} concealed",
+                last.played, last.concealed
             ),
             format!("Silence: {} ms", millis(last.silence)),
             format!("Sent: {sent} bytes each second"),

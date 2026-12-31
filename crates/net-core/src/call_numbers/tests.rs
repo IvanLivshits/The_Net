@@ -9,7 +9,6 @@ struct Made {
     trip: Option<u64>,
     path: Option<CallPath>,
     played: u64,
-    recovered: u64,
     concealed: u64,
     silent: u64,
     waits: u64,
@@ -19,7 +18,6 @@ const STEADY: Made = Made {
     trip: Some(12),
     path: Some(CallPath::Direct),
     played: 100,
-    recovered: 0,
     concealed: 0,
     silent: 0,
     waits: 15,
@@ -37,7 +35,6 @@ impl Line {
         total.there_and_back = made.trip.map(Duration::from_millis);
         total.path = made.path;
         total.played += made.played;
-        total.recovered += made.recovered;
         total.concealed += made.concealed;
         total.silence += Duration::from_millis(made.silent * 10);
         total.waited += Duration::from_millis(made.waits * made.played);
@@ -66,10 +63,9 @@ fn waiting(waits: u64) -> Made {
     Made { waits, ..STEADY }
 }
 
-fn losing(recovered: u64, concealed: u64) -> Made {
+fn losing(concealed: u64) -> Made {
     Made {
-        played: 100 - recovered - concealed,
-        recovered,
+        played: 100 - concealed,
         concealed,
         ..STEADY
     }
@@ -88,13 +84,11 @@ impl Dice {
 }
 
 fn a_second_of(lost: impl FnMut() -> bool) -> Made {
-    let came: Vec<bool> = std::iter::repeat_with(lost)
-        .take(101)
-        .map(|lost| !lost)
-        .collect();
-    let recovered = came.windows(2).filter(|pair| !pair[0] && pair[1]).count() as u64;
-    let concealed = came.windows(2).filter(|pair| !pair[0] && !pair[1]).count() as u64;
-    losing(recovered, concealed)
+    let concealed = std::iter::repeat_with(lost)
+        .take(100)
+        .filter(|lost| *lost)
+        .count() as u64;
+    losing(concealed)
 }
 
 #[test]
@@ -162,7 +156,7 @@ fn the_sound_lost_is_the_share_of_the_last_minute_that_did_not_come_in_time() {
     let mut line = Line::default();
     assert_eq!(line.numbers.shown().lost, "-");
 
-    line.seconds(9, STEADY).second(losing(8, 2));
+    line.seconds(9, STEADY).second(losing(10));
     assert_eq!(line.numbers.shown().lost, "1.0 %");
 
     line.seconds(50, STEADY);
@@ -247,16 +241,16 @@ fn the_sentence_of_a_slow_network_does_not_flicker() {
 }
 
 #[test]
-fn the_sentence_of_lost_sound_follows_what_was_not_recovered_and_not_what_was_lost() {
+fn the_sentence_of_lost_sound_comes_at_5_percent_of_concealed_sound_and_not_under_it() {
     let mut line = Line::default();
     line.seconds(10, STEADY);
     let loses = Some(CallTrouble::Loses);
 
-    assert_eq!(line.troubles(&[losing(10, 0); 20]), [None; 20]);
-    assert_eq!(line.numbers.shown().lost, "6.6 %");
+    assert_eq!(line.troubles(&[losing(4); 20]), [None; 20]);
+    assert_eq!(line.numbers.shown().lost, "2.6 %");
 
-    let came = line.troubles(&[losing(2, 8); 6]);
-    assert_eq!(came, [None, None, None, None, None, loses]);
+    let came = line.troubles(&[losing(8); 6]);
+    assert_eq!(came, [None, None, None, loses, loses, loses]);
 
     let went = line.troubles(&[STEADY; 10]);
     assert_eq!(went[..7], [loses; 7]);
@@ -289,22 +283,22 @@ fn silence_counts_as_sound_that_was_not_heard() {
 }
 
 #[test]
-fn random_loss_of_10_percent_brings_no_sentence_and_bursts_of_loss_bring_it() {
+fn random_loss_of_2_percent_brings_no_sentence_and_bursts_of_loss_bring_it() {
     let mut dice = Dice(11);
     let mut line = Line::default();
     let (mut most, mut sum) = (0, 0);
     for _ in 0..600 {
-        line.second(a_second_of(|| dice.below(100) < 10));
+        line.second(a_second_of(|| dice.below(100) < 2));
         assert_eq!(line.numbers.trouble(), None);
         most = most.max(line.numbers.not_heard().unwrap());
         sum += line.numbers.not_heard().unwrap();
     }
     eprintln!(
-        "10 % of random loss, 600 s: not heard {} per mille on average, {most} at most, sound lost {}",
+        "2 % of random loss, 600 s: not heard {} per mille on average, {most} at most, sound lost {}",
         sum / 600,
         line.numbers.shown().lost
     );
-    assert!(sum / 600 <= 15, "{}", sum / 600);
+    assert!(sum / 600 <= 25, "{}", sum / 600);
 
     let mut dice = Dice(11);
     let mut line = Line::default();
@@ -361,7 +355,7 @@ fn lost_sound_is_named_before_a_slow_network_and_the_line_names_the_path() {
 
     let both = Made {
         waits: 90,
-        ..losing(0, 10)
+        ..losing(10)
     };
     line.seconds(5, both);
 
@@ -397,7 +391,7 @@ fn the_text_of_a_call_is_pinned_and_holds_only_what_the_numbers_hold() {
         10,
         Made {
             trip: Some(3),
-            ..losing(4, 6)
+            ..losing(10)
         },
     );
     line.second(Made {
@@ -420,11 +414,11 @@ fn the_text_of_a_call_is_pinned_and_holds_only_what_the_numbers_hold() {
          Sound lost: 0.8 %, 1.7 % in the worst minute\n\
          Sound waits: 15 to 80 ms, 24 ms on average\n\
          Mouth to ear, an estimate: 40 to 128 ms, 57 ms on average\n\
-         Frames: 13070 played, 40 recovered, 66 concealed\n\
+         Frames: 13070 played, 106 concealed\n\
          Silence: 240 ms\n\
          Sent: 4000 bytes each second\n\
          Largest lateness: 70 ms\n\
-         The network was slow for 22 s and lost sound for 6 s"
+         The network was slow for 22 s and lost sound for 8 s"
     );
 }
 

@@ -16,7 +16,6 @@ pub(crate) const CONCEALED: usize = 6;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Pulled {
     Frame(Vec<u8>),
-    Recovered(Vec<u8>),
     Missing,
     Fading(usize),
     Wait,
@@ -135,13 +134,12 @@ impl Jitter {
             return self.fade();
         }
         self.next = self.next.wrapping_add(1);
-        match (frame, self.frames.get(&self.next)) {
-            (Some((came, frame)), _) => {
+        match frame {
+            Some((came, frame)) => {
                 self.waited = now.saturating_sub(came);
                 Pulled::Frame(frame)
             }
-            (None, Some((_, following))) => Pulled::Recovered(following.clone()),
-            (None, None) => Pulled::Missing,
+            None => Pulled::Missing,
         }
     }
 
