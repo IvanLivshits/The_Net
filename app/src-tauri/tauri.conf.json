@@ -46,6 +46,9 @@
     "resources": {
       "../ui/public/licenses/": "licenses/"
     },
+    "externalBin": [
+      "binaries/the-net-engine"
+    ],
     "linux": {
       "deb": {
         "depends": [

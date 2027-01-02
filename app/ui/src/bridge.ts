@@ -49,7 +49,52 @@ export type AppEvent =
   | { kind: "friend_ended"; text: string }
   | { kind: "friends" }
   | { kind: "call"; call: CallView }
-  | ({ kind: "sound_level" } & SoundLevel);
+  | ({ kind: "sound_level" } & SoundLevel)
+  | ModelEvent;
+
+export type ModelEvent =
+  | { kind: "model" }
+  | { kind: "model_progress"; id: string; line: string; percent: number }
+  | { kind: "model_piece"; text: string };
+
+export type ModelConsent = {
+  source: string;
+  hosts: string[];
+  sees: string[];
+  cannot_see: string[];
+  after: string;
+  asked_once: string;
+};
+
+export type ModelRowState =
+  | { kind: "absent" }
+  | { kind: "part"; line: string; percent: number }
+  | { kind: "downloading"; line: string; percent: number }
+  | { kind: "checking"; line: string }
+  | { kind: "there" };
+
+export type ModelRow = {
+  id: string;
+  name: string;
+  size: string;
+  good_for: string;
+  licence: string;
+  fit: string | null;
+  recommended: boolean;
+  state: ModelRowState;
+  path: string;
+};
+
+export type AssistantView = {
+  machine: string;
+  consent: ModelConsent | null;
+  models: ModelRow[];
+  note: string | null;
+  request: string;
+  running: string | null;
+};
+
+export type TrialView = { answer: string; numbers: { label: string; value: string }[] };
 
 export type SoundLevel = {
   level: number;
@@ -276,3 +321,12 @@ export const soundsListen = (sound: AppSound) => tell<string | null>("sounds_lis
 export const soundTest = () => tell<string | null>("sound_test");
 export const soundOpen = () => tell<null>("sound_open");
 export const soundClose = () => tell<null>("sound_close");
+export const modelView = () => tell<AssistantView>("model_view");
+export const modelAllow = () => tell<AssistantView>("model_allow");
+export const modelDownload = (id: string) => tell<AssistantView>("model_download", { id });
+export const modelPause = () => tell<AssistantView>("model_pause");
+export const modelCancel = (id: string) => tell<AssistantView>("model_cancel", { id });
+export const modelDelete = (id: string) => tell<AssistantView>("model_delete", { id });
+export const modelAsk = (id: string, request: string) =>
+  tell<TrialView>("model_ask", { id, request });
+export const modelClose = () => tell<null>("model_close");

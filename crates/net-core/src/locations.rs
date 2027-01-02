@@ -44,8 +44,16 @@ const RELAY_ADMITTED: &str = "relay-admitted";
 const RELAY_REVOKED: &str = "relay-revoked";
 const RUNNING: &str = "running";
 const GUEST: &str = "guest";
-const BESIDE: [&str; 8] = [
-    PROOF, REVOKED, BUNDLE, SHARE, SERVICES, RELAYS, ADDRESSES, SOUND,
+const BESIDE: [&str; 9] = [
+    PROOF,
+    REVOKED,
+    BUNDLE,
+    SHARE,
+    SERVICES,
+    RELAYS,
+    ADDRESSES,
+    SOUND,
+    crate::model::MODELS,
 ];
 
 /// Where The Net keeps the files of this machine when nobody names another place.

@@ -44,6 +44,14 @@
     "allow-sounds-listen",
     "allow-sound-test",
     "allow-sound-open",
-    "allow-sound-close"
+    "allow-sound-close",
+    "allow-model-view",
+    "allow-model-allow",
+    "allow-model-download",
+    "allow-model-pause",
+    "allow-model-cancel",
+    "allow-model-delete",
+    "allow-model-ask",
+    "allow-model-close"
   ]
 }

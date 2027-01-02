@@ -31,6 +31,7 @@ mod identity;
 mod invite;
 mod issued;
 mod locations;
+mod model;
 mod node;
 #[cfg(test)]
 mod off_tests;
@@ -84,6 +85,10 @@ pub use identity::{DeviceReset, Identity};
 pub use invite::Invite;
 pub use issued::IssuedDevice;
 pub use locations::{CaughtUp, Locations};
+pub use model::{
+    Machine, Model, ModelDownloads, ModelDownloadsNotice, ModelFit, ModelList, ModelNote,
+    ModelProgress, TrialNumbers,
+};
 pub use node::Node;
 pub use open_dir::OpenDirectory;
 pub use pair::friend::{FriendHosting, FriendRequest};

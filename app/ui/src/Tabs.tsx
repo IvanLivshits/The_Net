@@ -2,13 +2,14 @@ import type { KeyboardEvent } from "react";
 
 import { TEXT } from "./wording";
 
-export type Tab = "devices" | "friends" | "sound";
+export type Tab = "devices" | "friends" | "sound" | "assistant";
 
-const ORDER: Tab[] = ["devices", "friends", "sound"];
+const ORDER: Tab[] = ["devices", "friends", "sound", "assistant"];
 const NAME: Record<Tab, string> = {
   devices: TEXT.devices,
   friends: TEXT.friends,
   sound: TEXT.soundTab,
+  assistant: TEXT.assistantTab,
 };
 
 export function Tabs({
