@@ -11,7 +11,10 @@ use std::{
 use rtrb::RingBuffer;
 
 use crate::{
-    Chosen, Devices, FRAME, Level, Lost, Microphone, Missing, Peaks, RING, Stream, VoiceError,
+    Chosen, Devices, FRAME, Level, Lost, Microphone, Missing, Peaks, RATE, RING, Stream,
+    Suppression, VoiceError,
+    resample::Rate,
+    suppress::{Chain, Dial},
 };
 
 const POLL: Duration = Duration::from_millis(5);
@@ -28,6 +31,7 @@ pub struct Meter {
     stream: Option<Box<dyn Stream>>,
     stop: Arc<AtomicBool>,
     level: Level,
+    dial: Dial,
     missing: Missing,
     gone: Lost,
     worker: Option<JoinHandle<()>>,
@@ -40,9 +44,9 @@ impl Meter {
         let gone = Lost::default();
         let stream = devices.open(chosen, Some(captured), None, gone.clone())?;
         let missing = stream.missing();
-        let piece = usize::try_from(stream.rates().0 / 100)
-            .unwrap_or(FRAME)
-            .max(1);
+        let mut to_codec = Rate::to_frames(stream.rates().0, RATE, FRAME)?;
+        let dial = Dial::of(chosen.suppression);
+        let mut chain = Chain::new(dial.clone());
         let stop = Arc::new(AtomicBool::new(false));
         let level = Level::default();
         let (stopped, shown) = (Arc::clone(&stop), level.clone());
@@ -50,14 +54,17 @@ impl Meter {
             .name("net-voice-meter".into())
             .spawn(move || {
                 let mut peaks = Peaks::default();
-                let mut raw = Vec::with_capacity(piece);
+                let mut raw = Vec::new();
                 while !stopped.load(Ordering::Relaxed) {
-                    while capture.slots() >= piece {
+                    while capture.slots() >= to_codec.needs() {
                         raw.clear();
-                        for _ in 0..piece {
+                        for _ in 0..to_codec.needs() {
                             raw.push(capture.pop().unwrap_or(0.0));
                         }
-                        shown.set(peaks.push(&raw));
+                        if let Ok(mut samples) = <[f32; FRAME]>::try_from(to_codec.run(&raw)) {
+                            chain.run(&mut samples);
+                            shown.set(peaks.push(&samples));
+                        }
                     }
                     thread::sleep(POLL);
                 }
@@ -67,13 +74,25 @@ impl Meter {
             stream: Some(stream),
             stop,
             level,
+            dial,
             missing,
             gone,
             worker: Some(worker),
         })
     }
 
-    /// How loud the microphone is now, from 0 to 1: the highest sample of the last 50 ms.
+    /// Changes the noise suppression, as [`crate::Voice::suppress`].
+    pub fn suppress(&self, wanted: Suppression) {
+        self.dial.set(wanted);
+    }
+
+    /// The noise suppression that runs now.
+    pub fn suppression(&self) -> Suppression {
+        self.dial.used()
+    }
+
+    /// How loud the microphone is now, from 0 to 1, after the noise suppression: the highest
+    /// sample of the last 50 ms.
     pub fn level(&self) -> f32 {
         if self.gone.microphone_is_reported() {
             0.0

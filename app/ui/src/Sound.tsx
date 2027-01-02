@@ -4,6 +4,7 @@ import {
   type AppSound,
   type SoundLevel,
   type SoundView,
+  noiseSet,
   numbersSet,
   numbersText,
   soundClose,
@@ -55,6 +56,16 @@ export function Sound({
     void soundTest().then((done) => {
       setPlaying(false);
       setPlayed(done.ok ? done.value : done.text);
+    });
+  };
+  const suppress = (on: boolean) => {
+    void noiseSet(on).then((shown) => {
+      if (shown.ok) {
+        setView(shown.value);
+        setProblem(null);
+      } else {
+        setProblem(shown.text);
+      }
     });
   };
   const show = (on: boolean) => {
@@ -117,6 +128,23 @@ export function Sound({
             )}
             {level === null || level.fallback === null ? null : (
               <p className="quiet sound-fallback">{level.fallback}</p>
+            )}
+            {view === null ? null : (
+              <>
+                <label className="sound-noise">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={view.noise}
+                    onChange={(event) => suppress(event.target.checked)}
+                  />
+                  <span>{view.noise_label}</span>
+                </label>
+                <p className="quiet sound-noise-cost">{view.noise_cost}</p>
+                {level === null || level.noise === null ? null : (
+                  <p className="quiet sound-noise-note">{level.noise}</p>
+                )}
+              </>
             )}
             {busy ? null : (
               <button type="button" className="button outlined" disabled={playing} onClick={play}>

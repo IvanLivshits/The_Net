@@ -100,6 +100,7 @@ export type SoundLevel = {
   level: number;
   failed: string | null;
   fallback: string | null;
+  noise: string | null;
   in_call: boolean;
 };
 
@@ -116,6 +117,9 @@ export type SoundView = {
   copy_label: string;
   copied: string;
   sounds: SoundSwitch[];
+  noise: boolean;
+  noise_label: string;
+  noise_cost: string;
 };
 
 export type AppSound = "ring" | "waiting" | "ended";
@@ -314,6 +318,7 @@ export const soundView = () => tell<SoundView>("sound_view");
 export const soundChoose = (microphone: boolean, id: string | null) =>
   tell<SoundView>("sound_choose", { microphone, id });
 export const numbersSet = (on: boolean) => tell<SoundView>("numbers_set", { on });
+export const noiseSet = (on: boolean) => tell<SoundView>("noise_set", { on });
 export const numbersText = () => tell<string>("numbers_text");
 export const soundsSet = (sound: AppSound, on: boolean) =>
   tell<SoundView>("sounds_set", { sound, on });

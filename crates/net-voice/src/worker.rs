@@ -16,6 +16,7 @@ use crate::{
     jitter::{CONCEALED, Jitter, Pulled},
     numbers::{Counts, FRAME_TIME, own_path},
     resample::Rate,
+    suppress::{Chain, Dial},
 };
 
 const BITRATE: i32 = 32_000;
@@ -147,6 +148,8 @@ pub(crate) struct Work {
     to_codec: Rate,
     to_speaker: Rate,
     raw: Vec<f32>,
+    chain: Chain,
+    path: Duration,
     encoder: Encoder,
     ear: Ear,
 }
@@ -158,9 +161,12 @@ impl Work {
         frames: Receiver<(Instant, u32, Vec<u8>)>,
         (stop, muted, lost): (Arc<AtomicBool>, Arc<AtomicBool>, Lost),
         (silent, level, counts): (Arc<AtomicBool>, Level, Counts),
+        dial: Dial,
     ) -> Result<Self, VoiceError> {
         let (encoder, decoder) = codec()?;
-        counts.change(|numbers| numbers.path = own_path(microphone, speaker));
+        let chain = Chain::new(dial);
+        let path = own_path(microphone, speaker);
+        counts.change(|numbers| numbers.path = path.saturating_add(chain.delay()));
         Ok(Self {
             capture,
             playback,
@@ -180,6 +186,8 @@ impl Work {
             to_codec: Rate::to_frames(microphone, RATE, FRAME)?,
             to_speaker: Rate::from_frames(RATE, speaker, FRAME)?,
             raw: Vec::new(),
+            chain,
+            path,
             encoder,
             ear: Ear::new(decoder, counts.clone()),
             counts,
@@ -238,15 +246,20 @@ impl Work {
                 self.raw.push(self.capture.pop().unwrap_or(0.0));
             }
             self.sound = self.sound || self.raw.iter().any(|sample| *sample != 0.0);
-            self.level.set(self.peaks.push(&self.raw));
-            let silence = [0.0_f32; FRAME];
-            let samples = if self.muted.load(Ordering::Relaxed) {
-                &silence
-            } else {
-                self.to_codec.run(&self.raw)
+            let Ok(mut samples) = <[f32; FRAME]>::try_from(self.to_codec.run(&self.raw)) else {
+                continue;
             };
-            if samples.len() == FRAME
-                && let Ok(size) = self.encoder.encode_float(samples, &mut packet)
+            let delay = self.chain.delay();
+            self.chain.run(&mut samples);
+            if self.chain.delay() != delay {
+                let path = self.path.saturating_add(self.chain.delay());
+                self.counts.change(|numbers| numbers.path = path);
+            }
+            self.level.set(self.peaks.push(&samples));
+            if self.muted.load(Ordering::Relaxed) {
+                samples = [0.0; FRAME];
+            }
+            if let Ok(size) = self.encoder.encode_float(&samples, &mut packet)
                 && let Some(frame) = packet.get(..size)
             {
                 send(frame);

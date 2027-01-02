@@ -42,6 +42,7 @@ pub enum AppEvent {
         level: f32,
         failed: Option<&'static str>,
         fallback: Option<&'static str>,
+        noise: Option<&'static str>,
         in_call: bool,
     },
     Model,

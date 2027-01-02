@@ -91,6 +91,15 @@ vi.mock("./bridge", () => {
       call(`sounds_listen ${sound}`);
       return Promise.resolve(fake.state.listened);
     },
+    noiseSet: (on: boolean) => {
+      call(`noise_set ${on}`);
+      fake.state.view = {
+        ...fake.state.view,
+        noise: on,
+        noise_cost: on ? "Takes steady noise out. Adds about 10 ms." : "No delay is added.",
+      };
+      return told(fake.state.view);
+    },
     numbersSet: (on: boolean) => {
       call(`numbers_set ${on}`);
       fake.state.view = { ...fake.state.view, numbers: on };
@@ -133,6 +142,9 @@ beforeEach(() => {
         { id: "waiting", on: true },
         { id: "ended", on: false },
       ],
+      noise: true,
+      noise_label: "Noise suppression",
+      noise_cost: "Takes steady noise out. Adds about 10 ms.",
     },
     listened: { ok: true, value: null },
     text: { ok: true, value: "The Net 0.1.0, linux x86_64\nCall: 12 s" },
@@ -173,6 +185,7 @@ async function level(event: Partial<SoundLevel>): Promise<void> {
     level: 0,
     failed: null,
     fallback: null,
+    noise: null,
     in_call: false,
     ...event,
   });
@@ -278,6 +291,36 @@ describe("the Sound tab, by clicks and keys", () => {
     expect(meter()?.value).toBeCloseTo(0.2);
     expect(host.querySelector(".sound-fallback")?.textContent).toBe(
       "The chosen microphone is not connected.",
+    );
+  });
+
+  it("has a switch of the noise suppression under the bar that is on, with the line of its cost, and no name of a mode", async () => {
+    await open();
+    const column = host.querySelectorAll(".sound-column")[0];
+    const noise = () => host.querySelector('.sound-noise input[role="switch"]') as HTMLInputElement;
+    const cost = () => host.querySelector(".sound-noise-cost")?.textContent;
+
+    expect(column?.contains(noise())).toBe(true);
+    expect(noise().closest("label")?.textContent).toBe("Noise suppression");
+    expect(noise().checked).toBe(true);
+    expect(cost()).toBe("Takes steady noise out. Adds about 10 ms.");
+    expect(host.textContent).not.toMatch(/Light|Strong/);
+
+    await act(async () => noise().click());
+
+    expect(noise().checked).toBe(false);
+    expect(cost()).toBe("No delay is added.");
+    expect(callsOf("noise_set")).toEqual(["noise_set false"]);
+  });
+
+  it("says under the switch that a lighter noise suppression runs when the core says so", async () => {
+    await open();
+    expect(host.querySelector(".sound-noise-note")).toBeNull();
+
+    await level({ noise: "The strong noise suppression did not start, so the light one runs." });
+
+    expect(host.querySelector(".sound-noise-note")?.textContent).toBe(
+      "The strong noise suppression did not start, so the light one runs.",
     );
   });
 

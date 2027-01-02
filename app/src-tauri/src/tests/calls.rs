@@ -50,6 +50,9 @@ pub(super) async fn befriended(mut alice: Machine, bob: Machine) -> Pair {
         alice.session.friend_answer(true, "Bob".into()),
         bob.session.friend_answer(true, "Alice".into())
     );
+    for machine in [&alice, &bob] {
+        machine.session.noise_set(false).await.unwrap();
+    }
     Pair {
         bob_id: added(at_alice).person,
         alice_id: added(at_bob).person,

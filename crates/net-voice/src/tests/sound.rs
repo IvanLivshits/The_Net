@@ -23,6 +23,7 @@ pub(super) fn chosen(microphone: &str, speaker: &str) -> Chosen {
     Chosen {
         microphone: Some(microphone.into()),
         speaker: Some(speaker.into()),
+        ..Chosen::default()
     }
 }
 

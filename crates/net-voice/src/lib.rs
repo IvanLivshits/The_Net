@@ -14,6 +14,7 @@ pub mod memory;
 mod meter;
 mod numbers;
 mod resample;
+mod suppress;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -34,6 +35,7 @@ pub use meter::{Meter, play_test_sound};
 pub use numbers::VoiceNumbers;
 use rtrb::RingBuffer;
 pub use rtrb::{Consumer, Producer};
+pub use suppress::Suppression;
 pub use system::System;
 
 /// Samples in one second in the codec. A device with another rate is resampled to it.
@@ -88,6 +90,8 @@ pub struct Chosen {
     pub microphone: Option<String>,
     /// The speaker.
     pub speaker: Option<String>,
+    /// The noise suppression of the microphone.
+    pub suppression: Suppression,
 }
 
 /// The chosen devices that the system did not give. The default of the system runs in
@@ -212,6 +216,7 @@ pub struct Voice {
     muted: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
     level: Level,
+    dial: suppress::Dial,
     counts: numbers::Counts,
     missing: Missing,
     gone: Lost,
@@ -245,6 +250,7 @@ impl Voice {
         let gone = Lost::default();
         let (heard, frames) = channel();
         let level = Level::default();
+        let dial = suppress::Dial::of(chosen.suppression);
         let counts = numbers::Counts::default();
         let stream = devices.open(chosen, Some(captured), Some(played), gone.clone())?;
         let missing = stream.missing();
@@ -254,6 +260,7 @@ impl Voice {
             frames,
             (Arc::clone(&stop), Arc::clone(&muted), gone.clone()),
             (Arc::clone(&silent), level.clone(), counts.clone()),
+            dial.clone(),
         )?;
         let worker = thread::Builder::new()
             .name("net-voice".into())
@@ -265,6 +272,7 @@ impl Voice {
             muted,
             silent,
             level,
+            dial,
             counts,
             missing,
             gone,
@@ -291,8 +299,20 @@ impl Voice {
         }
     }
 
-    /// How loud the own microphone is now, from 0 to 1: the highest sample of the last
-    /// 50 ms. A muted microphone still shows its level.
+    /// Changes the noise suppression of the microphone. The change is heard about 300 ms
+    /// later, with no jump of the level.
+    pub fn suppress(&self, wanted: Suppression) {
+        self.dial.set(wanted);
+    }
+
+    /// The noise suppression that runs now. It is lighter than the wanted one when that
+    /// one did not start.
+    pub fn suppression(&self) -> Suppression {
+        self.dial.used()
+    }
+
+    /// How loud the own microphone is now, from 0 to 1, after the noise suppression: the
+    /// highest sample of the last 50 ms. A muted microphone still shows its level.
     pub fn level(&self) -> f32 {
         if self.gone.microphone_is_reported() {
             0.0

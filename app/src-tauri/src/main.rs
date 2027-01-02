@@ -275,6 +275,11 @@ async fn numbers_set(session: Shared<'_>, on: bool) -> Result<SoundView, String>
 }
 
 #[tauri::command]
+async fn noise_set(session: Shared<'_>, on: bool) -> Result<SoundView, String> {
+    session.noise_set(on).await
+}
+
+#[tauri::command]
 fn numbers_text(session: Shared<'_>) -> Result<String, String> {
     session.numbers_text()
 }
@@ -400,6 +405,7 @@ fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send
         sound_view,
         sound_choose,
         numbers_set,
+        noise_set,
         numbers_text,
         sounds_set,
         sounds_listen,

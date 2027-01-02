@@ -4,9 +4,10 @@ use std::{
 };
 
 use net_core::{
-    AppSounds, CallNumbers, ChosenDevice, Error, MicrophoneNotice, SoundChoice, SoundFallback,
+    AppSounds, CallNumbers, ChosenDevice, Error, MicrophoneNotice, NoiseSuppression, SoundChoice,
+    SoundFallback,
 };
-use net_voice::{Chosen, Meter, Microphone, SoundDevice, play_test_sound};
+use net_voice::{Chosen, Meter, Microphone, SoundDevice, Suppression, play_test_sound};
 use serde::Serialize;
 use tokio::task::{JoinHandle, spawn_blocking};
 
@@ -33,6 +34,9 @@ pub struct SoundView {
     pub copy_label: &'static str,
     pub copied: &'static str,
     pub sounds: Vec<SoundSwitch>,
+    pub noise: bool,
+    pub noise_label: &'static str,
+    pub noise_cost: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +50,23 @@ pub(super) struct SoundDesk {
     showing: Option<JoinHandle<()>>,
     meter: Option<Meter>,
     failed: bool,
+    wanted: Option<NoiseSuppression>,
+}
+
+fn for_the_sound(wanted: NoiseSuppression) -> Suppression {
+    match wanted {
+        NoiseSuppression::Light => Suppression::Light,
+        NoiseSuppression::Strong => Suppression::Strong,
+        _ => Suppression::Off,
+    }
+}
+
+fn of_the_sound(runs: Suppression) -> NoiseSuppression {
+    match runs {
+        Suppression::Off => NoiseSuppression::Off,
+        Suppression::Light => NoiseSuppression::Light,
+        Suppression::Strong => NoiseSuppression::Strong,
+    }
 }
 
 pub(super) fn chosen(choice: &SoundChoice) -> Chosen {
@@ -53,6 +74,7 @@ pub(super) fn chosen(choice: &SoundChoice) -> Chosen {
     Chosen {
         microphone: id(&choice.microphone),
         speaker: id(&choice.speaker),
+        suppression: for_the_sound(choice.suppression),
     }
 }
 
@@ -106,6 +128,7 @@ impl Session {
     pub(super) fn sound_view_now(&self) -> Result<SoundView, String> {
         let choice = self.locations().sound_choice().map_err(told)?;
         let list = self.sound().list();
+        self.inner().sound.wanted = Some(choice.suppression);
         Ok(SoundView {
             microphones: listed(list.microphones, choice.microphone.as_ref()),
             speakers: listed(list.speakers, choice.speaker.as_ref()),
@@ -117,6 +140,9 @@ impl Session {
             copy_label: CallNumbers::COPY,
             copied: CallNumbers::COPIED,
             sounds: switches(choice.sounds),
+            noise: choice.suppression != NoiseSuppression::Off,
+            noise_label: NoiseSuppression::LABEL,
+            noise_cost: choice.suppression.explain(),
         })
     }
 
@@ -150,6 +176,38 @@ impl Session {
             self.close_meter().await;
         }
         Ok(view)
+    }
+
+    pub async fn noise_set(self: &Arc<Self>, on: bool) -> Result<SoundView, String> {
+        let session = Arc::clone(self);
+        let (view, wanted) = blocking(move || {
+            let mut choice = session.locations().sound_choice().map_err(told)?;
+            choice.suppression = if on {
+                NoiseSuppression::Light
+            } else {
+                NoiseSuppression::Off
+            };
+            session
+                .locations()
+                .set_sound_choice(&choice)
+                .map_err(told)?;
+            Ok((session.sound_view_now()?, for_the_sound(choice.suppression)))
+        })
+        .await?;
+        let inner = self.inner();
+        if let Some(voice) = &inner.calls.voice {
+            voice.suppress(wanted);
+        }
+        if let Some(meter) = &inner.sound.meter {
+            meter.suppress(wanted);
+        }
+        Ok(view)
+    }
+
+    #[cfg(test)]
+    pub fn noise_of_the_call(&self) -> Option<Suppression> {
+        let inner = self.inner();
+        inner.calls.voice.as_ref().map(|voice| voice.suppression())
     }
 
     pub async fn sound_test(self: &Arc<Self>) -> Result<Option<&'static str>, String> {
@@ -226,6 +284,10 @@ impl Session {
     fn sound_level(&self) -> Option<AppEvent> {
         let inner = self.inner();
         let failed = Some(MicrophoneNotice::Failed.explain());
+        let noise = |runs: Suppression| {
+            let wanted = inner.sound.wanted?;
+            wanted.instead(of_the_sound(runs))
+        };
         if let Some(voice) = &inner.calls.voice {
             return Some(AppEvent::SoundLevel {
                 level: voice.level(),
@@ -233,6 +295,7 @@ impl Session {
                     .then_some(failed)
                     .flatten(),
                 fallback: None,
+                noise: noise(voice.suppression()),
                 in_call: true,
             });
         }
@@ -241,6 +304,7 @@ impl Session {
                 level: 0.0,
                 failed: None,
                 fallback: None,
+                noise: None,
                 in_call: true,
             });
         }
@@ -249,6 +313,7 @@ impl Session {
                 level: 0.0,
                 failed,
                 fallback: None,
+                noise: None,
                 in_call: false,
             });
         }
@@ -260,6 +325,7 @@ impl Session {
                 .then_some(failed)
                 .flatten(),
             fallback: SoundFallback::of(missing, false).map(|fallback| fallback.explain()),
+            noise: noise(meter.suppression()),
             in_call: false,
         })
     }

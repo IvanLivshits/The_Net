@@ -11,10 +11,11 @@ use std::{
 use rtrb::RingBuffer;
 
 use crate::{
-    Consumer, FRAME, Level, Lost, Producer, RATE, RING, Voice,
+    Consumer, FRAME, Level, Lost, Producer, RATE, RING, Suppression, Voice,
     memory::{Memory, level, level_at},
     numbers::Counts,
     resample::Rate,
+    suppress::Dial,
     worker::Work,
 };
 
@@ -24,6 +25,7 @@ mod codec;
 mod microphone;
 mod numbers;
 mod sound;
+mod suppress;
 
 const LIMIT: Duration = Duration::from_secs(10);
 const SECOND: usize = RATE as usize;
@@ -275,26 +277,34 @@ struct Side {
     muted: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
     counts: Counts,
+    level: Level,
     _frames: Sender<(Instant, u32, Vec<u8>)>,
 }
 
 impl Side {
     fn new(rate: u32) -> Self {
+        Self::with(rate, Suppression::Off)
+    }
+
+    fn with(rate: u32, suppression: Suppression) -> Self {
         let (microphone, capture) = RingBuffer::new(RING);
         let (playback, speaker) = RingBuffer::new(RING);
         let (frames, arriving) = channel();
         let (muted, silent) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
         let signs = (Arc::default(), Arc::clone(&muted), Lost::default());
         let counts = Counts::default();
+        let (level, dial) = (Level::default(), Dial::of(suppression));
         Self {
             work: Work::new(
                 (capture, playback),
                 (rate, rate),
                 arriving,
                 signs,
-                (Arc::clone(&silent), Level::default(), counts.clone()),
+                (Arc::clone(&silent), level.clone(), counts.clone()),
+                dial.clone(),
             )
             .unwrap(),
+            level,
             muted,
             silent,
             microphone,
@@ -329,8 +339,17 @@ fn mouth_to_ear(rates: (u32, u32), speaker_after: u64) -> u64 {
     mouth_to_ear_and_the_wait(rates, speaker_after).0
 }
 
-fn mouth_to_ear_and_the_wait((says_at, hears_at): (u32, u32), speaker_after: u64) -> (u64, u64) {
-    let (mut says, mut hears) = (Side::new(says_at), Side::new(hears_at));
+fn mouth_to_ear_and_the_wait(rates: (u32, u32), speaker_after: u64) -> (u64, u64) {
+    let (delay, waited, _) = mouth_to_ear_with(rates, speaker_after, Suppression::Off);
+    (delay, waited)
+}
+
+fn mouth_to_ear_with(
+    (says_at, hears_at): (u32, u32),
+    speaker_after: u64,
+    suppression: Suppression,
+) -> (u64, u64, Duration) {
+    let (mut says, mut hears) = (Side::with(says_at, suppression), Side::new(hears_at));
     let tone_from = u64::from(says_at) / 2;
     let mut seq = 0_u32;
     for millis in 1..=1_000_u64 {
@@ -359,7 +378,7 @@ fn mouth_to_ear_and_the_wait((says_at, hears_at): (u32, u32), speaker_after: u64
     let waited = counts.waited.as_micros() as u64 / counts.played.max(1);
     let delay =
         first * 1_000_000 / u64::from(hears_at) - tone_from * 1_000_000 / u64::from(says_at);
-    (delay, waited)
+    (delay, waited, says.counts.get().path)
 }
 
 #[test]
