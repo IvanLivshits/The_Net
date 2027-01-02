@@ -15,6 +15,7 @@ import {
   modelPause,
   modelView,
 } from "./bridge";
+import { AssistantTalk } from "./AssistantTalk";
 import { copyText } from "./Pair";
 import { StepScreen } from "./Screen";
 import { TEXT } from "./wording";
@@ -79,6 +80,7 @@ export function Assistant({
     return (
       <StepScreen>
         {tabs}
+        <AssistantTalk />
         <h2 className="step-title">{TEXT.assistantTitle}</h2>
         {problem === null ? null : (
           <p className="problem" role="alert">
@@ -111,7 +113,9 @@ export function Assistant({
     });
   };
   const copy = (path: string) => {
-    void copyText(path).then((done) => setCopied(done ? TEXT.modelPathCopied : TEXT.notCopied));
+    void copyText(path).then((done) =>
+      setCopied(done ? TEXT.modelPathCopied : TEXT.notCopied),
+    );
   };
   const remove = (id: string) => {
     setAnswer("");
@@ -122,6 +126,7 @@ export function Assistant({
   return (
     <StepScreen>
       {tabs}
+      <AssistantTalk />
       <h2 className="step-title">{TEXT.assistantTitle}</h2>
       <div className="assistant">
         <p className="step-why assistant-machine">{view.machine}</p>
@@ -146,7 +151,11 @@ export function Assistant({
             </ul>
             <p>{view.consent.after}</p>
             <p className="quiet">{view.consent.asked_once}</p>
-            <button type="button" className="button" onClick={() => void modelAllow().then(take)}>
+            <button
+              type="button"
+              className="button"
+              onClick={() => void modelAllow().then(take)}
+            >
               {TEXT.modelAllow}
             </button>
           </section>
@@ -159,7 +168,11 @@ export function Assistant({
                 key={model.id}
                 model={model}
                 allowed={view.consent === null}
-                progress={progress !== null && progress.id === model.id ? progress : null}
+                progress={
+                  progress !== null && progress.id === model.id
+                    ? progress
+                    : null
+                }
                 onDownload={() => void modelDownload(model.id).then(take)}
                 onPause={() => void modelPause().then(take)}
                 onCancel={() => void modelCancel(model.id).then(take)}
@@ -185,7 +198,10 @@ export function Assistant({
             {there.length < 2 ? null : (
               <label className="trial-field">
                 <span>{TEXT.modelTrialWith}</span>
-                <select value={tried.id} onChange={(event) => setChosen(event.target.value)}>
+                <select
+                  value={tried.id}
+                  onChange={(event) => setChosen(event.target.value)}
+                >
                   {there.map((model) => (
                     <option key={model.id} value={model.id}>
                       {model.name}
@@ -202,11 +218,20 @@ export function Assistant({
                 onChange={(event) => setRequest(event.target.value)}
               />
             </label>
-            <button type="button" className="button" disabled={asking} onClick={ask}>
+            <button
+              type="button"
+              className="button"
+              disabled={asking}
+              onClick={ask}
+            >
               {TEXT.modelAsk}
             </button>
             {answer === "" ? null : (
-              <p className="trial-answer" aria-label={TEXT.modelAnswer} aria-live="polite">
+              <p
+                className="trial-answer"
+                aria-label={TEXT.modelAnswer}
+                aria-live="polite"
+              >
                 {answer}
               </p>
             )}
@@ -268,7 +293,11 @@ function Row({
         <p className="model-name">
           <strong>{model.name}</strong>
           {model.fit === null ? null : (
-            <span className={model.recommended ? "model-fit recommended" : "model-fit"}>
+            <span
+              className={
+                model.recommended ? "model-fit recommended" : "model-fit"
+              }
+            >
               {model.fit}
             </span>
           )}
@@ -320,7 +349,11 @@ function Row({
           />
           <p className="quiet model-line">{state.line}</p>
           <div className="model-actions">
-            <button type="button" className="button outlined" onClick={onDownload}>
+            <button
+              type="button"
+              className="button outlined"
+              onClick={onDownload}
+            >
               {TEXT.modelContinue}
             </button>
             {cancel}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-assistant-view"
+description = "Enables the assistant_view command without any pre-configured scope."
+commands.allow = ["assistant_view"]
+
+[[permission]]
+identifier = "deny-assistant-view"
+description = "Denies the assistant_view command without any pre-configured scope."
+commands.deny = ["assistant_view"]

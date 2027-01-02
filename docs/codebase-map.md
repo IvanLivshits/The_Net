@@ -119,7 +119,10 @@ own `Cargo.lock`.
   `services.rs` (consent for the public services of n0), `model.rs` with `model/` (the
   models of the app: the built-in list, the fit for a machine, the check of a file by its
   SHA-256, the consent for a download and each sentence of the Assistant tab; no network
-  and no engine, see [ADR 0014](adr/0014-local-model.md)), `short_input.rs` (the test
+  and no engine, see [ADR 0014](adr/0014-local-model.md)), `assistant.rs` with
+  `assistant/` (what a person may ask the assistant for in words: the closed set
+  `Intent`, the interface `Understand` with its first implementation `Rules`, and each
+  sentence of the assistant, see [ADR 0015](adr/0015-assistant.md)), `short_input.rs` (the test
   helper that gives a decoder each proper prefix of a valid input).
 
 ## net-cli, by file
@@ -155,14 +158,14 @@ All in `crates/net-cli/src`.
   `session.rs` is the one node of the app and what the commands do with it, with
   `session/state.rs` (what the session holds and the events that it sends to the screens),
   `session/friends.rs`, `session/shared.rs` (the shared relay of the build: its sentences and the place of a join) and `session/calls.rs` (the one call: it opens the sound of
-  `net-voice` after the accept and closes it at each end) `session/window.rs` (when the small window of a call shows, and its height), `session/tones.rs` (which sound of the app starts and stops at each change of a call, the switches and "Listen"), `session/numbers.rs` (the numbers of the call that goes on and of the last one, the switch and the text to copy) `session/sound.rs` (the Sound tab: the lists of the devices, the stored choice, the level of the microphone and the test sound), `session/model.rs` (the Assistant tab: the view of the models, the consent, the one download, the one running engine and the trial) and `session/event.rs` (the events that the session sends to the screens). `plant.rs` makes or restores an
+  `net-voice` after the accept and closes it at each end) `session/window.rs` (when the small window of a call shows, and its height), `session/tones.rs` (which sound of the app starts and stops at each change of a call, the switches and "Listen"), `session/numbers.rs` (the numbers of the call that goes on and of the last one, the switch and the text to copy) `session/sound.rs` (the Sound tab: the lists of the devices, the stored choice, the level of the microphone and the test sound), `session/model.rs` (the Assistant tab: the view of the models, the consent, the one download, the one running engine and the trial), `session/assistant.rs` (the assistant: the list of the actions that it may do, the check of an intent against that list and against the friends, the run of an action through the functions of the buttons, and the exchange in memory) and `session/event.rs` (the events that the session sends to the screens). `plant.rs` makes or restores an
   identity, `bridge.rs` holds the types that cross to the screens, `qr.rs` draws the QR
   code. The tests are in `tests.rs` and `tests/`.
 - **The screens**, in `app/ui/src`. `App.tsx` chooses the screen and holds the call bar. The small window of a call is a page of its own: `call.html`, `small.tsx` and `CallWindow.tsx`, with `Graph.tsx` for the line of the last minute.
   `bridge.ts` is the only file that calls a command. `wording.ts` holds each text that the
   app writes itself, and `flow.ts` the reducers of the steps. One file for each screen:
   `Plant.tsx`, `Identity.tsx`, `Roots.tsx`, `Pair.tsx`, `Join.tsx`, `Screen.tsx` (the
-  devices), `Remove.tsx`, `Consent.tsx`, `Friends.tsx`, `Call.tsx`, `Sound.tsx`, `Assistant.tsx`. `Tabs.tsx` is the row of tabs (Devices, Friends, Sound, Assistant) at the top of the main screens. `Steps.tsx` holds the
+  devices), `Remove.tsx`, `Consent.tsx`, `Friends.tsx`, `Call.tsx`, `Sound.tsx`, `Assistant.tsx` with `AssistantTalk.tsx` (the field and the exchange of the assistant). `Tabs.tsx` is the row of tabs (Devices, Friends, Sound, Assistant) at the top of the main screens. `Steps.tsx` holds the
   parts that the screens share.
 - **The sound of a call** is not in the screens. The web part opens no microphone and
   plays nothing. The Sound tab gets one number for its level bar, never a sample.

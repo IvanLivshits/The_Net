@@ -697,7 +697,7 @@ fn the_window_may_call_each_command_of_the_bridge_and_nothing_else() {
     let permission = |name: &String| format!("allow-{}", name.replace('_', "-"));
     let of_the_small_window = ["call_watch", "main_show"];
 
-    assert_eq!(commands.len(), 53);
+    assert_eq!(commands.len(), 55);
     assert_eq!(handled, commands);
     assert_eq!(built, commands);
     assert_eq!(
@@ -761,6 +761,7 @@ fn an_identity_made_with_the_real_cost_opens_with_a_store_of_a_release() {
     ));
 }
 
+mod assistant;
 mod call_window;
 mod calls;
 mod devices;
