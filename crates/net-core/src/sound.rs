@@ -16,6 +16,8 @@ const OFF: &str = "off";
 const SOUND_RING: &str = "sound-ring: ";
 const SOUND_WAITING: &str = "sound-waiting: ";
 const SOUND_ENDED: &str = "sound-ended: ";
+const NOISE: &str = "noise-suppression: ";
+const STRONG: &str = "strong";
 const LIMIT: u64 = 8192;
 const LONGEST: usize = 1024;
 
@@ -57,6 +59,56 @@ impl Default for AppSounds {
     }
 }
 
+/// How much of the noise of the room the microphone of a call loses before its sound goes
+/// to the friend. The friend needs nothing for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NoiseSuppression {
+    /// The sound goes out as the microphone gives it.
+    Off,
+    /// Steady noise goes, and the sound between the words is turned down.
+    #[default]
+    Light,
+    /// Much more noise goes, short sounds too. No build has it yet, and the light one
+    /// runs in its place.
+    Strong,
+}
+
+impl NoiseSuppression {
+    /// The name of the setting, for a label.
+    pub const LABEL: &'static str = "Noise suppression";
+
+    /// What the value does and what it costs, in words for the person. It names no
+    /// command and no button.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::Off => {
+                "Your friend hears everything that the microphone hears. No delay is added."
+            }
+            Self::Light => {
+                "Takes steady noise out of your sound, as a fan or a hum, and turns the room down while you do not speak. Adds about 10 ms of delay and almost no processor work."
+            }
+            Self::Strong => {
+                "Takes much more noise out of your sound, keyboard clicks too. Adds about 30 ms of delay and uses more of the processor."
+            }
+        }
+    }
+
+    /// One sentence for the person when `runs` is lighter than this value, because this
+    /// one did not start. `None` when the wanted value runs.
+    pub fn instead(self, runs: Self) -> Option<&'static str> {
+        match (self, runs) {
+            (Self::Strong, Self::Light) => {
+                Some("The strong noise suppression did not start, so the light one runs.")
+            }
+            (Self::Strong | Self::Light, Self::Off) => Some(
+                "The noise suppression did not start, so your friend hears everything that the microphone hears.",
+            ),
+            _ => None,
+        }
+    }
+}
+
 /// The microphone and the speaker that the person chose for calls on this device. `None`
 /// is the default of the system. The file also holds whether the screens of a call show
 /// its numbers and which sounds the app makes. A line of a sound is there only for a value
@@ -75,6 +127,9 @@ pub struct SoundChoice {
     pub call_numbers: bool,
     /// The sounds of the app.
     pub sounds: AppSounds,
+    /// The noise suppression of the microphone. A file with no line for it reads as
+    /// [`NoiseSuppression::Light`].
+    pub suppression: NoiseSuppression,
 }
 
 fn fits(text: &str) -> bool {
@@ -117,7 +172,7 @@ impl SoundChoice {
         if lines.next() != Some(HEADER) {
             return Err(damaged(path));
         }
-        let mut found: [Option<&str>; 8] = [None; 8];
+        let mut found: [Option<&str>; 9] = [None; 9];
         let keys = [
             MICROPHONE_ID,
             MICROPHONE_NAME,
@@ -127,6 +182,7 @@ impl SoundChoice {
             SOUND_RING,
             SOUND_WAITING,
             SOUND_ENDED,
+            NOISE,
         ];
         for line in lines {
             let place = keys
@@ -147,7 +203,14 @@ impl SoundChoice {
             ring,
             waiting,
             ended,
+            noise,
         ] = found;
+        let suppression = match noise {
+            None => NoiseSuppression::Light,
+            Some(OFF) => NoiseSuppression::Off,
+            Some(STRONG) => NoiseSuppression::Strong,
+            Some(_) => return Err(damaged(path)),
+        };
         let only = |line: Option<&str>, value: &str| line.is_none_or(|line| line == value);
         if !(only(numbers, ON) && only(ring, OFF) && only(waiting, OFF) && only(ended, ON)) {
             return Err(damaged(path));
@@ -159,6 +222,7 @@ impl SoundChoice {
                 ended: ended.is_some(),
             },
             call_numbers: numbers.is_some(),
+            suppression,
             microphone: device(microphone_id, microphone_name).ok_or_else(|| damaged(path))?,
             speaker: device(speaker_id, speaker_name).ok_or_else(|| damaged(path))?,
         })
@@ -189,6 +253,8 @@ impl SoundChoice {
             (!self.sounds.ring, SOUND_RING, OFF),
             (!self.sounds.waiting, SOUND_WAITING, OFF),
             (self.sounds.ended, SOUND_ENDED, ON),
+            (self.suppression == NoiseSuppression::Off, NOISE, OFF),
+            (self.suppression == NoiseSuppression::Strong, NOISE, STRONG),
         ] {
             if differs {
                 text.push_str(&format!("{key}{value}\n"));
@@ -253,7 +319,7 @@ impl SoundFallback {
 mod tests {
     use std::fs::{read, write};
 
-    use super::{AppSounds, ChosenDevice, SoundChoice, SoundFallback};
+    use super::{AppSounds, ChosenDevice, NoiseSuppression, SoundChoice, SoundFallback};
     use crate::{error::Error, fs::testing::TempDir};
 
     fn chosen(id: &str, name: &str) -> Option<ChosenDevice> {
@@ -276,15 +342,78 @@ mod tests {
                 waiting: false,
                 ended: true,
             },
+            suppression: NoiseSuppression::Off,
         };
 
         choice.store(&path).unwrap();
 
         assert_eq!(
             read(&path).unwrap(),
-            b"thenet-sound v1\nmicrophone-id: wasapi:{0.0.1}\nmicrophone-name: Headset (USB)\nspeaker-id: wasapi:{0.0.0}\nspeaker-name: Screen\ncall-numbers: on\nsound-ring: off\nsound-waiting: off\nsound-ended: on\n"
+            b"thenet-sound v1\nmicrophone-id: wasapi:{0.0.1}\nmicrophone-name: Headset (USB)\nspeaker-id: wasapi:{0.0.0}\nspeaker-name: Screen\ncall-numbers: on\nsound-ring: off\nsound-waiting: off\nsound-ended: on\nnoise-suppression: off\n"
         );
         assert_eq!(SoundChoice::load(&path).unwrap(), choice);
+    }
+
+    #[test]
+    fn a_file_with_no_line_of_the_noise_suppression_reads_as_light_and_each_other_value_has_its_line()
+     {
+        let dir = TempDir::new("sound-noise");
+        let path = dir.file("node.sound");
+        write(&path, "thenet-sound v1\ncall-numbers: on\n").unwrap();
+        let old = SoundChoice::load(&path).unwrap();
+        assert_eq!(old.suppression, NoiseSuppression::Light);
+        assert_eq!(SoundChoice::default().suppression, NoiseSuppression::Light);
+
+        for (suppression, bytes) in [
+            (
+                NoiseSuppression::Light,
+                &b"thenet-sound v1\ncall-numbers: on\n"[..],
+            ),
+            (
+                NoiseSuppression::Off,
+                b"thenet-sound v1\ncall-numbers: on\nnoise-suppression: off\n",
+            ),
+            (
+                NoiseSuppression::Strong,
+                b"thenet-sound v1\ncall-numbers: on\nnoise-suppression: strong\n",
+            ),
+        ] {
+            let choice = SoundChoice {
+                suppression,
+                ..old.clone()
+            };
+            choice.store(&path).unwrap();
+            assert_eq!(read(&path).unwrap(), bytes);
+            assert_eq!(SoundChoice::load(&path).unwrap(), choice);
+        }
+        for damaged in ["light", "on", "", "Off"] {
+            write(
+                &path,
+                format!("thenet-sound v1\nnoise-suppression: {damaged}\n"),
+            )
+            .unwrap();
+            assert!(matches!(
+                SoundChoice::load(&path),
+                Err(Error::SoundFile { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn each_value_of_the_noise_suppression_says_its_cost_and_a_lighter_one_that_runs_is_said() {
+        use NoiseSuppression::{Light, Off, Strong};
+        assert!(Light.explain().contains("about 10 ms"));
+        assert!(Strong.explain().contains("about 30 ms"));
+        assert!(Off.explain().contains("No delay"));
+        for (wanted, runs) in [(Off, Off), (Light, Light), (Strong, Strong), (Off, Light)] {
+            assert_eq!(wanted.instead(runs), None);
+        }
+        assert_eq!(
+            Strong.instead(Light),
+            Some("The strong noise suppression did not start, so the light one runs.")
+        );
+        assert_eq!(Light.instead(Off), Strong.instead(Off));
+        assert!(Light.instead(Off).is_some());
     }
 
     #[test]
@@ -298,6 +427,7 @@ mod tests {
             speaker: chosen("alsa:hw:0,0", "Card"),
             call_numbers: false,
             sounds: AppSounds::default(),
+            suppression: NoiseSuppression::Light,
         };
         choice.store(&path).unwrap();
 
@@ -374,6 +504,7 @@ mod tests {
             speaker: None,
             call_numbers: false,
             sounds: AppSounds::default(),
+            suppression: NoiseSuppression::Light,
         };
         good.store(&path).unwrap();
 
@@ -388,6 +519,7 @@ mod tests {
                 speaker: None,
                 call_numbers: false,
                 sounds: AppSounds::default(),
+                suppression: NoiseSuppression::Light,
             };
             assert!(matches!(bad.store(&path), Err(Error::SoundFile { .. })));
         }
@@ -396,6 +528,7 @@ mod tests {
             speaker: None,
             call_numbers: false,
             sounds: AppSounds::default(),
+            suppression: NoiseSuppression::Light,
         };
         assert!(matches!(long.store(&path), Err(Error::SoundFile { .. })));
 

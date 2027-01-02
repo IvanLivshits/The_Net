@@ -1,5 +1,10 @@
-use net_core::{ChosenDevice, Error, LocalDirectory, MicrophoneNotice, SoundChoice, SoundFallback};
-use net_voice::{Chosen, memory::level_at};
+use std::time::Duration;
+
+use net_core::{
+    ChosenDevice, Error, LocalDirectory, MicrophoneNotice, NoiseSuppression, SoundChoice,
+    SoundFallback,
+};
+use net_voice::{Chosen, Suppression, memory::level_at};
 
 use super::{
     calls::{Pair, ended, friends, talks},
@@ -31,6 +36,7 @@ struct Level {
     level: f32,
     failed: Option<&'static str>,
     fallback: Option<&'static str>,
+    noise: Option<&'static str>,
     in_call: bool,
 }
 
@@ -40,11 +46,13 @@ async fn level(machine: &mut Machine, wanted: impl Fn(&Level) -> bool) -> Level 
             level,
             failed,
             fallback,
+            noise,
             in_call,
         } => Some(Level {
             level: *level,
             failed: *failed,
             fallback: *fallback,
+            noise: *noise,
             in_call: *in_call,
         }),
         _ => None,
@@ -171,7 +179,8 @@ async fn a_call_opens_the_chosen_devices_and_its_line_says_nothing_of_them() {
         pair.bob.sound.opened_on(),
         Chosen {
             microphone: Some("m-2".into()),
-            speaker: Some("s-2".into())
+            speaker: Some("s-2".into()),
+            ..Chosen::default()
         }
     );
     assert!(matches!(call, CallView::Talking { devices: None, .. }));
@@ -209,6 +218,7 @@ async fn the_level_follows_the_microphone_while_the_tab_is_open_and_the_micropho
     chooses(&machine, "m-2", "s-1").await;
     assert_eq!(machine.sound.opened(), 0);
 
+    machine.session.noise_set(false).await.unwrap();
     machine.session.sound_open();
     machine.sound.says(Some(1000.0));
     let loud = level(&mut machine, |level| level.level > 0.45).await;
@@ -245,6 +255,7 @@ async fn the_bar_uses_the_default_for_a_chosen_microphone_that_is_not_there_and_
     chooses(&machine, "m-2", "s-2").await;
     machine.sound.has(&[("m-1", "Headset")], &[]);
     machine.sound.says(Some(1000.0));
+    machine.session.noise_set(false).await.unwrap();
 
     machine.session.sound_open();
 
@@ -299,4 +310,83 @@ async fn the_test_sound_plays_a_tone_on_the_chosen_speaker_and_says_when_it_is_n
         machine.session.sound_test().await,
         Ok(Some(SoundFallback::Speaker.explain()))
     );
+}
+
+#[tokio::test]
+async fn the_noise_suppression_is_on_at_the_start_and_the_switch_is_stored_on_this_device() {
+    let machine = Machine::new("noise-switch", &LocalDirectory::new());
+
+    let view = machine.session.sound_view().await.unwrap();
+    assert!(view.noise);
+    assert_eq!(view.noise_label, NoiseSuppression::LABEL);
+    assert_eq!(view.noise_cost, NoiseSuppression::Light.explain());
+
+    let off = machine.session.noise_set(false).await.unwrap();
+    assert!(!off.noise);
+    assert_eq!(off.noise_cost, NoiseSuppression::Off.explain());
+    let stored = machine.locations().sound_choice().unwrap();
+    assert_eq!(stored.suppression, NoiseSuppression::Off);
+
+    let next = Session::new(
+        machine.dir.locations(),
+        machine.dir.small(),
+        net_core::Discovery::Local(LocalDirectory::new()),
+    );
+    assert!(!next.sound_view().await.unwrap().noise);
+    assert!(next.noise_set(true).await.unwrap().noise);
+    let stored = machine.locations().sound_choice().unwrap();
+    assert_eq!(stored.suppression, NoiseSuppression::Light);
+}
+
+#[tokio::test]
+async fn a_call_starts_with_the_stored_noise_suppression_and_a_change_in_the_call_takes_effect() {
+    let mut pair = friends("noise-call").await;
+    pair.alice.session.noise_set(true).await.unwrap();
+
+    talking_on(&mut pair).await;
+
+    assert_eq!(pair.alice.sound.opened_on().suppression, Suppression::Light);
+    assert_eq!(pair.bob.sound.opened_on().suppression, Suppression::Off);
+    assert_eq!(
+        pair.alice.session.noise_of_the_call(),
+        Some(Suppression::Light)
+    );
+
+    pair.alice.session.noise_set(false).await.unwrap();
+    pair.bob.session.noise_set(true).await.unwrap();
+
+    let changed = async {
+        while pair.alice.session.noise_of_the_call() != Some(Suppression::Off)
+            || pair.bob.session.noise_of_the_call() != Some(Suppression::Light)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), changed)
+        .await
+        .expect("both sides run the new noise suppression");
+    pair.bob.session.call_hang_up();
+    ended(&mut pair.bob).await;
+}
+
+#[tokio::test]
+async fn a_stored_mode_that_no_build_has_runs_as_the_light_one_and_the_bar_says_so() {
+    let mut machine = Machine::new("noise-strong", &LocalDirectory::new());
+    let choice = SoundChoice {
+        suppression: NoiseSuppression::Strong,
+        ..SoundChoice::default()
+    };
+    machine.locations().set_sound_choice(&choice).unwrap();
+
+    let view = machine.session.sound_view().await.unwrap();
+    machine.session.sound_open();
+
+    let said = level(&mut machine, |level| level.noise.is_some()).await;
+    assert!(view.noise);
+    assert_eq!(
+        said.noise,
+        NoiseSuppression::Strong.instead(NoiseSuppression::Light)
+    );
+    assert_eq!(machine.sound.opened_on().suppression, Suppression::Strong);
+    machine.session.sound_close().await;
 }

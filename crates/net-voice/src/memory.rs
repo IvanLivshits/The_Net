@@ -222,6 +222,7 @@ impl Devices for Memory {
         let on = Chosen {
             microphone: there(&list.microphones, &chosen.microphone),
             speaker: there(&list.speakers, &chosen.speaker),
+            suppression: chosen.suppression,
         };
         let missing = Missing {
             microphone: captured.is_some() && on.microphone != chosen.microphone,

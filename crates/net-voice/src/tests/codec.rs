@@ -10,22 +10,6 @@ const SECOND: usize = 48_000;
 const BACK_AT_ITS_LEVEL: usize = 33_600;
 const STARTS: usize = 30;
 const STEP: usize = 16;
-const DOUBLED: &[usize] = if cfg!(windows) {
-    &[
-        16, 32, 48, 64, 96, 128, 160, 176, 192, 224, 272, 336, 368, 448, 464,
-    ]
-} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    &[
-        0, 32, 48, 80, 96, 112, 128, 144, 176, 192, 224, 240, 272, 288, 336, 368, 416, 464,
-    ]
-} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-    &[
-        0, 16, 32, 48, 80, 96, 112, 128, 144, 192, 272, 320, 336, 416, 432, 448,
-    ]
-} else {
-    &[0, 32, 48, 112, 288, 320, 368, 384, 448]
-};
-
 struct Heard {
     start: usize,
     peak: f32,
@@ -93,45 +77,53 @@ fn report() -> String {
 }
 
 #[test]
-fn a_tone_of_1_khz_after_silence_keeps_its_level_on_each_start_that_holds_it_on_this_system() {
-    let holds = after_silence()
-        .iter()
-        .filter(|heard| !DOUBLED.contains(&heard.start));
-
-    assert_eq!(holds.clone().count(), STARTS - DOUBLED.len());
-    for heard in holds {
+fn a_tone_of_1_khz_after_silence_keeps_its_level_on_each_start() {
+    for heard in after_silence() {
         assert!(heard.peak < LIMIT, "{}", report());
+        assert!(heard.later < LIMIT, "{}", report());
     }
 }
 
 #[test]
-fn the_codec_doubles_a_pure_tone_on_the_known_starts_after_silence_and_on_nearly_each_start_when_10_ms_of_tone_came_before_the_silence()
- {
-    let doubled: Vec<&Heard> = after_silence()
-        .iter()
-        .filter(|heard| heard.peak >= LIMIT)
-        .collect();
-    let starts: Vec<usize> = doubled.iter().map(|heard| heard.start).collect();
-    assert_eq!(starts, DOUBLED, "{}", report());
-    let highest = doubled
-        .iter()
-        .fold(0.0_f32, |highest, heard| highest.max(heard.peak));
-    assert!((0.95..=1.01).contains(&highest), "{}", report());
-    assert!(
-        doubled.iter().all(|heard| heard.later < LIMIT),
-        "{}",
-        report()
-    );
-
+fn a_tone_of_1_khz_keeps_its_level_on_each_start_when_10_ms_of_tone_came_before_the_silence() {
     let _alone = with_much_work();
-    let after_10_ms_of_tone: Vec<usize> = (0..STARTS)
+    let peaks: Vec<(usize, f32)> = (0..STARTS)
         .map(|place| place * STEP)
-        .filter(|start| peak(&tone_after_silence(FRAME, *start, 2 * SECOND)) >= LIMIT)
+        .map(|start| (start, peak(&tone_after_silence(FRAME, start, 2 * SECOND))))
         .collect();
-    eprintln!(
-        "pure tone of 1 kHz at {LOUD}: after silence {} of {STARTS} starts pass {LIMIT}, highest peak {highest:.2}; after 10 ms of tone and silence {} of {STARTS}",
-        DOUBLED.len(),
-        after_10_ms_of_tone.len()
-    );
-    assert!(after_10_ms_of_tone.len() >= 25, "{after_10_ms_of_tone:?}");
+    let highest = peaks
+        .iter()
+        .fold(0.0_f32, |highest, (_, peak)| highest.max(*peak));
+    eprintln!("pure tone of 1 kHz at {LOUD} after 10 ms of tone and silence: {peaks:?}");
+
+    assert!(highest < LIMIT, "{peaks:?}");
+}
+
+fn voice_with_breath(at: usize) -> f32 {
+    let time = at as f32 / 48_000.0;
+    let voice: f32 = (1..=12)
+        .map(|part| (std::f32::consts::TAU * 140.0 * part as f32 * time).sin() / part as f32)
+        .sum();
+    let breath = (at as u32).wrapping_mul(2_654_435_761) >> 16;
+    voice * 0.2 + (breath as f32 / 32_768.0 - 1.0) * 0.02
+}
+
+#[test]
+fn a_voice_is_coded_in_the_full_band_of_20_khz_in_packets_of_40_bytes() {
+    let (mut encoder, _) = codec().unwrap();
+    let sound: Vec<f32> = (0..3 * SECOND).map(voice_with_breath).collect();
+
+    let bands: Vec<u8> = sound
+        .as_chunks::<FRAME>()
+        .0
+        .iter()
+        .map(|samples| {
+            let mut packet = [0_u8; 400];
+            assert_eq!(encoder.encode_float(samples, &mut packet).unwrap(), 40);
+            packet[0] >> 3
+        })
+        .collect();
+
+    let full = |config: &u8| matches!(config, 14 | 15 | 28..=31);
+    assert!(bands.iter().skip(50).all(full), "{bands:?}");
 }

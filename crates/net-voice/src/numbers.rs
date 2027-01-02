@@ -9,8 +9,6 @@ use std::{
 pub struct VoiceNumbers {
     /// Frames of the other side that came in time and were played.
     pub played: u64,
-    /// Frames that did not come in time and were made from the frame after them.
-    pub recovered: u64,
     /// Frames that did not come in time and were filled by the codec.
     pub concealed: u64,
     /// Silence that the speaker got after the first sound of the call, because no frame

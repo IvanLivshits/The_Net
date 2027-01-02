@@ -37,6 +37,7 @@ crates/net-voice  the sound of a call: the sound devices (`system.rs`, cpal), Op
                   the worker thread (`worker.rs`), the jitter buffer that follows the network (`jitter.rs`),
                   the change of rate for a device that does not run at 48 kHz
                   (`resample.rs`, rubato),
+                  the noise suppression of the microphone (`suppress.rs`, nnnoiseless),
                   the level of the microphone outside a call and the test sound (`meter.rs`),
                   the counts of a call (`numbers.rs`),
                   the sounds of the app as tones, with their variants (`app_sound.rs`),
@@ -352,7 +353,8 @@ signature of one kind from being accepted as another. A new signed thing gets a 
   `chains.rs` (several nodes in one process, each step uses what the step before it
   made), `public_services.rs` (the choice for the public services) and
   `own_relay_spike.rs` (endpoints of iroh on a relay of localhost).
-- `crates/net-voice/src/tests/buffer.rs`: the jitter buffer with a given clock and made-up arrival times, and the recovery of a lost frame.
+- `crates/net-voice/src/tests/buffer.rs`: the jitter buffer with a given clock and made-up arrival times, and the concealment of a lost frame.
+- `crates/net-voice/src/tests/suppress.rs`: the noise suppression on made-up sound: noise, a voice-like sound, clicks, hum, a change of the mode, and the delay.
 - `crates/net-voice/src/tests/microphone.rs`: the own microphone that does not open, fails later or gives zeros, with a given clock.
 - `crates/net-voice/src/tests/app_sound.rs`: each pattern of a sound of the app: its tones, its pauses, the ramps, the peak, and that it stops when told.
 - `crates/net-voice/src/tests/numbers.rs`: the counts of a call on made-up arrivals, the own path, and the share that is not heard for random loss and for a mixed network.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-noise-set"
+description = "Enables the noise_set command without any pre-configured scope."
+commands.allow = ["noise_set"]
+
+[[permission]]
+identifier = "deny-noise-set"
+description = "Denies the noise_set command without any pre-configured scope."
+commands.deny = ["noise_set"]

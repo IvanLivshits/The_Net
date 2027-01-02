@@ -45,6 +45,7 @@ iroh-relay = "1.5.0"
 llama-cpp-2 = { version = "0.1.161", default-features = false }
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["zeroize"] }
 n0-future = "0.3.2"
+nnnoiseless = { version = "=0.5.2", default-features = false }
 opus = "0.4.0"
 portmapper = "0.20.2"
 qrcode = { version = "0.15.0", default-features = false }

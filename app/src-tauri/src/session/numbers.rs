@@ -50,7 +50,6 @@ pub(super) fn second(
         there_and_back,
         path,
         played: voice.played,
-        recovered: voice.recovered,
         concealed: voice.concealed,
         silence: voice.silence,
         waited: voice.waited,

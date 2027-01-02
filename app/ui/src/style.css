@@ -1045,7 +1045,8 @@ body {
   height: 36px;
 }
 
-.sound-switch {
+.sound-switch,
+.sound-noise {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1053,7 +1054,8 @@ body {
   cursor: pointer;
 }
 
-.sound-switch input {
+.sound-switch input,
+.sound-noise input {
   width: 18px;
   height: 18px;
   accent-color: var(--accent);

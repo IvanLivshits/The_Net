@@ -34,26 +34,15 @@ fn the_buffer_waits_for_its_size_and_then_gives_the_frames_in_order() {
 }
 
 #[test]
-fn a_frame_that_did_not_come_is_missing_when_the_next_one_is_not_there_either() {
+fn a_frame_that_did_not_come_is_missing_also_when_the_next_one_is_there() {
     let mut jitter = Jitter::new(2);
     jitter.push(1, frame(1), at(0));
     jitter.push(4, frame(4), at(1));
 
     assert_eq!(jitter.pull(at(2)), Pulled::Frame(frame(1)));
     assert_eq!(jitter.pull(at(12)), Pulled::Missing);
-    assert_eq!(jitter.pull(at(22)), Pulled::Recovered(frame(4)));
+    assert_eq!(jitter.pull(at(22)), Pulled::Missing);
     assert_eq!(jitter.pull(at(32)), Pulled::Frame(frame(4)));
-}
-
-#[test]
-fn a_frame_that_did_not_come_is_recovered_from_the_next_one_and_the_next_one_plays() {
-    let mut jitter = Jitter::new(2);
-    jitter.push(1, frame(1), at(0));
-    jitter.push(3, frame(3), at(1));
-
-    assert_eq!(jitter.pull(at(2)), Pulled::Frame(frame(1)));
-    assert_eq!(jitter.pull(at(12)), Pulled::Recovered(frame(3)));
-    assert_eq!(jitter.pull(at(22)), Pulled::Frame(frame(3)));
 }
 
 #[test]
@@ -133,7 +122,6 @@ fn a_buffer_that_grew_too_long_drops_the_oldest_frames_down_to_its_size() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Heard {
     Played(u32),
-    Recovered,
     Concealed,
     Nothing,
 }
@@ -165,7 +153,6 @@ impl Run {
             if now % 10 == PULL_AT {
                 let heard = match jitter.pull(at(now)) {
                     Pulled::Frame(frame) => Heard::Played(seq_of(&frame)),
-                    Pulled::Recovered(_) => Heard::Recovered,
                     Pulled::Missing | Pulled::Fading(_) => Heard::Concealed,
                     Pulled::Wait => Heard::Nothing,
                 };
@@ -323,13 +310,9 @@ fn uneven_arrival_of_40_ms_each_way_has_no_gap_after_the_first_second() {
         .map(|pull| pull.target)
         .collect();
     eprintln!(
-        "uneven: gaps in the first second {}, after it {}, recovered after it {}, depth after it {} to {} frames",
+        "uneven: gaps in the first second {}, after it {}, depth after it {} to {} frames",
         run.gaps(0, 1_000),
         run.gaps(1_000, 120_000),
-        run.pulls
-            .iter()
-            .filter(|pull| pull.at >= 1_000 && pull.heard == Heard::Recovered)
-            .count(),
         settled.iter().min().unwrap(),
         settled.iter().max().unwrap(),
     );
@@ -337,7 +320,7 @@ fn uneven_arrival_of_40_ms_each_way_has_no_gap_after_the_first_second() {
 }
 
 #[test]
-fn of_the_frames_that_a_network_loses_most_are_recovered_and_the_depth_stays_at_2_frames() {
+fn each_frame_that_a_network_loses_is_concealed_and_the_depth_stays_at_2_frames() {
     let mut dice = Dice(11);
     let all = steady(120_000);
     let arrivals: Vec<(u64, u32)> = all
@@ -349,18 +332,14 @@ fn of_the_frames_that_a_network_loses_most_are_recovered_and_the_depth_stays_at_
 
     let run = Run::of(&arrivals, 120_000);
 
-    let (recovered, concealed) = (run.count(Heard::Recovered), run.count(Heard::Concealed));
+    let concealed = run.count(Heard::Concealed);
     eprintln!(
-        "loss: {} frames sent, {lost} lost, {recovered} recovered, {concealed} concealed, {} pulls with nothing, deepest {} frames",
+        "loss: {} frames sent, {lost} lost, {concealed} concealed, {} pulls with nothing, deepest {} frames",
         all.len(),
         run.count(Heard::Nothing),
         run.deepest(),
     );
-    assert!(recovered > concealed * 3, "{recovered} {concealed}");
-    assert!(
-        recovered + concealed <= lost + 2,
-        "{recovered} {concealed} {lost}"
-    );
+    assert!(concealed.abs_diff(lost) <= 2, "{concealed} {lost}");
     assert_eq!(run.deepest(), 2);
 }
 
@@ -386,10 +365,9 @@ fn above_the_ceiling_late_packets_are_dropped_and_the_depth_does_not_pass_200_ms
     let sent = 6_000;
     let played = run.played().len();
     eprintln!(
-        "ceiling: deepest target {} frames, most frames held {}, {played} of {sent} frames played, {} recovered, {} concealed",
+        "ceiling: deepest target {} frames, most frames held {}, {played} of {sent} frames played, {} concealed",
         run.deepest(),
         run.pulls.iter().map(|pull| pull.held).max().unwrap(),
-        run.count(Heard::Recovered),
         run.count(Heard::Concealed),
     );
     assert_eq!(run.deepest(), CEILING);
@@ -411,8 +389,10 @@ fn loudness(samples: &[f32]) -> f32 {
 }
 
 #[test]
-fn the_first_frame_of_a_voice_comes_back_from_the_next_packet_and_not_from_a_guess() {
+fn a_packet_carries_no_copy_of_the_frame_before_it_so_a_lost_first_frame_of_a_voice_is_a_guess() {
     let (mut encoder, _) = codec().unwrap();
+    assert!(!encoder.get_inband_fec().unwrap());
+    assert_eq!(encoder.get_packet_loss_perc().unwrap(), 0);
     let onset = 60;
     let packets: Vec<Vec<u8>> = (0..onset + 2)
         .map(|number| {
@@ -445,7 +425,7 @@ fn the_first_frame_of_a_voice_comes_back_from_the_next_packet_and_not_from_a_gue
             .decode_float(&packets[onset], samples, false)
             .unwrap();
     });
-    let recovered = heard(&|decoder, samples| {
+    let from_the_next = heard(&|decoder, samples| {
         decoder
             .decode_float(&packets[onset + 1], samples, true)
             .unwrap();
@@ -456,7 +436,7 @@ fn the_first_frame_of_a_voice_comes_back_from_the_next_packet_and_not_from_a_gue
 
     assert!(packets.iter().all(|packet| packet.len() == 40));
     assert!(whole > 0.05, "{whole}");
-    assert!(recovered > whole * 0.7, "{recovered} {whole}");
+    assert!(from_the_next < 0.005, "{from_the_next}");
     assert!(concealed < 0.005, "{concealed}");
 }
 
@@ -556,7 +536,6 @@ struct Line {
     waits: usize,
     silent_millis: u64,
     concealed: usize,
-    recovered: usize,
     deepest: usize,
     last: usize,
     to_speaker_micros: u64,
@@ -604,7 +583,6 @@ fn line(
                     }
                     line.concealed +=
                         usize::from(matches!(pulled, Pulled::Missing | Pulled::Fading(_)));
-                    line.recovered += usize::from(matches!(pulled, Pulled::Recovered(_)));
                 }
                 ring += SAMPLES;
             }
@@ -659,7 +637,6 @@ fn with_the_pieces_of_a_real_device_and_10_percent_lost_the_buffer_never_waits()
         assert_eq!((new.waits, new.silent_millis), (0, 0));
         assert!(new.deepest <= if pieces.0 > SAMPLES { 3 } else { 2 });
         assert_eq!(new.last, 2);
-        assert!(new.recovered > new.concealed * 3, "{new:?}");
     }
 }
 
