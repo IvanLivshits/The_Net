@@ -18,8 +18,8 @@ use crate::{
     bridge::{IdentityState, Services},
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
-        Answered, AppEvent, CallTold, FriendCode, FriendInvite, FriendRow, InviteShown, JoinPlace,
-        Pinged, Probed, Session, SoundView, now,
+        Answered, AppEvent, AssistantView, CallTold, FriendCode, FriendInvite, FriendRow,
+        InviteShown, JoinPlace, Pinged, Probed, Session, SoundView, TrialView, now,
     },
 };
 
@@ -306,6 +306,47 @@ async fn sound_close(session: Shared<'_>) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+async fn model_view(session: Shared<'_>) -> Result<AssistantView, String> {
+    session.model_view().await
+}
+
+#[tauri::command]
+async fn model_allow(session: Shared<'_>) -> Result<AssistantView, String> {
+    session.model_allow().await
+}
+
+#[tauri::command]
+async fn model_download(session: Shared<'_>, id: String) -> Result<AssistantView, String> {
+    session.model_download(id).await
+}
+
+#[tauri::command]
+async fn model_pause(session: Shared<'_>) -> Result<AssistantView, String> {
+    session.model_pause().await
+}
+
+#[tauri::command]
+async fn model_cancel(session: Shared<'_>, id: String) -> Result<AssistantView, String> {
+    session.model_cancel(id).await
+}
+
+#[tauri::command]
+async fn model_delete(session: Shared<'_>, id: String) -> Result<AssistantView, String> {
+    session.model_delete(id).await
+}
+
+#[tauri::command]
+async fn model_ask(session: Shared<'_>, id: String, request: String) -> Result<TrialView, String> {
+    session.model_ask(id, request).await
+}
+
+#[tauri::command]
+async fn model_close(session: Shared<'_>) -> Result<(), String> {
+    session.model_close().await;
+    Ok(())
+}
+
 fn shared_relay() -> Option<SharedRelay> {
     let key = option_env!("NET_SHARED_RELAY_KEY")?;
     let address = option_env!("NET_SHARED_RELAY_ADDRESS")?;
@@ -364,7 +405,15 @@ fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send
         sounds_listen,
         sound_test,
         sound_open,
-        sound_close
+        sound_close,
+        model_view,
+        model_allow,
+        model_download,
+        model_pause,
+        model_cancel,
+        model_delete,
+        model_ask,
+        model_close
     ]
 }
 

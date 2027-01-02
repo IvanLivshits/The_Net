@@ -90,6 +90,10 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo test -p net-voice --locked codec
 
+      - name: Test the download and the engine of a model
+        timeout-minutes: 10
+        run: cargo test -p net-model -p net-engine --locked
+
       - name: Test the command line
         timeout-minutes: 20
         run: cargo test -p net-cli --locked

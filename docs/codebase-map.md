@@ -43,6 +43,14 @@ crates/net-voice  the sound of a call: the sound devices (`system.rs`, cpal), Op
                   the devices in memory for tests (`memory.rs`, debug build only). It
                   does not depend on net-core: it takes a function that sends a frame
                   and gets the frames that arrived. ~550 lines of code.
+crates/net-model  the model of the app outside the core: the download of its file with
+                  a resume (`download.rs`, reqwest), the memory, the cores and the free
+                  space of the machine (`machine.rs`, sysinfo), the client of the program
+                  with the engine (`engine.rs`), and a host on 127.0.0.1 for tests
+                  (`testing.rs`, debug build only). It does not depend on net-core.
+crates/net-engine the program `the-net-engine`: llama.cpp through `llama-cpp-2`, one
+                  file (`main.rs`). It gets the path of a model and talks over its
+                  standard input and output. The app ships it as a sidecar.
 app/src-tauri     the desktop app's Rust side (Tauri): a thin bridge of commands and an
                   event stream over net-core, one node per app. No logic of its own.
                   It joins a call of the core to the sound of net-voice. ~2k lines of
@@ -51,8 +59,9 @@ app/ui            the desktop app's React + TypeScript screens. ~3.5k lines of c
 ```
 
 Dependency direction is one way: `net-cli` and `app/src-tauri` depend on `net-core`, and
-only `app/src-tauri` depends on `net-voice`. `net-core` and `net-voice` depend on neither
-and not on each other. `app/ui` talks to `app/src-tauri` only through named bridge
+only `app/src-tauri` depends on `net-voice` and on `net-model`. `net-core`, `net-voice`
+and `net-model` depend on none of the crates of the project. `net-engine` is a program
+of its own: nothing links it, and only its tests use `net-model`. `app/ui` talks to `app/src-tauri` only through named bridge
 commands and an event stream. The app is a Cargo workspace of its own, in `app/`, with its
 own `Cargo.lock`.
 
@@ -106,7 +115,10 @@ own `Cargo.lock`.
 - **Cross-cutting.** `config.rs` (`Discovery`: public / own-relay / local / off),
   `event.rs` (`NetEvent`, ~50 variants), `error.rs` (`Error`, the busiest file — every
   feature adds a variant), `domain.rs` (the signing tags and the `hash` helper),
-  `services.rs` (consent for the public services of n0), `short_input.rs` (the test
+  `services.rs` (consent for the public services of n0), `model.rs` with `model/` (the
+  models of the app: the built-in list, the fit for a machine, the check of a file by its
+  SHA-256, the consent for a download and each sentence of the Assistant tab; no network
+  and no engine, see [ADR 0014](adr/0014-local-model.md)), `short_input.rs` (the test
   helper that gives a decoder each proper prefix of a valid input).
 
 ## net-cli, by file
@@ -142,14 +154,14 @@ All in `crates/net-cli/src`.
   `session.rs` is the one node of the app and what the commands do with it, with
   `session/state.rs` (what the session holds and the events that it sends to the screens),
   `session/friends.rs`, `session/shared.rs` (the shared relay of the build: its sentences and the place of a join) and `session/calls.rs` (the one call: it opens the sound of
-  `net-voice` after the accept and closes it at each end) `session/window.rs` (when the small window of a call shows, and its height), `session/tones.rs` (which sound of the app starts and stops at each change of a call, the switches and "Listen"), `session/numbers.rs` (the numbers of the call that goes on and of the last one, the switch and the text to copy) and `session/sound.rs` (the Sound tab: the lists of the devices, the stored choice, the level of the microphone and the test sound). `plant.rs` makes or restores an
+  `net-voice` after the accept and closes it at each end) `session/window.rs` (when the small window of a call shows, and its height), `session/tones.rs` (which sound of the app starts and stops at each change of a call, the switches and "Listen"), `session/numbers.rs` (the numbers of the call that goes on and of the last one, the switch and the text to copy) `session/sound.rs` (the Sound tab: the lists of the devices, the stored choice, the level of the microphone and the test sound), `session/model.rs` (the Assistant tab: the view of the models, the consent, the one download, the one running engine and the trial) and `session/event.rs` (the events that the session sends to the screens). `plant.rs` makes or restores an
   identity, `bridge.rs` holds the types that cross to the screens, `qr.rs` draws the QR
   code. The tests are in `tests.rs` and `tests/`.
 - **The screens**, in `app/ui/src`. `App.tsx` chooses the screen and holds the call bar. The small window of a call is a page of its own: `call.html`, `small.tsx` and `CallWindow.tsx`, with `Graph.tsx` for the line of the last minute.
   `bridge.ts` is the only file that calls a command. `wording.ts` holds each text that the
   app writes itself, and `flow.ts` the reducers of the steps. One file for each screen:
   `Plant.tsx`, `Identity.tsx`, `Roots.tsx`, `Pair.tsx`, `Join.tsx`, `Screen.tsx` (the
-  devices), `Remove.tsx`, `Consent.tsx`, `Friends.tsx`, `Call.tsx`, `Sound.tsx`. `Tabs.tsx` is the row of tabs (Devices, Friends, Sound) at the top of the three main screens. `Steps.tsx` holds the
+  devices), `Remove.tsx`, `Consent.tsx`, `Friends.tsx`, `Call.tsx`, `Sound.tsx`, `Assistant.tsx`. `Tabs.tsx` is the row of tabs (Devices, Friends, Sound, Assistant) at the top of the main screens. `Steps.tsx` holds the
   parts that the screens share.
 - **The sound of a call** is not in the screens. The web part opens no microphone and
   plays nothing. The Sound tab gets one number for its level bar, never a sample.
@@ -221,6 +233,11 @@ node key's stem and has its own extension: `node.proof`, `node.revoked`, `node.b
 `node.running.<pid>`, `node.guest.<id>`, and the directory `node.friends/` with one file
 `<person id>.friend` for each friend and one file `<node id>.signer` for each own device
 that signed an entry, and `node.devices` with the own devices that the node met.
+
+The **models** lie outside all of this, in `~/.thenet-models` or the directory of
+`NET_MODELS_DIR` (`Locations::models_dir`, in `model.rs`): for each model its file, the
+part of a download (`<file>.part`) and the note of the check (`<file>.checked`). The
+answer for the download of a model is next to the node key: `node.models`.
 
 Default locations come from `Locations` (`~/.thenet/node.key` and `~/.thenet/root`, with
 `NET_KEY_FILE` and `NET_ROOT_DIR`). Both `net-cli` and the bridge read them from the core,
@@ -312,6 +329,12 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 - **A change of the sound of a call.** It goes to `crates/net-voice`, never to the core
   and never to the screens. A test uses the devices in memory, `memory::Memory`. No test
   opens a sound device.
+- **A change of the models of the app.** A new model is an entry in
+  `crates/net-core/src/model/list.rs`: an address with a commit, the size and the SHA-256
+  of the file, and the memory that you measured. The download and the client of the
+  engine are in `crates/net-model`, the engine itself in `crates/net-engine`. No test
+  fetches a model: a test of the download starts `net_model::testing::Host` on 127.0.0.1,
+  and a test of the engine uses `crates/net-engine/tests/stories260K.gguf`.
 - **A new screen of the app.** Its texts go to `app/ui/src/wording.ts`, its steps to a
   reducer in `flow.ts`. A click test renders the whole app in jsdom with the bridge
   replaced by a fake, as `Friends.test.tsx` does, and checks the screen after each click.
@@ -337,9 +360,15 @@ signature of one kind from being accepted as another. A new signed thing gets a 
 - `crates/net-voice/src/tests/codec.rs`: a tone through the codec alone, with its start set by the test.
 - `crates/net-voice/src/tests.rs`: a tone through the codec with
   the devices in memory, and the delay of a side at 44.1 kHz with a given clock.
+- `crates/net-model/src/download/tests.rs`: a download against a host on 127.0.0.1 that
+  the test starts: a cut connection, a pause, a resume, a refusal.
+- `crates/net-engine/tests/engine.rs`: the real program with the engine and
+  `tests/stories260K.gguf`, a model of 1.2 MB.
 - `crates/net-cli/tests/cli.rs`: real `net` processes. These are the slow tests.
 - `app/ui/src/*.test.ts(x)` and `app/src-tauri/src/tests/`: the app. `tests/calls.rs`
-  sends a tone through a call of two nodes with the devices in memory.
+  sends a tone through a call of two nodes with the devices in memory. `tests/model.rs`
+  starts the program with the engine from `app/src-tauri/binaries`, where
+  `npm run engine` puts it.
 - Network tests use a local directory or a relay on localhost — no internet, no n0
   service, no real router.
 - When to run which check: `CONTRIBUTING.md`, "When to run the checks". In short: while

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks that the app of a package says why it needs the microphone and holds
-# the entitlement for sound input. It takes the app itself or the dmg that holds it.
+# Checks that the app of a package says why it needs the microphone, holds
+# the entitlement for sound input and holds the program with the engine of a model.
+# It takes the app itself or the dmg that holds it.
 # Usage: macos_package.sh <file .dmg or directory .app>
 set -euo pipefail
 
@@ -34,6 +35,15 @@ case "$entitlements" in
     ;;
 esac
 
+engine="$app/Contents/MacOS/the-net-engine"
+if [ ! -x "$engine" ]; then
+  echo "the app has no program with the engine of a model" >&2
+  exit 1
+fi
+echo "program with the engine: $(du -k "$engine" | cut -f1) kB"
+
 codesign --verify --deep --strict "$app"
 echo "signature: valid"
-lipo -archs "$app/Contents/MacOS/"* | sed 's/^/processors: /'
+for program in "$app/Contents/MacOS/"*; do
+  echo "processors of $(basename "$program"): $(lipo -archs "$program")"
+done

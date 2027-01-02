@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-model-allow"
+description = "Enables the model_allow command without any pre-configured scope."
+commands.allow = ["model_allow"]
+
+[[permission]]
+identifier = "deny-model-allow"
+description = "Denies the model_allow command without any pre-configured scope."
+commands.deny = ["model_allow"]

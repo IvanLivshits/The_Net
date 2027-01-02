@@ -55,6 +55,8 @@ vi.mock("./bridge", () => {
     listen: (onEvent: (event: AppEvent) => void) => {
       fake.state.onEvent = onEvent;
     },
+    modelView: () => new Promise(() => undefined),
+    modelClose: () => told(null),
     soundView: () => {
       call("sound_view");
       return told(fake.state.view);
@@ -186,15 +188,20 @@ describe("the Sound tab, by clicks and keys", () => {
     await act(async () => root.render(<App />));
 
     expect(host.querySelector('[role="tablist"]')).not.toBeNull();
-    expect(tabs().map((found) => found.textContent)).toEqual(["Devices", "Friends", "Sound"]);
+    expect(tabs().map((found) => found.textContent)).toEqual([
+      "Devices",
+      "Friends",
+      "Sound",
+      "Assistant",
+    ]);
     expect(selected()).toEqual(["Devices"]);
-    expect(tabs().map((found) => found.tabIndex)).toEqual([0, -1, -1]);
+    expect(tabs().map((found) => found.tabIndex)).toEqual([0, -1, -1, -1]);
 
     await act(async () => tab("Sound")?.click());
 
     expect(selected()).toEqual(["Sound"]);
     expect(title()).toBe("Sound and connection");
-    expect(tabs().map((found) => found.tabIndex)).toEqual([-1, -1, 0]);
+    expect(tabs().map((found) => found.tabIndex)).toEqual([-1, -1, 0, -1]);
   });
 
   it("moves between the tabs with the arrow keys, Home and End", async () => {
@@ -213,13 +220,15 @@ describe("the Sound tab, by clicks and keys", () => {
     await press("ArrowRight");
     expect(selected()).toEqual(["Sound"]);
     await press("ArrowRight");
+    expect(selected()).toEqual(["Assistant"]);
+    await press("ArrowRight");
     expect(selected()).toEqual(["Devices"]);
     await press("ArrowLeft");
-    expect(selected()).toEqual(["Sound"]);
+    expect(selected()).toEqual(["Assistant"]);
     await press("Home");
     expect(selected()).toEqual(["Devices"]);
     await press("End");
-    expect(selected()).toEqual(["Sound"]);
+    expect(selected()).toEqual(["Assistant"]);
   });
 
   it("has no list of microphones and no list of speakers, and says that the settings stay here", async () => {
