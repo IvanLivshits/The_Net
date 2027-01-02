@@ -19,7 +19,7 @@ use crate::{
     plant::{Check, Planting, Refusal, finish, name_hint as hint_from},
     session::{
         Answered, AppEvent, AssistantView, CallTold, FriendCode, FriendInvite, FriendRow,
-        InviteShown, JoinPlace, Pinged, Probed, Session, SoundView, TrialView, now,
+        InviteShown, JoinPlace, Pinged, Probed, Session, SoundView, TalkView, TrialView, now,
     },
 };
 
@@ -312,6 +312,16 @@ async fn sound_close(session: Shared<'_>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn assistant_view(session: Shared<'_>) -> TalkView {
+    session.assistant_view()
+}
+
+#[tauri::command]
+async fn assistant_say(session: Shared<'_>, words: String) -> Result<TalkView, String> {
+    Ok(Box::pin(session.assistant_say(words)).await)
+}
+
+#[tauri::command]
 async fn model_view(session: Shared<'_>) -> Result<AssistantView, String> {
     session.model_view().await
 }
@@ -412,6 +422,8 @@ fn handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send
         sound_test,
         sound_open,
         sound_close,
+        assistant_view,
+        assistant_say,
         model_view,
         model_allow,
         model_download,

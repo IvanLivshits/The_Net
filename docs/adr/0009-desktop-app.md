@@ -176,7 +176,7 @@ The main window opens maximized: it fills the screen and keeps its title bar. A 
 
 The Sound tab has the part "Sounds of the app" in the right column, above "Connection" (task 6.4.4): a switch and a button "Listen" for each of the three sounds. "Listen" plays the sound one time, also when its switch is off, and it is not there during a call. The ring does not depend on the focus of the main window. The two commands `sounds_set` and `sounds_listen` are for the main window only.
 
-The main screens have a row of tabs at the top: Devices, Friends, Sound and Assistant (task 6.4.1; task 7.1.1 added the fourth tab, see [ADR 0014](0014-local-model.md)). The open tab is marked with `aria-selected`, not by the line under it alone. The arrow keys, Home and End move between the tabs, and only the open tab is in the order of the Tab key. A step of a flow, as an invite or a removal, shows no tabs. The level bar of the Sound tab is the element `meter`: the policy of the page allows no style in an attribute.
+The main screens have a row of tabs at the top: Devices, Friends, Sound and Assistant (task 6.4.1; task 7.1.1 added the fourth tab, see [ADR 0014](0014-local-model.md); task 7.1.2 added the field of the assistant at its top, see [ADR 0015](0015-assistant.md)). The open tab is marked with `aria-selected`, not by the line under it alone. The arrow keys, Home and End move between the tabs, and only the open tab is in the order of the Tab key. A step of a flow, as an invite or a removal, shows no tabs. The level bar of the Sound tab is the element `meter`: the policy of the page allows no style in an attribute.
 
 ## Consequences
 

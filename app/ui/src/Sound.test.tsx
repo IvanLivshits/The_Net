@@ -55,6 +55,7 @@ vi.mock("./bridge", () => {
     listen: (onEvent: (event: AppEvent) => void) => {
       fake.state.onEvent = onEvent;
     },
+    assistantView: () => new Promise(() => undefined),
     modelView: () => new Promise(() => undefined),
     modelClose: () => told(null),
     soundView: () => {

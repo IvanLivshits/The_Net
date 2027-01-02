@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 mod access;
+mod assistant;
 mod backup;
 mod bundle;
 mod call;
@@ -69,6 +70,9 @@ mod sound;
 mod sync;
 
 pub use access::{Access, FriendLevel};
+pub use assistant::{
+    AssistantAction, AssistantAnswer, Intent, NamedFriend, Rules, Unclear, Understand,
+};
 pub use backup::RootSlot;
 pub use bundle::RotationBundle;
 pub use call::{Call, CallEnd, CallRequest, CallSender, Calls, microphone::MicrophoneNotice};

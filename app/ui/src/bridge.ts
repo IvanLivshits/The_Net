@@ -85,6 +85,10 @@ export type ModelRow = {
   path: string;
 };
 
+export type TalkTurn = { said: string; answer: string };
+
+export type TalkView = { label: string; example: string; turns: TalkTurn[] };
+
 export type AssistantView = {
   machine: string;
   consent: ModelConsent | null;
@@ -326,6 +330,8 @@ export const soundsListen = (sound: AppSound) => tell<string | null>("sounds_lis
 export const soundTest = () => tell<string | null>("sound_test");
 export const soundOpen = () => tell<null>("sound_open");
 export const soundClose = () => tell<null>("sound_close");
+export const assistantView = () => tell<TalkView>("assistant_view");
+export const assistantSay = (words: string) => tell<TalkView>("assistant_say", { words });
 export const modelView = () => tell<AssistantView>("model_view");
 export const modelAllow = () => tell<AssistantView>("model_allow");
 export const modelDownload = (id: string) => tell<AssistantView>("model_download", { id });

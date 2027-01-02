@@ -22,6 +22,7 @@ use crate::{
     qr::{Qr, of_invite},
 };
 
+mod assistant;
 mod calls;
 mod event;
 mod friends;
@@ -33,6 +34,9 @@ mod state;
 mod tones;
 mod window;
 
+pub use assistant::TalkView;
+#[cfg(test)]
+pub use assistant::Turn;
 use calls::CallDesk;
 pub use calls::CallView;
 pub use event::{AppEvent, Sink};
@@ -141,6 +145,7 @@ struct Inner {
     numbers: numbers::NumbersDesk,
     tones: tones::ToneDesk,
     models: model::ModelDesk,
+    assistant: assistant::AssistantDesk,
 }
 
 pub struct Session {
@@ -221,6 +226,7 @@ impl Session {
                 numbers: numbers::NumbersDesk::default(),
                 tones: tones::ToneDesk::default(),
                 models: model::ModelDesk::default(),
+                assistant: assistant::AssistantDesk::default(),
             }),
         })
     }
